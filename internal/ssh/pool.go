@@ -183,6 +183,18 @@ func (p *ConnectionPool) ReleaseConnection(host types.Host) {
 	}
 }
 
+// Drop removes the pooled connection of the host without waiting for it to
+// close: closing a dead connection may wait on the network
+func (p *ConnectionPool) Drop(host types.Host) {
+	key := p.getConnectionKey(host)
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if wrapper, ok := p.connections[key]; ok {
+		go func(c *Client) { _ = c.Close() }(wrapper.client)
+		delete(p.connections, key)
+	}
+}
+
 // CloseConnection closes and removes a specific connection
 func (p *ConnectionPool) CloseConnection(host types.Host) error {
 	key := p.getConnectionKey(host)

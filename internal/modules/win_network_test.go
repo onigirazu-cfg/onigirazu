@@ -2,11 +2,13 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/internal/winrm/winrmtest"
 )
 
@@ -44,6 +46,31 @@ func TestWinRebootWaitsForANewBootTime(t *testing.T) {
 	res = run(t, m, winrmtest.Host("w1", addr, port), map[string]interface{}{"_check_mode": true})
 	if !res.Changed || res.Output["rebooted"] != false {
 		t.Errorf("check mode = %+v", res)
+	}
+}
+
+// hangingRunner never answers and ignores its context, like a request on a
+// dead SSH connection
+type hangingRunner struct {
+	winrm.Runner
+	release chan struct{}
+}
+
+func (r hangingRunner) RunPS(context.Context, string) (winrm.Result, error) {
+	<-r.release
+	return winrm.Result{}, nil
+}
+
+// A question that hangs must not hold the wait until the host deadline
+func TestWinRebootProbeIsBounded(t *testing.T) {
+	r := hangingRunner{release: make(chan struct{})}
+	defer close(r.release)
+	m := NewWinRebootModule()
+	m.probe = 50 * time.Millisecond
+	start := time.Now()
+	_, err := m.runProbe(context.Background(), r, "whoami")
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Errorf("runProbe = %v after %s", err, time.Since(start))
 	}
 }
 
