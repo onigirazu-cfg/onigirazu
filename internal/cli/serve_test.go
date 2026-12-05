@@ -4127,3 +4127,122 @@ func TestServeProxyGroupsAcrossHeaderLines(t *testing.T) {
 		t.Fatalf("identity: %+v %v", id, err)
 	}
 }
+
+func TestServeDestroyOrphansConfigAndArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		wantDestroy  bool
+		wantError    bool
+	}{
+		{name: "default", config: "kind: apply"},
+		{name: "drift default", config: "kind: drift"},
+		{name: "explicit keep", config: "kind: apply\n    destroy_orphans: false"},
+		{name: "approved removal", config: "kind: apply\n    approval: required\n    destroy_orphans: true", wantDestroy: true},
+		{name: "unguarded removal", config: "kind: apply\n    destroy_orphans: true", wantError: true},
+		{name: "check approval only", config: "kind: apply\n    check_approval: required\n    destroy_orphans: true", wantError: true},
+		{name: "default kind", config: "approval: required\n    destroy_orphans: true", wantError: true},
+		{name: "drift", config: "kind: drift\n    approval: required\n    destroy_orphans: true", wantError: true},
+		{name: "verify", config: "kind: verify\n    approval: required\n    destroy_orphans: true", wantError: true},
+		{name: "comply", config: "kind: comply\n    approval: required\n    destroy_orphans: true", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "serve.yml")
+			body := "jobs:\n  - name: site\n    playbook: site.yml\n    " + tc.config + "\n"
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadServeConfig(path)
+			if tc.wantError {
+				if err == nil || !strings.HasSuffix(err.Error(), "job site: destroy_orphans needs kind apply and approval: required") {
+					t.Fatalf("validation: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.DataDir = filepath.Join(dir, "data")
+			s, err := newServer(cfg, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := &cfg.Jobs[0]
+			o := s.jobOptions(j)
+			for _, check := range []bool{false, true} {
+				args := o.applyArgs(j.Playbook, check || j.Kind == "drift")
+				if got := slices.Contains(args, "--no-destroy"); got != (!tc.wantDestroy && !check && j.Kind != "drift") {
+					t.Errorf("check=%v args: %v", check, args)
+				}
+			}
+			w := httptest.NewRecorder()
+			s.mux().ServeHTTP(w, httptest.NewRequest("GET", "/api/jobs", nil))
+			var jobs []map[string]interface{}
+			if err := json.Unmarshal(w.Body.Bytes(), &jobs); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || len(jobs) != 1 || jobs[0]["destroy_orphans"] != tc.wantDestroy {
+				t.Fatalf("jobs view: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestServeManagedOrphansStay(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	playbook := filepath.Join(dir, "site.yml")
+	inventory := filepath.Join(dir, "hosts.yml")
+	target := filepath.Join(dir, "managed.txt")
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(inventory, "all:\n  hosts:\n    localhost:\n      ansible_connection: local\n")
+	base := "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
+	write(playbook, base+"    - name: managed file\n      copy:\n        dest: "+target+"\n        content: kept\n")
+	s, err := newServer(&ServeConfig{DataDir: filepath.Join(dir, "data"), Retain: 5}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &ServeJob{Name: "site", Kind: "apply", Playbook: playbook, Inventory: inventory}
+	if _, err := s.execute(context.Background(), j, ""); err != nil {
+		t.Fatal(err)
+	}
+	write(playbook, base+"    - name: remaining task\n      debug:\n        msg: ok\n")
+	for _, mode := range []string{"apply", "check"} {
+		r, err := s.execute(context.Background(), j, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(target)
+		if err != nil || string(data) != "kept" {
+			t.Fatalf("%s: resource was not kept: %q, %v", mode, data, err)
+		}
+		var report DriftReport
+		if err := json.Unmarshal(r.Report, &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Orphans) != 1 || report.Orphans[0].ID != target {
+			t.Fatalf("%s: orphan missing from report: %+v", mode, report.Orphans)
+		}
+	}
+	o := s.jobOptions(j)
+	o.plan, o.format, o.output = true, "json", filepath.Join(dir, "plan.json")
+	if err := runDriftCheck(nil, playbook, o); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(o.output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report DriftReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.Plan || len(report.Orphans) != 1 || report.Orphans[0].ID != target {
+		t.Fatalf("plan no longer lists the kept resource: %+v", report.Orphans)
+	}
+}

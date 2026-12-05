@@ -383,10 +383,7 @@ func (d *dispatcher) worker(ctx context.Context) {
 	}
 }
 
-// runListenJob runs the playbook in this process, as pull does; the
-// inventory and state file of the job are passed as apply arguments, not
-// through the package globals
-func runListenJob(j *listenJob) (changed, failed int, err error) {
+func (j *listenJob) applyArgs() []string {
 	args := append([]string{}, j.args...)
 	if j.inventory != "" {
 		args = append(args, "-i", j.inventory)
@@ -396,7 +393,15 @@ func runListenJob(j *listenJob) (changed, failed int, err error) {
 		state = filepath.Join(filepath.Dir(j.rule.Playbook), ".onigirazu-state")
 	}
 	args = append(args, "--state", state)
-	result, err := runPlaybook(args)
+	if !j.rule.DriftOnly {
+		args = append(args, "--no-destroy")
+	}
+	return args
+}
+
+// runListenJob runs the playbook in this process with the job inventory and state.
+func runListenJob(j *listenJob) (changed, failed int, err error) {
+	result, err := runPlaybook(j.applyArgs())
 	if err != nil {
 		return 0, 0, err
 	}
