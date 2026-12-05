@@ -18,8 +18,8 @@ All automation is GitHub Actions in `.github/workflows/`. Dependency updates com
 | Bench (`bench.yml`) | manual; PRs that change `bench/` (one host) | onigirazu vs Ansible on fresh VMs; see [bench/README.md](../bench/README.md) |
 | Ansible comparison (`compat.yml`) | PRs touching code | the roles of `compat/` converged by both tools |
 | Auto Release (`auto-release.yml`) | push to `main` (not docs/`*.md`/`.github`/examples-only), manual | version bump from commit types, tag, GitHub Release, starts Release Gate |
-| Release Gate (`release-gate.yml`) | `v*` tag push, manual | security, code quality, tests (coverage >= 15%), builds, lint; starts Release |
-| Release (`release.yml`) | manual (started by Release Gate) | GoReleaser, multi-arch image to `ghcr.io/onigirazu-cfg/onigirazu` |
+| Release Gate (`release-gate.yml`) | `v*` tag push, manual | security, code quality, tests (coverage >= 45%), builds, lint; starts Release |
+| Release (`release.yml`) | manual (started by Release Gate) | verified gate run for the tag commit, or full tests with coverage >= 45%; GoReleaser, multi-arch image to `ghcr.io/onigirazu-cfg/onigirazu` |
 
 
 E2E does not run for pull requests from forks or Dependabot; start it on a branch with `gh workflow run e2e.yml --ref <branch>`.
