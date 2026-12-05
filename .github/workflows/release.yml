@@ -8,11 +8,11 @@ on:
         description: 'Tag to release'
         required: true
         type: string
-      skip_checks:
-        description: 'Skip quality checks (not recommended)'
+      gate_run_id:
+        description: 'Release Gate run to verify for this tag (empty runs tests)'
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -105,11 +105,35 @@ jobs:
           exit 1
         fi
 
+  verify-gate:
+    name: Verify Release Gate
+    runs-on: ubuntu-latest
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.gate_run_id != ''
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Verify gate run for tag commit
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GATE_RUN_ID: ${{ inputs.gate_run_id }}
+        REPOSITORY: ${{ github.repository }}
+        RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      run: |
+        EXPECTED_SHA=$(git rev-list -n1 "refs/tags/$RELEASE_TAG")
+        bash scripts/ci/verify-gate-run.sh "$GATE_RUN_ID" "$REPOSITORY" "$EXPECTED_SHA"
+
   test:
     runs-on: ubuntu-latest
     needs: validate
-    # Skip tests if triggered by workflow_run (already tested in quality gate)
-    if: github.event_name == 'workflow_dispatch' && !inputs.skip_checks
+    if: github.event_name == 'workflow_dispatch' && inputs.gate_run_id == ''
 
     steps:
     - name: Checkout
@@ -124,9 +148,20 @@ jobs:
         cache: true
         cache-dependency-path: go.sum
 
+    - name: Checkout tag to test
+      env:
+        RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      run: |
+        # Keep the checker from the workflow revision; older tags do not have it
+        cp scripts/ci/check-coverage.sh "$RUNNER_TEMP/check-coverage.sh"
+        git checkout "refs/tags/$RELEASE_TAG"
+
     - name: Run full test suite
       run: |
         go test -race -coverprofile=coverage.out -covermode=atomic -timeout=10m ./...
+
+    - name: Check coverage threshold
+      run: bash "$RUNNER_TEMP/check-coverage.sh" coverage.out
 
     - name: Run security scan
       run: |
@@ -136,8 +171,14 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [validate, test]
-    if: always() && needs.validate.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped')
+    needs: [validate, test, verify-gate]
+    if: >-
+      always() &&
+      needs.validate.result == 'success' &&
+      (
+        (inputs.gate_run_id == '' && needs.test.result == 'success') ||
+        (inputs.gate_run_id != '' && needs.verify-gate.result == 'success')
+      )
 
     steps:
     - name: Checkout

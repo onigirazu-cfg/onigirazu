@@ -130,14 +130,7 @@ jobs:
       run: go test -race -coverprofile=coverage.out -covermode=atomic -timeout=10m ./...
 
     - name: Check coverage threshold
-      run: |
-        COVERAGE=$(go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//')
-        echo "Current coverage: ${COVERAGE}%"
-        THRESHOLD=15
-        if (( $(echo "$COVERAGE < $THRESHOLD" | bc -l) )); then
-          echo "Coverage ${COVERAGE}% is below threshold ${THRESHOLD}%"
-          exit 1
-        fi
+      run: bash scripts/ci/check-coverage.sh coverage.out
 
   build:
     name: Build Test
@@ -258,4 +251,4 @@ jobs:
     - name: Trigger release workflow
       env:
         GH_TOKEN: ${{ github.token }}
-      run: gh workflow run release.yml -f tag=${{ steps.tag-info.outputs.tag }} -f skip_checks=true
+      run: gh workflow run release.yml -f tag=${{ steps.tag-info.outputs.tag }} -f gate_run_id=${{ github.run_id }}
