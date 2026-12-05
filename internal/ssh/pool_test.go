@@ -757,3 +757,24 @@ func TestConnectionKeyIncludesArgsAndKeyFile(t *testing.T) {
 		})
 	}
 }
+
+func TestConnectionPoolDropDoesNotWaitForClose(t *testing.T) {
+	pool := NewConnectionPool(DefaultPoolConfig())
+	defer func() { _ = pool.CloseAll() }()
+	host := types.Host{Name: "w1", Address: "localhost", User: "admin", Port: 22}
+	pool.Drop(host) // nothing pooled: no-op
+
+	key := pool.getConnectionKey(host)
+	pool.mutex.Lock()
+	pool.connections[key] = &ConnectionWrapper{client: &Client{host: host}, host: host,
+		lastUsed: time.Now(), createdAt: time.Now()}
+	pool.mutex.Unlock()
+
+	pool.Drop(host)
+	pool.mutex.Lock()
+	_, still := pool.connections[key]
+	pool.mutex.Unlock()
+	if still {
+		t.Error("Drop kept the connection in the pool")
+	}
+}
