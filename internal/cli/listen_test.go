@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -199,5 +201,26 @@ func TestListenHTTP(t *testing.T) {
 	body := string(raw)
 	if !strings.Contains(body, `onigirazu_listen_events_total{source="alerts"} 1`) || !strings.Contains(body, `onigirazu_listen_runs_total{result="ok",rule="disk"} 1`) {
 		t.Errorf("metrics:\n%s", body)
+	}
+}
+
+func TestListenDestroyArgs(t *testing.T) {
+	for _, driftOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("drift_only=%v", driftOnly), func(t *testing.T) {
+			path := writeListenConfig(t, fmt.Sprintf("sources:\n  - name: events\n    type: webhook\nrules:\n  - name: site\n    playbook: site.yml\n    drift_only: %v\n", driftOnly))
+			cfg, err := loadListenConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := newDispatcher(cfg, func(*listenJob) (int, int, error) { return 0, 0, nil })
+			jobs, err := d.match("events", map[string]interface{}{}, nil)
+			if err != nil || len(jobs) != 1 {
+				t.Fatalf("match: %v %v", jobs, err)
+			}
+			args := jobs[0].applyArgs()
+			if slices.Contains(args, "--no-destroy") != !driftOnly || slices.Contains(args, "--check") != driftOnly {
+				t.Fatalf("args: %v", args)
+			}
+		})
 	}
 }

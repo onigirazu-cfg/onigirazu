@@ -90,6 +90,13 @@ jobs:
     become: true
 ```
 
+Job keys controlling orphan removal:
+
+| Job key | Default | Meaning |
+|---|---|---|
+| `approval` | empty | `required` makes each apply run wait for an operator. |
+| `destroy_orphans` | `false` | Allow removal or restoration of resources that left the playbook; requires `kind: apply` and `approval: required`. |
+
 Variable declarations in `adhoc.extra_vars` accept a plain name (an optional string)
 or a mapping with `name` and optional `secret`, `type`, `choices`, `default`, `pattern`,
 `min`, `max`, `description` and `required`. `type` defaults to `string`; supported types
@@ -290,6 +297,15 @@ The page offers Run at… next to Run for every job, and a Run at field in the a
 form. These use local date/time inputs and send RFC 3339 with the local UTC offset.
 The jobs table shows a scheduled run's time and relative wait, links to its record,
 and offers Cancel. The header counts scheduled runs alongside running and queued runs.
+
+## Resources that left the playbook
+
+Serve keeps managed resources that left the playbook by passing `--no-destroy` on apply
+runs. Plan and check runs still list them. This applies to scheduled, manual, ad-hoc,
+rerun and run-later requests. To restore automatic removal or restoration after operator
+approval, set `destroy_orphans: true` on a job with `kind: apply` and `approval: required`;
+other combinations reject the configuration. `GET /api/jobs` includes `destroy_orphans`
+as a boolean next to `approval`.
 
 ## Guarded runs
 

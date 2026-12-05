@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `serve` and `listen` now keep managed resources that left the playbook by default. To restore removal or restoration in serve, set `destroy_orphans: true` with `kind: apply` and `approval: required` on the job. Listen has no opt-in; CLI `apply` defaults are unchanged.
+
 - serve page: quieter chrome, one time format, compact Result column, comply matrix as a host grid
 - Polish standalone HTML reports with restrained status colors, consistent spacing and time formats, and a printable compliance host × control matrix
 

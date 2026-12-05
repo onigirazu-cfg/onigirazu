@@ -71,6 +71,7 @@ queue is served by one worker, so runs never overlap. `throttle` skips a rule fo
 rules queued and throttled; `422` when a rule's expression fails. `notify` posts the report as
 `drift --notify` does when a task fails (or always with `notify_always: true`); `drift_only: true`
 runs in check mode.
+Non-drift runs always pass `--no-destroy`, keeping managed resources that left the playbook; listen has no opt-in for removing them.
 
 `/metrics` has `onigirazu_listen_events_total{source}` and `onigirazu_listen_runs_total{rule,result}`
 (`ok`, `failed`, `drift`, `error`, `dry-run`); `/healthz` answers `ok`.
