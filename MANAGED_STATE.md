@@ -100,6 +100,14 @@ Managed state: resources that left the playbook
   kept file /srv/data on web1: directory /srv/data is not empty
 ```
 
+## Unattended runs
+
+CLI `apply` without a terminal (including CI and cron) still removes or puts back orphans
+unless `--no-destroy` is passed. Serve and listen keep them by default, and plan keeps
+listing them. Serve jobs can opt in to removal or restoration with `destroy_orphans: true`,
+which requires `kind: apply` and `approval: required`; every run then waits for operator
+approval. Listen always keeps orphans and has no opt-in.
+
 ## Locking
 
 apply locks the playbook's managed state for the run (`<state>.lock`, with who, pid and a lock
