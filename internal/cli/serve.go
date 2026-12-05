@@ -341,6 +341,7 @@ type ServeJob struct {
 	Become          bool              `yaml:"become"`
 	Every           time.Duration     `yaml:"every"`            // 0: only on demand
 	Approval        string            `yaml:"approval"`         // required: a run waits for an operator
+	DestroyOrphans  bool              `yaml:"destroy_orphans"`  // allow removal only on approved apply jobs
 	CheckApproval   string            `yaml:"check_approval"`   // required: check runs wait for an operator
 	ApprovalTimeout time.Duration     `yaml:"approval_timeout"` // 0: the server's
 	Timeout         time.Duration     `yaml:"timeout"`          // 0: the server's
@@ -629,6 +630,9 @@ func loadServeConfig(path string) (*ServeConfig, error) {
 			return nil, fmt.Errorf("%s: job %s is defined twice", path, j.Name)
 		}
 		names[j.Name] = true
+		if j.DestroyOrphans && (j.Kind != "apply" || j.Approval != "required") {
+			return nil, fmt.Errorf("%s: job %s: destroy_orphans needs kind apply and approval: required", path, j.Name)
+		}
 		if j.Approval != "" && j.Approval != "required" {
 			return nil, fmt.Errorf("job %s: approval %q (required or empty)", j.Name, j.Approval)
 		}
@@ -1926,6 +1930,21 @@ func extraVarsArg(vars map[string]string) string {
 	return string(data)
 }
 
+func (s *server) jobOptions(j *ServeJob) driftCheckOptions {
+	// the job's timeout, on ctx, bounds the run: apply's own default would cut it at 30m
+	o := driftCheckOptions{limit: j.Limit, become: j.Become, noDestroy: !j.DestroyOrphans, noApplyTimeout: true}
+	if j.Inventory != "" {
+		o.inventory = []string{j.Inventory}
+	} else {
+		o.inventory = s.inventory
+	}
+	o.state = filepath.Join(s.cfg.DataDir, "state", j.Name+".state")
+	if len(j.ExtraVars) > 0 {
+		o.extraVars = []string{extraVarsArg(j.ExtraVars)}
+	}
+	return o
+}
+
 // execute runs a job in this process and summarizes it
 func (s *server) execute(ctx context.Context, j *ServeJob, mode string) (*JobResult, error) {
 	started := time.Now().UTC()
@@ -1937,19 +1956,9 @@ func (s *server) execute(ctx context.Context, j *ServeJob, mode string) (*JobRes
 		}
 	}
 	var runErr error
-	// the job's timeout, on ctx, bounds the run: apply's own default would cut it at 30m
-	o := driftCheckOptions{limit: j.Limit, become: j.Become, noApplyTimeout: true}
-	if j.Inventory != "" {
-		o.inventory = []string{j.Inventory}
-	} else {
-		o.inventory = s.inventory
-	}
-	o.state = filepath.Join(s.cfg.DataDir, "state", j.Name+".state")
+	o := s.jobOptions(j)
 	if err := os.MkdirAll(filepath.Dir(o.state), 0o700); err != nil {
 		return nil, err
-	}
-	if len(j.ExtraVars) > 0 {
-		o.extraVars = []string{extraVarsArg(j.ExtraVars)}
 	}
 	switch j.Kind {
 	case "comply":
@@ -2889,34 +2898,35 @@ func driftDifference(from, other *DriftReport) []compareItem {
 }
 
 type jobView struct {
-	At            []string     `json:"at,omitempty"`
-	AtTZ          string       `json:"at_tz,omitempty"`
-	Missed        string       `json:"missed,omitempty"`
-	NextReason    string       `json:"next_reason,omitempty"`
-	MissedAt      *time.Time   `json:"missed_at,omitempty"`
-	LastScheduled *time.Time   `json:"last_scheduled,omitempty"`
-	LastOutcome   string       `json:"last_outcome,omitempty"`
-	Windows       []string     `json:"windows,omitempty"`
-	WindowsTZ     string       `json:"windows_tz,omitempty"`
-	NextWindow    *time.Time   `json:"next_window,omitempty"`
-	Scheduled     *JobResult   `json:"scheduled,omitempty"`
-	ScheduledRuns []*JobResult `json:"scheduled_runs,omitempty"`
-	Name          string       `json:"name"`
-	Kind          string       `json:"kind"`
-	Target        string       `json:"target"`
-	Approval      string       `json:"approval,omitempty"`  // required
-	Operators     []string     `json:"operators,omitempty"` // the job's own list
-	Allowed       bool         `json:"allowed"`             // the caller may run, approve, reject
-	Adhoc         *ServeAdhoc  `json:"adhoc,omitempty"`     // what a run may set, when anything
-	Every         string       `json:"every,omitempty"`
-	Timeout       string       `json:"timeout,omitempty"`
-	Next          *time.Time   `json:"next,omitempty"`
-	Queued        bool         `json:"queued"`
-	Running       bool         `json:"running"`           // queued, running or stopping
-	Pending       *JobResult   `json:"pending,omitempty"` // the run that waits for approval
-	Active        *JobResult   `json:"active,omitempty"`  // queued or executing, without report
-	Recent        []jobRecent  `json:"recent"`
-	Last          *JobResult   `json:"last,omitempty"` // the last executed run
+	At             []string     `json:"at,omitempty"`
+	AtTZ           string       `json:"at_tz,omitempty"`
+	Missed         string       `json:"missed,omitempty"`
+	NextReason     string       `json:"next_reason,omitempty"`
+	MissedAt       *time.Time   `json:"missed_at,omitempty"`
+	LastScheduled  *time.Time   `json:"last_scheduled,omitempty"`
+	LastOutcome    string       `json:"last_outcome,omitempty"`
+	Windows        []string     `json:"windows,omitempty"`
+	WindowsTZ      string       `json:"windows_tz,omitempty"`
+	NextWindow     *time.Time   `json:"next_window,omitempty"`
+	Scheduled      *JobResult   `json:"scheduled,omitempty"`
+	ScheduledRuns  []*JobResult `json:"scheduled_runs,omitempty"`
+	Name           string       `json:"name"`
+	Kind           string       `json:"kind"`
+	Target         string       `json:"target"`
+	Approval       string       `json:"approval,omitempty"` // required
+	DestroyOrphans bool         `json:"destroy_orphans"`
+	Operators      []string     `json:"operators,omitempty"` // the job's own list
+	Allowed        bool         `json:"allowed"`             // the caller may run, approve, reject
+	Adhoc          *ServeAdhoc  `json:"adhoc,omitempty"`     // what a run may set, when anything
+	Every          string       `json:"every,omitempty"`
+	Timeout        string       `json:"timeout,omitempty"`
+	Next           *time.Time   `json:"next,omitempty"`
+	Queued         bool         `json:"queued"`
+	Running        bool         `json:"running"`           // queued, running or stopping
+	Pending        *JobResult   `json:"pending,omitempty"` // the run that waits for approval
+	Active         *JobResult   `json:"active,omitempty"`  // queued or executing, without report
+	Recent         []jobRecent  `json:"recent"`
+	Last           *JobResult   `json:"last,omitempty"` // the last executed run
 }
 
 func (s *server) jobsView(id serveIdentity) []jobView {
@@ -2925,7 +2935,7 @@ func (s *server) jobsView(id serveIdentity) []jobView {
 	out := make([]jobView, 0, len(s.cfg.Jobs))
 	for i := range s.cfg.Jobs {
 		j := &s.cfg.Jobs[i]
-		v := jobView{Operators: j.Operators, Allowed: s.allowed(id, j), Name: j.Name, Kind: j.Kind, Target: j.Playbook, Running: s.running[j.Name] && s.pending[j.Name] == nil, Approval: j.Approval}
+		v := jobView{Operators: j.Operators, Allowed: s.allowed(id, j), Name: j.Name, Kind: j.Kind, Target: j.Playbook, Running: s.running[j.Name] && s.pending[j.Name] == nil, Approval: j.Approval, DestroyOrphans: j.DestroyOrphans}
 		if j.Adhoc.Limit || len(j.Adhoc.ExtraVars) > 0 {
 			v.Adhoc = &j.Adhoc
 		}

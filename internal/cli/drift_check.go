@@ -91,6 +91,7 @@ type driftCheckOptions struct {
 	user                     string
 	privateKey               string
 	notify                   []string // webhooks told about drift and errors
+	noDestroy                bool     // keep managed resources that left the playbook
 	noApplyTimeout           bool     // the caller's context bounds the run, not apply's --timeout default
 	notifyOK                 bool     // tell them about a clean check too
 	metricsFile, metricsPush string   // Prometheus text: a textfile collector file, a push URL
@@ -103,6 +104,9 @@ func (o driftCheckOptions) applyArgs(playbook string, check bool) []string {
 	args := []string{playbook}
 	if check {
 		args = append(args, "--check", "--diff")
+	}
+	if o.noDestroy && !check {
+		args = append(args, "--no-destroy")
 	}
 	for _, inv := range o.inventory {
 		args = append(args, "-i", inv)
