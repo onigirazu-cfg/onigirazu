@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `win_reboot` over SSH no longer waits until the host deadline after a successful reboot: the pooled connection from before the reboot is dropped before each check, and each check gives up after 30 seconds
 - Defaults and vars of a role in `roles:` or `import_role` are visible to the rest of the play, as in Ansible; a later role could not read an earlier role's defaults
 - `to_json` keeps the key order of dict literals and `combine`, as Ansible does; it sorted keys, so a file written from it changed on every run against an Ansible-written one
 - Templates accept bare Jinja test arguments (`x is sameas true`); tasks fail with the variable's render error when conditions, filters or loops use a variable that could not be rendered.
