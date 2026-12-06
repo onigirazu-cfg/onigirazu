@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Go 1.26.10 closes govulncheck GO-2026-6809 (crypto/x509 distrusts compromised intermediate certificates)
 
+### Fixed
+
+- Release no longer skips both the gate check and the tests (and so publishes nothing): the unused workflow_run job is gone and job conditions check `validate` explicitly. v1.212.4 was tagged without assets because of this.
+
 ### Changed
 
 - Releases require full tests or a verified Release Gate run for the tag commit; Release Gate, manual releases and Coverage Gate share a 45% overall coverage threshold
