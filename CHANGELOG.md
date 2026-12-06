@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Releases require full tests or a verified Release Gate run for the tag commit; Release Gate, manual releases and Coverage Gate share a 45% overall coverage threshold
+
 - `serve` and `listen` now keep managed resources that left the playbook by default. To restore removal or restoration in serve, set `destroy_orphans: true` with `kind: apply` and `approval: required` on the job. Listen has no opt-in; CLI `apply` defaults are unchanged.
 
 - serve page: quieter chrome, one time format, compact Result column, comply matrix as a host grid
