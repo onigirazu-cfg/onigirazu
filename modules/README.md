@@ -2167,8 +2167,9 @@ All support check mode.
 - `win_feature`: `name` (one or a list), `state`, `include_sub_features`, `include_management_tools`,
   `source`. Returns `reboot_required`, `feature_result`, `exitcode`.
 - `win_reboot`: `reboot_timeout` (600), `pre_reboot_delay` (2), `post_reboot_delay` (0), `msg`,
-  `test_command` (whoami); waits for a new boot time, then for the test command. Returns `rebooted`,
-  `elapsed`.
+  `test_command` (whoami); waits for a new boot time, then for the test command. Over SSH it drops the
+  pooled connection before each check, and every check gives up after 30 seconds, so a connection from
+  before the reboot cannot hold the wait. Returns `rebooted`, `elapsed`.
 
 ### win_scheduled_task, win_chocolatey
 
