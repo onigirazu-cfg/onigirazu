@@ -169,19 +169,46 @@ listing them. The result is read like a dynamic script's output: hosts with `ans
 plugin: netbox
 url: https://netbox.example.com
 token: ${NETBOX_TOKEN}            # default: $NETBOX_TOKEN
-filters: {site: fra1, role: server, tag: managed, tenant: ops, status: active, platform: ubuntu}   # the six keys accepted
+filters: {site: example-site, role: server, tag: managed, tenant: ops, status: active, platform: ubuntu}
 devices: true                     # /api/dcim/devices/
 virtual_machines: true            # /api/virtualization/virtual-machines/
-group_by: [site, role, tags, type, platform, tenant]   # default: site, role, tags
-ansible_host: primary_ip          # or name
+group_by: [site, role, tags, type, platform, tenant, manufacturer]   # default: site, role, tags
+ansible_host: primary_ip          # or name, oob_ip
 ```
 
 Groups: `site_<slug>`, `role_<slug>`, `tag_<slug>`, `device` / `virtual_machine`, `platform_<slug>`,
-`tenant_<slug>`. Host variables: `netbox_site`, `netbox_role`, `netbox_platform`, `netbox_tenant`,
+`tenant_<slug>`, `manufacturer_<slug>`. Host variables: `netbox_site`, `netbox_role`, `netbox_platform`, `netbox_tenant`,
 `netbox_status`, `netbox_tags` (list), `netbox_primary_ip4`, `netbox_primary_ip6`, `netbox_id`,
-`netbox_custom_fields`, `netbox_device_type` and `netbox_serial` (devices), `netbox_cluster` (VMs),
+`netbox_custom_fields`, `netbox_device_type`, `netbox_serial`, `netbox_manufacturer` and
+`netbox_oob_ip` (devices), `netbox_cluster` (VMs),
 `netbox_type`. `ansible_host` is the primary IPv4 (else IPv6) without its prefix; a host without one
-keeps its name as the address. Only `status: active` objects unless `filters.status` says otherwise.
+keeps its name as the address. With `ansible_host: name`, it uses the inventory name.
+`netbox_oob_ip` is the device's OOB address without its prefix (for example, `192.0.2.10/24`
+becomes `192.0.2.10`), or an empty string when absent. `netbox_manufacturer` comes from
+`device_type.manufacturer`, preferring its slug and falling back to its name.
+
+Accepted filter keys: `site`, `role`, `tag`, `tenant`, `status`, `platform`, `manufacturer`,
+`device_type`. Manufacturer and device type filters take slugs. Unknown keys are errors. Manufacturer and
+device type filters only exist on devices, so with either of them virtual machines are not queried.
+A list sends one query parameter per value, such as `status=active&status=staged`.
+Only `status: active` objects are requested unless `filters.status` is given.
+Tokens beginning with `nbt_` (NetBox 4.5+ v2 tokens) use `Authorization: Bearer`; other tokens
+use `Authorization: Token`.
+
+For BMC/iLO controllers, use the device OOB IP field available in NetBox 4.0+:
+
+```yaml
+plugin: netbox
+url: https://netbox.example.com
+token: ${NETBOX_TOKEN}
+filters: {manufacturer: hpe, site: espanix, status: [active, staged]}
+virtual_machines: false
+ansible_host: oob_ip
+```
+
+With `ansible_host: oob_ip`, devices without an OOB address are skipped, and the VM endpoint
+is never queried, even if `virtual_machines` is enabled. Add `group_by: [manufacturer]` to
+create groups such as `manufacturer_hpe`.
 
 ### vsphere
 
