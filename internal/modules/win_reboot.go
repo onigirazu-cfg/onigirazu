@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -61,14 +62,16 @@ func (m *WinRebootModule) Execute(ctx context.Context, host types.Host, args map
 	if err != nil {
 		return fail("%v", err)
 	}
-	before, err := c.RunPS(ctx, bootTimeScript)
+	before, err := m.runProbe(ctx, c, bootTimeScript)
 	if err != nil || before.ExitCode != 0 {
 		return fail("reading the boot time: %v %s", err, strings.TrimSpace(before.Stderr))
 	}
 	boot := strings.TrimSpace(before.Stdout)
 	// shutdown.exe returns at once; the connection drops a moment later
 	cmd := fmt.Sprintf("shutdown.exe /r /t %d /c %s", int(preDelay.Seconds()), psQuote(msg))
-	if out, err := c.RunPS(ctx, cmd); err != nil || out.ExitCode != 0 {
+	// the answer may be lost when the connection drops first: a probe that runs out
+	// of time is not a failure, the wait below checks the boot time
+	if out, err := m.runProbe(ctx, c, cmd); (err != nil && !errors.Is(err, context.DeadlineExceeded)) || (err == nil && out.ExitCode != 0) {
 		// 1190: a shutdown is already scheduled
 		if !strings.Contains(out.Stdout+out.Stderr, "1190") {
 			return fail("reboot: %v %s", err, strings.TrimSpace(out.Stderr+out.Stdout))
