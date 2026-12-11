@@ -2,10 +2,13 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	sshpkg "github.com/onigirazu-cfg/onigirazu/internal/ssh"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -14,11 +17,13 @@ type WinRebootModule struct {
 	*BaseModule
 	// poll is how often the host is asked whether it is back
 	poll time.Duration
+	// probe limits one question to the host while it reboots
+	probe time.Duration
 }
 
 // NewWinRebootModule creates win_reboot
 func NewWinRebootModule() *WinRebootModule {
-	return &WinRebootModule{BaseModule: NewBaseModule("win_reboot"), poll: 5 * time.Second}
+	return &WinRebootModule{BaseModule: NewBaseModule("win_reboot"), poll: 5 * time.Second, probe: 30 * time.Second}
 }
 
 func (m *WinRebootModule) GetDescription() string {
@@ -57,14 +62,16 @@ func (m *WinRebootModule) Execute(ctx context.Context, host types.Host, args map
 	if err != nil {
 		return fail("%v", err)
 	}
-	before, err := c.RunPS(ctx, bootTimeScript)
+	before, err := m.runProbe(ctx, c, bootTimeScript)
 	if err != nil || before.ExitCode != 0 {
 		return fail("reading the boot time: %v %s", err, strings.TrimSpace(before.Stderr))
 	}
 	boot := strings.TrimSpace(before.Stdout)
 	// shutdown.exe returns at once; the connection drops a moment later
 	cmd := fmt.Sprintf("shutdown.exe /r /t %d /c %s", int(preDelay.Seconds()), psQuote(msg))
-	if out, err := c.RunPS(ctx, cmd); err != nil || out.ExitCode != 0 {
+	// the answer may be lost when the connection drops first: a probe that runs out
+	// of time is not a failure, the wait below checks the boot time
+	if out, err := m.runProbe(ctx, c, cmd); (err != nil && !errors.Is(err, context.DeadlineExceeded)) || (err == nil && out.ExitCode != 0) {
 		// 1190: a shutdown is already scheduled
 		if !strings.Contains(out.Stdout+out.Stderr, "1190") {
 			return fail("reboot: %v %s", err, strings.TrimSpace(out.Stderr+out.Stdout))
@@ -82,7 +89,10 @@ func (m *WinRebootModule) Execute(ctx context.Context, host types.Host, args map
 		if time.Now().After(deadline) {
 			return fail("%s did not come back within %s", host.Name, timeout)
 		}
-		now, err := c.RunPS(ctx, bootTimeScript)
+		// an SSH connection from before the reboot is dead and may hang
+		// rather than fail: drop it and give every probe its own time limit
+		sshpkg.GetGlobalPool().Drop(host)
+		now, err := m.runProbe(ctx, c, bootTimeScript)
 		if err != nil || now.ExitCode != 0 || strings.TrimSpace(now.Stdout) == boot || strings.TrimSpace(now.Stdout) == "" {
 			continue // still going down, down, or not answering yet
 		}
@@ -97,7 +107,7 @@ func (m *WinRebootModule) Execute(ctx context.Context, host types.Host, args map
 	}
 	// the host is up; the test command says it is usable
 	for {
-		out, err := c.RunPS(ctx, test)
+		out, err := m.runProbe(ctx, c, test)
 		if err == nil && out.ExitCode == 0 {
 			break
 		}
@@ -115,4 +125,27 @@ func (m *WinRebootModule) Execute(ctx context.Context, host types.Host, args map
 	res.Output["elapsed"] = int(time.Since(start).Seconds())
 	res.Duration = time.Since(start)
 	return res, nil
+}
+
+// runProbe runs one script with the probe time limit. Not every runner stops
+// a request that hangs when its context ends, so the wait itself is bounded:
+// a hung call is left behind and ends with its connection
+func (m *WinRebootModule) runProbe(ctx context.Context, c winrm.Runner, script string) (winrm.Result, error) {
+	pctx, cancel := context.WithTimeout(ctx, m.probe)
+	defer cancel()
+	type answer struct {
+		res winrm.Result
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		res, err := c.RunPS(pctx, script)
+		done <- answer{res, err}
+	}()
+	select {
+	case a := <-done:
+		return a.res, a.err
+	case <-pctx.Done():
+		return winrm.Result{}, pctx.Err()
+	}
 }
