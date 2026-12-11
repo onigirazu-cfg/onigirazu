@@ -14,6 +14,25 @@ The options, the groups and the variables of each source are in
 API use a [dynamic inventory script](INVENTORY_FORMATS.md#dynamic-inventory): any executable
 that prints Ansible inventory JSON for `--list`, including existing Ansible inventory scripts.
 
+## NetBox BMC/iLO inventory
+
+Use NetBox device OOB addresses to target management controllers:
+
+```yaml
+plugin: netbox
+url: https://netbox.example.com
+token: ${NETBOX_TOKEN}
+filters: {manufacturer: hpe, site: espanix, status: [active, staged]}
+virtual_machines: false
+ansible_host: oob_ip
+```
+
+This skips devices without an OOB IP and never queries VMs. Device variables include
+`netbox_oob_ip` (without the prefix length) and `netbox_manufacturer`; `group_by: [manufacturer]`
+creates manufacturer groups. Filters accept scalar or list values; unknown keys are errors.
+Tokens starting with `nbt_` use Bearer authentication, while older tokens use Token authentication.
+See the [NetBox options](INVENTORY_FORMATS.md#netbox) for all filters and variables.
+
 ## Go inventory plugins (`.so`)
 
 This section covers only Go plugins; they do not supply hosts.
