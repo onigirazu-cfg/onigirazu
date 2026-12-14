@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- State archives and compressed state files are written owner-only (0600, archive directory 0750), like the state files themselves; they were world-readable
 - Go 1.26.10 closes govulncheck GO-2026-6809 (crypto/x509 distrusts compromised intermediate certificates)
 
 ### Fixed

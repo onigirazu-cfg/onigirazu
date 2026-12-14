@@ -136,7 +136,7 @@ func (cm *CompressionManager) CompressFile(inputPath, outputPath string) error {
 	}
 
 	// Write output file
-	if err := os.WriteFile(outputPath, compressed, 0644); err != nil {
+	if err := os.WriteFile(outputPath, compressed, 0600); err != nil {
 		return fmt.Errorf("failed to write output file: %w", err)
 	}
 
