@@ -3,6 +3,8 @@ package logger
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -98,4 +100,30 @@ func TestRedactWrittenEntries(t *testing.T) {
 		assert.Contains(t, buf.String(), "m ***")
 		assert.NotContains(t, buf.String(), "pa")
 	}
+}
+
+func TestRedactFormOfAnotherSecret(t *testing.T) {
+	defer resetRedaction()
+	Redact("pass\nword")
+	Redact(`pass\nword`) // the first one as %q writes it, yet a secret of its own
+	assert.Equal(t, `"***"`, Scrub(strconv.Quote(`pass\nword`)))
+}
+
+func TestRedactASCIIJSON(t *testing.T) {
+	defer resetRedaction()
+	Redact("pä\"ss-😀")
+	assert.Equal(t, `{"p": "***"}`, Scrub(`{"p": "p\u00e4\"ss-\ud83d\ude00"}`))
+}
+
+type failingMarshaler struct{}
+
+func (failingMarshaler) MarshalJSON() ([]byte, error) { return nil, errors.New("bad token-A") }
+
+func TestRedactMarshalError(t *testing.T) {
+	defer resetRedaction()
+	Redact("token-A")
+	var buf bytes.Buffer
+	NewEnhanced("info", FormatJSON, &buf).WithField("f", failingMarshaler{}).Info("m token-A")
+	assert.Contains(t, buf.String(), "bad ***")
+	assert.NotContains(t, buf.String(), "token-A")
 }

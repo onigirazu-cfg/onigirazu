@@ -377,18 +377,18 @@ func (l *EnhancedLogger) writeEntryText(entry LogEntry) {
 
 // writeEntryJSON writes a log entry in JSON format
 func (l *EnhancedLogger) writeEntryJSON(entry LogEntry) {
-	entry.Message = Scrub(entry.Message)
 	fields, err := scrubFields(entry.Fields)
+	entry.Message = Scrub(entry.Message)
 	if err != nil {
 		// Fallback to simple text logging
-		l.logger.Printf("JSON marshal error: %v, message: %s", err, entry.Message)
+		l.logger.Printf("JSON marshal error: %s, message: %s", Scrub(err.Error()), entry.Message)
 		return
 	}
 	entry.Fields = fields
 
 	jsonData, err := json.Marshal(entry)
 	if err != nil {
-		l.logger.Printf("JSON marshal error: %v, message: %s", err, entry.Message)
+		l.logger.Printf("JSON marshal error: %s, message: %s", Scrub(err.Error()), entry.Message)
 		return
 	}
 

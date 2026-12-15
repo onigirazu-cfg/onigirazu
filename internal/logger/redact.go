@@ -3,10 +3,14 @@ package logger
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Secrets never belong in a log line: values read from a secret backend
@@ -19,7 +23,7 @@ const redacted = "***"
 var (
 	redactMu sync.RWMutex
 	secrets  []string
-	known    = map[string]bool{}
+	known    = map[string]bool{} // values passed to Redact, not their escaped forms
 )
 
 // Redact registers a value to hide from every log line, also as it looks
@@ -33,9 +37,9 @@ func Redact(value string) {
 	if known[value] {
 		return
 	}
+	known[value] = true
 	for _, form := range append([]string{value}, escapedForms(value)...) {
-		if !known[form] {
-			known[form] = true
+		if !slices.Contains(secrets, form) {
 			secrets = append(secrets, form)
 		}
 	}
@@ -61,8 +65,8 @@ func Scrub(text string) string {
 	return text
 }
 
-// escapedForms returns value as JSON (with and without HTML escaping) and
-// %q write it, without the quotes around it
+// escapedForms returns value as JSON (with and without HTML escaping, and
+// ASCII only as Python writes it) and %q write it, without the quotes
 func escapedForms(value string) []string {
 	forms := []string{unquoted(strconv.Quote(value))}
 	for _, escapeHTML := range []bool{true, false} {
@@ -70,10 +74,26 @@ func escapedForms(value string) []string {
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(escapeHTML)
 		if err := enc.Encode(value); err == nil {
-			forms = append(forms, unquoted(strings.TrimSuffix(buf.String(), "\n")))
+			form := unquoted(strings.TrimSuffix(buf.String(), "\n"))
+			forms = append(forms, form, asciiJSON(form))
 		}
 	}
 	return forms
+}
+
+// asciiJSON writes the non-ASCII characters of a JSON string as \uXXXX
+func asciiJSON(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		if c < utf8.RuneSelf {
+			b.WriteRune(c)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{c}) {
+			fmt.Fprintf(&b, "\\u%04x", unit)
+		}
+	}
+	return b.String()
 }
 
 func unquoted(s string) string { return s[1 : len(s)-1] }
@@ -84,6 +104,12 @@ func unquoted(s string) string { return s[1 : len(s)-1] }
 func scrubFields(fields map[string]interface{}) (map[string]interface{}, error) {
 	if len(fields) == 0 {
 		return nil, nil
+	}
+	redactMu.RLock()
+	nothingToMask := len(secrets) == 0
+	redactMu.RUnlock()
+	if nothingToMask {
+		return fields, nil
 	}
 	data, err := json.Marshal(fields)
 	if err != nil {
