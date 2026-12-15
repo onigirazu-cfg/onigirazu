@@ -15,7 +15,7 @@ After generating:
 
 1. `registry.RegisterModule(NewMyModuleModule())` in `NewRegistry` (`internal/modules/registry.go`);
    add the name to `checkModeModules` once check mode works.
-2. `go generate ./internal/cli`, so `onigirazu lint` knows the arguments.
+2. `go generate ./internal/modules`, so `onigirazu lint` knows the arguments.
 3. Fill in the state comparison and the change, write tests, document the module in
    `docs/modules/README.md` and `INDEX.md`, add an e2e case.
 
