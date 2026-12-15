@@ -31,6 +31,9 @@ func TaskDiff(t types.TaskResult) string {
 		if err != nil {
 			continue
 		}
+		if text == "" && before != after {
+			text = "--- before: " + header + "\n+++ after: " + header + "\n(only masked values differ)\n"
+		}
 		b.WriteString(text)
 		if text != "" && !strings.HasSuffix(text, "\n") {
 			b.WriteString("\n")

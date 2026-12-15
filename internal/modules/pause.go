@@ -51,13 +51,13 @@ func (m *PauseModule) Execute(ctx context.Context, host types.Host, args map[str
 	prompt := ""
 	if promptVal, exists := args["prompt"]; exists {
 		if promptStr, ok := promptVal.(string); ok {
-			prompt = promptStr
+			prompt = logger.Scrub(promptStr)
 		}
 	}
 
 	// If there's a prompt, wait for user input
 	if prompt != "" {
-		fmt.Fprint(outputFromContext(ctx), logger.Scrub(prompt))
+		fmt.Fprint(outputFromContext(ctx), prompt)
 		if len(prompt) > 0 && prompt[len(prompt)-1:] != "\n" && prompt[len(prompt)-1:] != " " {
 			fmt.Fprint(outputFromContext(ctx), "\n")
 		}
