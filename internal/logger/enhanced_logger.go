@@ -126,7 +126,10 @@ func NewEnhanced(level string, format LogFormat, output io.Writer) *EnhancedLogg
 	}
 
 	// Start flush timer for buffered logging
+	// (locked: the timer's goroutine reads flushTimer)
+	logger.mutex.Lock()
 	logger.flushTimer = time.AfterFunc(time.Second, logger.flushBuffer)
+	logger.mutex.Unlock()
 
 	return logger
 }
@@ -322,25 +325,12 @@ func (l *EnhancedLogger) logText(level LogLevel, message string) {
 
 // logJSON logs in JSON format
 func (l *EnhancedLogger) logJSON(level LogLevel, message string) {
-	entry := LogEntry{
+	l.writeEntryJSON(LogEntry{
 		Timestamp: time.Now(),
 		Level:     levelNames[level],
 		Message:   message,
 		Fields:    l.fields,
-	}
-
-	if len(l.fields) == 0 {
-		entry.Fields = nil
-	}
-
-	jsonData, err := json.Marshal(entry)
-	if err != nil {
-		// Fallback to simple text logging
-		l.logger.Printf("JSON marshal error: %v, message: %s", err, Scrub(message))
-		return
-	}
-
-	l.logger.Println(Scrub(string(jsonData)))
+	})
 }
 
 // writeEntry writes a log entry in the appropriate format
@@ -382,15 +372,22 @@ func (l *EnhancedLogger) writeEntryText(entry LogEntry) {
 		output += fmt.Sprintf(" {%s}", strings.Join(fieldStrs, ", "))
 	}
 
-	l.logger.Println(output)
+	l.logger.Println(Scrub(output))
 }
 
 // writeEntryJSON writes a log entry in JSON format
 func (l *EnhancedLogger) writeEntryJSON(entry LogEntry) {
+	fields, err := scrubFields(entry.Fields)
+	if err != nil {
+		// keep the line valid JSON and the message in it
+		fields = map[string]interface{}{"fields_error": Scrub(err.Error())}
+	}
+	entry.Fields = fields
+	entry.Message = Scrub(entry.Message)
+
 	jsonData, err := json.Marshal(entry)
 	if err != nil {
-		// Fallback to simple text logging
-		l.logger.Printf("JSON marshal error: %v, message: %s", err, entry.Message)
+		l.logger.Println(`{"level":"ERROR","message":"log entry is not valid JSON"}`)
 		return
 	}
 
