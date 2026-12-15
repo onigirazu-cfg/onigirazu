@@ -4,7 +4,7 @@
 //	go run ./scripts/module_scaffold -name my_module -desc "Manage X" -params path,state
 //
 // Then register it in NewRegistry (internal/modules/registry.go), run
-// go generate ./internal/cli and document it in docs/modules/README.md.
+// go generate ./internal/modules and document it in docs/modules/README.md.
 package main
 
 import (
@@ -61,7 +61,7 @@ func main() {
 	fmt.Printf(`Next:
   1. registry.RegisterModule(New%sModule()) in NewRegistry (internal/modules/registry.go);
      add it to checkModeModules once it supports check mode
-  2. go generate ./internal/cli   (arguments known to onigirazu lint)
+  2. go generate ./internal/modules   (arguments known to onigirazu lint)
   3. document it in docs/modules/README.md and docs/modules/INDEX.md; add an e2e case
 `, s.Type)
 }
