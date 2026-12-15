@@ -124,6 +124,8 @@ func TestRedactMarshalError(t *testing.T) {
 	Redact("token-A")
 	var buf bytes.Buffer
 	NewEnhanced("info", FormatJSON, &buf).WithField("f", failingMarshaler{}).Info("m token-A")
-	assert.Contains(t, buf.String(), "bad ***")
-	assert.NotContains(t, buf.String(), "token-A")
+	var got map[string]interface{}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &got), buf.String())
+	assert.Equal(t, "m ***", got["message"])
+	assert.Contains(t, got["fields"].(map[string]interface{})["fields_error"], "bad ***")
 }
