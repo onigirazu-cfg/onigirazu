@@ -1,7 +1,10 @@
 package logger
 
 import (
+	"bytes"
+	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -19,7 +22,8 @@ var (
 	known    = map[string]bool{}
 )
 
-// Redact registers a value to hide from every log line
+// Redact registers a value to hide from every log line, also as it looks
+// inside JSON or %q: messages can carry either
 func Redact(value string) {
 	if len(value) < 4 || strings.TrimSpace(value) == "" {
 		return
@@ -29,8 +33,12 @@ func Redact(value string) {
 	if known[value] {
 		return
 	}
-	known[value] = true
-	secrets = append(secrets, value)
+	for _, form := range append([]string{value}, escapedForms(value)...) {
+		if !known[form] {
+			known[form] = true
+			secrets = append(secrets, form)
+		}
+	}
 	// longest first: a secret that contains another is replaced whole
 	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 }
@@ -51,6 +59,69 @@ func Scrub(text string) string {
 		}
 	}
 	return text
+}
+
+// escapedForms returns value as JSON (with and without HTML escaping) and
+// %q write it, without the quotes around it
+func escapedForms(value string) []string {
+	forms := []string{unquoted(strconv.Quote(value))}
+	for _, escapeHTML := range []bool{true, false} {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(escapeHTML)
+		if err := enc.Encode(value); err == nil {
+			forms = append(forms, unquoted(strings.TrimSuffix(buf.String(), "\n")))
+		}
+	}
+	return forms
+}
+
+func unquoted(s string) string { return s[1 : len(s)-1] }
+
+// scrubFields returns the fields as JSON reads them back, with secrets
+// masked. Masking before encoding keeps the output valid JSON and is not
+// defeated by its escaping
+func scrubFields(fields map[string]interface{}) (map[string]interface{}, error) {
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber() // large integers stay exact
+	var out map[string]interface{}
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	scrubbed, _ := scrubValue(out).(map[string]interface{})
+	return scrubbed, nil
+}
+
+func scrubValue(value interface{}) interface{} {
+	switch v := value.(type) {
+	case string:
+		return Scrub(v)
+	case json.Number:
+		if s := Scrub(v.String()); s != v.String() {
+			return s
+		}
+		return v
+	case []interface{}:
+		for i := range v {
+			v[i] = scrubValue(v[i])
+		}
+		return v
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for k, item := range v {
+			out[Scrub(k)] = scrubValue(item)
+		}
+		return out
+	default: // booleans and null
+		return v
+	}
 }
 
 // resetRedaction forgets every registered secret (tests)

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Secrets with characters that JSON escapes (quotes, backslashes, `&`, `<`, `>`, newlines) are now masked in logs with `--log-format json`, and in JSON or quoted text inside any log message
 - Go 1.26.10 closes govulncheck GO-2026-6809 (crypto/x509 distrusts compromised intermediate certificates)
 
 ### Fixed

@@ -2,9 +2,11 @@ package logger
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRedact(t *testing.T) {
@@ -19,4 +21,81 @@ func TestRedact(t *testing.T) {
 	l.Debug("vars: map[ansible_password:%s]", "s3cr3t-value")
 	assert.Contains(t, buf.String(), "ansible_password:***")
 	assert.NotContains(t, buf.String(), "s3cr3t")
+}
+
+// Values that JSON or %q write differently from the original text
+var escapedSecrets = []string{`pa"ss-1`, `pa\ss-2`, "pa&ss-3", "pa<ss>-4", "pa\nss-5", "pa ss-6", `p"a&s<s-7`}
+
+func TestRedactJSONLog(t *testing.T) {
+	for _, secret := range escapedSecrets {
+		t.Run(secret, func(t *testing.T) {
+			defer resetRedaction()
+			Redact(secret)
+			nested, err := json.Marshal(map[string]string{"password": secret})
+			require.NoError(t, err)
+
+			var buf bytes.Buffer
+			l := NewEnhanced("info", FormatJSON, &buf).WithFields(map[string]interface{}{
+				"plain":  secret,
+				"nested": map[string]interface{}{"list": []string{"a", secret}},
+				"json":   string(nested),
+				"count":  3,
+				"ok":     true,
+			})
+			l.Info("value %s, as JSON %s", secret, nested)
+
+			var got map[string]interface{}
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &got), buf.String())
+			assert.Equal(t, `value ***, as JSON {"password":"***"}`, got["message"])
+			assert.Equal(t, map[string]interface{}{
+				"plain":  "***",
+				"nested": map[string]interface{}{"list": []interface{}{"a", "***"}},
+				"json":   `{"password":"***"}`,
+				"count":  float64(3),
+				"ok":     true,
+			}, got["fields"])
+		})
+	}
+}
+
+func TestRedactJSONLogStaysValid(t *testing.T) {
+	defer resetRedaction()
+	Redact("true")
+	Redact("12345678")
+	var buf bytes.Buffer
+	NewEnhanced("info", FormatJSON, &buf).WithFields(map[string]interface{}{
+		"changed": true, "pin": 12345678, "big": int64(9007199254740993),
+	}).Info("done")
+	assert.True(t, json.Valid(buf.Bytes()), buf.String())
+	assert.Contains(t, buf.String(), `"changed":true`)
+	assert.Contains(t, buf.String(), `"pin":"***"`)
+	assert.Contains(t, buf.String(), `"big":9007199254740993`)
+}
+
+func TestRedactEscapedInText(t *testing.T) {
+	for _, secret := range escapedSecrets {
+		t.Run(secret, func(t *testing.T) {
+			defer resetRedaction()
+			Redact(secret)
+			nested, err := json.Marshal(secret)
+			require.NoError(t, err)
+			var buf bytes.Buffer
+			l := NewEnhanced("info", FormatText, &buf)
+			l.SetColors(false)
+			l.Info("json %s go %q", nested, secret)
+			assert.Contains(t, buf.String(), `json "***" go "***"`)
+		})
+	}
+}
+
+func TestRedactWrittenEntries(t *testing.T) {
+	defer resetRedaction()
+	Redact(`pa"ss&1`)
+	for _, format := range []LogFormat{FormatText, FormatJSON} {
+		var buf bytes.Buffer
+		l := NewEnhanced("info", format, &buf)
+		l.writeEntry(LogEntry{Level: "INFO", Message: `m pa"ss&1`, Fields: map[string]interface{}{"f": `pa"ss&1`}})
+		assert.Contains(t, buf.String(), "m ***")
+		assert.NotContains(t, buf.String(), "pa")
+	}
 }
