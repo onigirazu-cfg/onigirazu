@@ -40,7 +40,8 @@ func FromPlaybookResult(result *types.PlaybookResult, playbookPath, playbookName
 				}
 				i, ok := index[key]
 				if !ok {
-					exec.Tasks = append(exec.Tasks, TaskResult{Name: loopItemSuffix.ReplaceAllString(t.TaskName, ""), HostResults: map[string]HostResult{}, ErrorsByType: map[string][]string{}, StartTime: t.Timestamp})
+					name := loopItemSuffix.ReplaceAllString(logger.Scrub(t.TaskName), "")
+					exec.Tasks = append(exec.Tasks, TaskResult{Name: name, HostResults: map[string]HostResult{}, ErrorsByType: map[string][]string{}, StartTime: t.Timestamp})
 					i = len(exec.Tasks) - 1
 					index[key] = i
 				}
@@ -72,8 +73,8 @@ func FromPlaybookResult(result *types.PlaybookResult, playbookPath, playbookName
 				if !task.StartTime.IsZero() && task.EndTime.After(task.StartTime) {
 					task.Duration = task.EndTime.Sub(task.StartTime)
 				}
-				task.HostResults[host.Host] = HostResult{Hostname: host.Host, Status: status, Error: t.Error,
-					Output: logger.TaskMessage(t), Timestamp: t.Timestamp}
+				task.HostResults[host.Host] = HostResult{Hostname: host.Host, Status: status, Error: logger.Scrub(t.Error),
+					Output: logger.Scrub(logger.TaskMessage(t)), Timestamp: t.Timestamp}
 
 				switch {
 				case status == "skipped":

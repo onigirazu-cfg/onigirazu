@@ -1,13 +1,85 @@
 package execution
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFromPlaybookResultMasksRegisteredSecret(t *testing.T) {
+	const secret = `execution-fixture"\&value`
+	const host = "192.0.2.10"
+	logger.Redact(secret)
+	result := &types.PlaybookResult{Failed: true, Plays: []types.PlayResult{{Hosts: []types.HostResult{{
+		Host: host, Failed: true, Tasks: []types.TaskResult{
+			{TaskName: "check " + secret + " (item 1)", Failed: true, Error: "error " + secret},
+			{TaskName: "show value", Module: "debug", Changed: true, Output: map[string]interface{}{
+				"msg": []string{secret},
+			}},
+		},
+	}}}}}
+	before, err := json.Marshal(result)
+	require.NoError(t, err)
+
+	record := FromPlaybookResult(result, "site.yml", "site.yml", time.Now(), time.Second)
+	data, err := json.Marshal(record)
+	require.NoError(t, err)
+	escaped, err := json.Marshal(secret)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), secret)
+	assert.NotContains(t, string(data), strings.Trim(string(escaped), `"`))
+	assert.Contains(t, string(data), "***")
+	var decoded ExecutionResult
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, "failed", decoded.Status)
+	assert.Equal(t, 1, decoded.TotalHosts)
+	assert.Equal(t, 1, decoded.TotalFailed)
+	assert.Equal(t, 1, decoded.TotalSuccess)
+	assert.Equal(t, 1, decoded.TotalChanged)
+	require.Len(t, decoded.Tasks, 2)
+	assert.Equal(t, "check ***", decoded.Tasks[0].Name)
+	assert.Equal(t, "failed", decoded.HostResults[host].Status)
+	failed := decoded.Tasks[0].HostResults[host]
+	assert.Equal(t, host, failed.Hostname)
+	assert.Equal(t, "failed", failed.Status)
+	assert.Equal(t, "error ***", failed.Error)
+	assert.Equal(t, "error ***", failed.Output)
+	assert.Equal(t, `["***"]`, decoded.Tasks[1].HostResults[host].Output)
+
+	after, err := json.Marshal(result)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the input result is also used by other consumers")
+}
+
+func TestFromPlaybookResultMasksSecretInCachedRecord(t *testing.T) {
+	const secret = `cached-fixture"\&value`
+	logger.Redact(secret)
+	result := &types.PlaybookResult{Plays: []types.PlayResult{{Hosts: []types.HostResult{{
+		Host: "192.0.2.11", Tasks: []types.TaskResult{{TaskName: "check " + secret, Failed: true, Error: secret}},
+	}}}}}
+	record := FromPlaybookResult(result, "site.yml", "site.yml", time.Now(), time.Second)
+	dir := t.TempDir()
+	cache, err := NewCacheManagerWithPath(dir)
+	require.NoError(t, err)
+	require.NoError(t, cache.Save(record))
+	escaped, err := json.Marshal(secret)
+	require.NoError(t, err)
+	for _, path := range []string{record.CacheFile, filepath.Join(dir, "current.json")} {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), secret)
+		assert.NotContains(t, string(data), strings.Trim(string(escaped), `"`))
+		assert.Contains(t, string(data), "***")
+	}
+}
 
 func TestFromPlaybookResult(t *testing.T) {
 	result := &types.PlaybookResult{

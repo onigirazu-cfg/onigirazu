@@ -15,6 +15,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/config"
 	"github.com/onigirazu-cfg/onigirazu/internal/engine"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/managed"
 	"github.com/onigirazu-cfg/onigirazu/internal/rollback"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -216,9 +217,9 @@ func printOrphans(w io.Writer, orphans []types.ManagedOrphan) {
 	fmt.Fprintf(w, "\nNo longer in the playbook: %d resource(s)\n", len(orphans))
 	for _, o := range orphans {
 		what := orphanText[o.Action]
-		fmt.Fprintf(w, "  %s %s %s on %s: %s", orphanMarks[o.Action], o.Type, o.ID, o.Host, what)
+		fmt.Fprintf(w, "  %s %s %s on %s: %s", orphanMarks[o.Action], o.Type, logger.Scrub(o.ID), o.Host, what)
 		if o.Task != "" {
-			fmt.Fprintf(w, " [was: %s]", o.Task)
+			fmt.Fprintf(w, " [was: %s]", logger.Scrub(o.Task))
 		}
 		fmt.Fprintln(w)
 	}

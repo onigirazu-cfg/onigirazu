@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Registered secrets are now masked in the printed and cached result of a run (text, JSON and YAML output), in the messages of `debug` tasks, and in `--diff`, orphan and rollout reports. The audit log, the state file and the interactive dashboard still show them.
 - Secrets with characters that JSON escapes (quotes, backslashes, `&`, `<`, `>`, newlines) are now masked in logs with `--log-format json`, and in JSON or quoted text inside any log message
 - Go 1.26.10 closes govulncheck GO-2026-6809 (crypto/x509 distrusts compromised intermediate certificates)
 

@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -27,7 +28,7 @@ func printRollout(w io.Writer, batches []types.BatchReport) {
 			fmt.Fprintf(w, "  ✓ %s (%s): healthy\n", name, hosts)
 			continue
 		}
-		fmt.Fprintf(w, "  ✗ %s (%s): unhealthy, %s: %s\n", name, hosts, b.Reason, strings.Join(b.UnhealthyHosts, ", "))
+		fmt.Fprintf(w, "  ✗ %s (%s): unhealthy, %s: %s\n", name, hosts, logger.Scrub(b.Reason), strings.Join(b.UnhealthyHosts, ", "))
 		if b.RolledBack {
 			line := fmt.Sprintf("    rolled back: %d change(s) undone", b.Undone)
 			if b.HealthyAfterRollback != nil {
@@ -39,10 +40,10 @@ func printRollout(w io.Writer, batches []types.BatchReport) {
 			}
 			fmt.Fprintln(w, line)
 			for _, k := range b.Irreversible {
-				fmt.Fprintf(w, "    kept (no previous state): %s\n", k)
+				fmt.Fprintf(w, "    kept (no previous state): %s\n", logger.Scrub(k))
 			}
 			for _, f := range b.RollbackErrors {
-				fmt.Fprintf(w, "    NOT undone: %s\n", f)
+				fmt.Fprintf(w, "    NOT undone: %s\n", logger.Scrub(f))
 			}
 		}
 	}

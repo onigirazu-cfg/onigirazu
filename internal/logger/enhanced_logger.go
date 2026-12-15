@@ -812,35 +812,35 @@ func (l *EnhancedLogger) GetMode() LogMode {
 // PrintInitialization prints initialization phase with formatter
 func (l *EnhancedLogger) PrintInitialization(config InitConfig) {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatInitialization(config))
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatInitialization(config)))
 	}
 }
 
 // PrintInventoryLoaded prints inventory loaded with formatter
 func (l *EnhancedLogger) PrintInventoryLoaded(inventory InventoryInfo) {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatInventoryLoaded(inventory))
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatInventoryLoaded(inventory)))
 	}
 }
 
 // PrintPlaybookLoaded prints playbook loaded with formatter
 func (l *EnhancedLogger) PrintPlaybookLoaded(playbook PlaybookInfo) {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatPlaybookLoaded(playbook))
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatPlaybookLoaded(playbook)))
 	}
 }
 
 // PrintExecutionStart prints execution start with formatter
 func (l *EnhancedLogger) PrintExecutionStart() {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatExecutionStart())
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatExecutionStart()))
 	}
 }
 
 // PrintPlayStart prints play start with formatter
 func (l *EnhancedLogger) PrintPlayStart(playName string, playIndex int, hostCount int) {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatPlayStart(playName, playIndex, hostCount))
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatPlayStart(playName, playIndex, hostCount)))
 	}
 }
 
@@ -849,7 +849,7 @@ func (l *EnhancedLogger) PrintTaskStart(taskName, host string) {
 	if l.formatter != nil {
 		output := l.formatter.FormatTaskStart(taskName, host)
 		if output != "" {
-			fmt.Fprint(l.output, output)
+			fmt.Fprint(l.output, Scrub(output))
 		}
 	}
 }
@@ -857,20 +857,20 @@ func (l *EnhancedLogger) PrintTaskStart(taskName, host string) {
 // PrintTaskEnd prints task end with formatter
 func (l *EnhancedLogger) PrintTaskEnd(task TaskResult) {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatTaskEnd(task))
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatTaskEnd(task)))
 	}
 }
 
 // PrintExecutionEnd prints execution end with formatter
 func (l *EnhancedLogger) PrintExecutionEnd(summary ExecutionSummary) {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatExecutionEnd(summary))
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatExecutionEnd(summary)))
 	}
 }
 
 // PrintError prints error with formatter
 func (l *EnhancedLogger) PrintError(err string, context map[string]interface{}) {
 	if l.formatter != nil {
-		fmt.Fprint(l.output, l.formatter.FormatError(err, context))
+		fmt.Fprint(l.output, Scrub(l.formatter.FormatError(err, context)))
 	}
 }
