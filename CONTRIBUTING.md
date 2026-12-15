@@ -40,7 +40,7 @@ make test
 | Coverage Gate (`coverage-gate.yml`) | total coverage >= 45% |
 | Security Scan (`security.yml`) | govulncheck, CodeQL, dependency review |
 
-E2E (`e2e.yml`) does not run for pull requests. Start it on the branch and wait for it to pass:
+E2E (`e2e.yml`) runs on pull requests from branches of this repository, with the cases the change needs. It does not run for forks and Dependabot; a maintainer starts it by hand:
 
 ```bash
 gh workflow run e2e.yml --ref <branch>
