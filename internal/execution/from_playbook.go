@@ -40,7 +40,7 @@ func FromPlaybookResult(result *types.PlaybookResult, playbookPath, playbookName
 				}
 				i, ok := index[key]
 				if !ok {
-					name := loopItemSuffix.ReplaceAllString(logger.Scrub(t.TaskName), "")
+					name := logger.Scrub(loopItemSuffix.ReplaceAllString(t.TaskName, ""))
 					exec.Tasks = append(exec.Tasks, TaskResult{Name: name, HostResults: map[string]HostResult{}, ErrorsByType: map[string][]string{}, StartTime: t.Timestamp})
 					i = len(exec.Tasks) - 1
 					index[key] = i

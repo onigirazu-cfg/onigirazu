@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -56,7 +57,7 @@ func (m *PauseModule) Execute(ctx context.Context, host types.Host, args map[str
 
 	// If there's a prompt, wait for user input
 	if prompt != "" {
-		fmt.Fprint(outputFromContext(ctx), prompt)
+		fmt.Fprint(outputFromContext(ctx), logger.Scrub(prompt))
 		if len(prompt) > 0 && prompt[len(prompt)-1:] != "\n" && prompt[len(prompt)-1:] != " " {
 			fmt.Fprint(outputFromContext(ctx), "\n")
 		}

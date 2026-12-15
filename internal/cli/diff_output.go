@@ -23,7 +23,7 @@ func printDiffs(w io.Writer, result *types.PlaybookResult) {
 					fmt.Fprintln(w, "\nChanges:")
 					first = false
 				}
-				fmt.Fprintf(w, "\n--- %s: %s\n%s", host.Host, logger.Scrub(t.TaskName), logger.Scrub(text))
+				fmt.Fprintf(w, "\n--- %s: %s\n%s", host.Host, logger.Scrub(t.TaskName), text)
 			}
 		}
 	}

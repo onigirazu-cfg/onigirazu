@@ -162,3 +162,14 @@ func TestFromPlaybookResultTaskWallTime(t *testing.T) {
 	assert.Equal(t, t0.Add(3100*time.Millisecond), exec.Tasks[0].EndTime)
 	assert.Equal(t, 3100*time.Millisecond, exec.Tasks[0].Duration)
 }
+
+// The loop suffix goes first: a secret can be a part of it
+func TestFromPlaybookResultStripsLoopSuffixBeforeMasking(t *testing.T) {
+	logger.Redact("(item 7")
+	result := &types.PlaybookResult{Plays: []types.PlayResult{{Hosts: []types.HostResult{{
+		Host: "192.0.2.12", Tasks: []types.TaskResult{{TaskName: "check (item 7)", Success: true}},
+	}}}}}
+	record := FromPlaybookResult(result, "site.yml", "site.yml", time.Now(), time.Second)
+	require.Len(t, record.Tasks, 1)
+	assert.Equal(t, "check", record.Tasks[0].Name)
+}
