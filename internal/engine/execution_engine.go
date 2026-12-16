@@ -68,6 +68,7 @@ type ExecutionEngine struct {
 	// extra vars (-e) override every other variable; limit (--limit)
 	// narrows the hosts of every play
 	extraVars map[string]interface{}
+	jobData   bool
 	limit     string
 	// forceBecome (-b) turns become on for every play
 	forceBecome     bool
@@ -1322,6 +1323,9 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	unrendered, _ := ctx.Value(unrenderedKey{}).(map[string]unrenderedVar)
 	// task vars come last; their values may use other variables, nested in
 	// lists and maps too, and "{{ a_list }}" stays a list
+	if len(task.Vars) > 0 {
+		ctx = expression.WithTaskDefinitions(ctx, task.Vars, e.extraVars)
+	}
 	for k, v := range task.Vars {
 		if hasTemplate(v) {
 			rendered, err := e.renderEvaluationArgs(ctx, map[string]interface{}{"v": v}, taskVars)
@@ -1367,7 +1371,8 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	// Render task arguments with templates
-	renderedArgs, err := e.renderEvaluationArgs(ctx, task.Args, taskVars)
+	renderedArgs, err := modules.RenderArguments(ctx, e.templateEngine, task, taskVars)
+	err = enrichTemplateError(ctx, task.Args, taskVars, err)
 	if err != nil {
 		return failed(fmt.Errorf("failed to render task arguments: %w", err))
 	}
@@ -1483,6 +1488,17 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		target, err = e.delegateHost(ctx, strings.TrimSpace(delegate), variables)
 		if err != nil {
 			return failed(fmt.Errorf("delegate_to: %w", err))
+		}
+	}
+
+	if task.Module == "template" && task.DelegateTo != "" && renderedArgs["src"] != nil {
+		// Only fill missing names. A failed source definition stays undefined.
+		for k, v := range target.Vars {
+			if _, exists := taskVars[k]; !exists {
+				if _, failed := unrendered[k]; !failed {
+					taskVars[k] = v
+				}
+			}
 		}
 	}
 
@@ -1927,6 +1943,10 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 			holds, berr := e.conditionHolds(evalCtx, task.BreakWhen, vars)
 			itemResult["break_when_result"] = holds
 			if berr != nil {
+				if errors.Is(berr, expression.ErrConditionSource) {
+					register()
+					return e.finishTask(task, host, types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module, Failed: true, Error: "break_when: " + berr.Error(), Timestamp: time.Now()}, playResult)
+				}
 				itemResult["break_when_suppressed_exception"] = berr.Error()
 			}
 			stop = holds
@@ -1998,6 +2018,9 @@ func (e *ExecutionEngine) getPlayHosts(play *types.Play) ([]types.Host, error) {
 func (e *ExecutionEngine) PlayHosts(play *types.Play) ([]types.Host, error) {
 	return e.getPlayHosts(play)
 }
+
+// SetJobData marks connection overrides as literal job parameters.
+func (e *ExecutionEngine) SetJobData(literal bool) { e.jobData = literal }
 
 // SetExtraVars sets variables that override every other variable (-e)
 func (e *ExecutionEngine) SetExtraVars(vars map[string]interface{}) {

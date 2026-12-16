@@ -37,6 +37,13 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 				}
 				return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, failure.err)
 			}
+			if _, cli := e.extraVars[name]; cli && !e.jobData && hasTemplate(v) {
+				value, err := e.renderEvaluation(ctx, fmt.Sprint(v), vars)
+				if err != nil && secret {
+					err = fmt.Errorf("host %s: %s: template rendering failed", host.Name, name)
+				}
+				return strings.TrimSpace(value), name, true, err
+			}
 			return fmt.Sprint(v), name, true, nil
 		}
 		return "", "", false, nil

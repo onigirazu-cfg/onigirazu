@@ -49,6 +49,11 @@ func (m *DebugModule) Execute(ctx context.Context, host types.Host, args map[str
 	} else if varVal, exists := args["var"]; exists {
 		// Support for var parameter (print variable)
 		if varStr, ok := varVal.(string); ok {
+			if strings.Contains(varStr, "{{") || strings.Contains(varStr, "{%") {
+				result.Success = false
+				result.Error = "debug var expects a bare expression, drop the braces"
+				return result, nil
+			}
 			vars := taskVars(args)
 			value, found := lookupVar(vars, varStr)
 			if !found {

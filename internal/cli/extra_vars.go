@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
 
 	"gopkg.in/yaml.v3"
@@ -33,6 +34,13 @@ func parseExtraVars(values []string) (map[string]interface{}, error) {
 				return nil, fmt.Errorf("-e %s: %w", value, err)
 			}
 		default:
+			// A single quoted -e argument may contain spaces in a template.
+			if key, source, ok := strings.Cut(value, "="); ok && len(strings.Fields(key)) == 1 {
+				if _, whole := expression.Unwrap(source); whole {
+					vars[key] = source
+					continue
+				}
+			}
 			parsed = make(map[string]interface{})
 			for _, pair := range strings.Fields(value) {
 				k, v, ok := strings.Cut(pair, "=")

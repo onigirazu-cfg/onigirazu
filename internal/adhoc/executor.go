@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/engine"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
@@ -179,7 +180,8 @@ func (e *Executor) executeOnHost(
 	vars["inventory_hostname"] = host.Name
 
 	// {{ }} in the arguments, as in a playbook task
-	args, err := e.templates.RenderTaskArgs(ctx, copyArgs(task.Args), vars)
+	ctx = engine.AdhocVariables(ctx, e.templates, e.inventoryMgr, host, vars, opts.Variables)
+	args, err := modules.RenderArguments(ctx, e.templates, task, vars)
 	if err != nil {
 		result.Error = fmt.Errorf("failed to render arguments: %w", err)
 		result.Duration = time.Since(startTime)

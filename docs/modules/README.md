@@ -2238,7 +2238,11 @@ Print a message or a variable.
 | `msg` | any | - | Message (templated) |
 | `var` | string | - | Variable or expression to print: `result.stdout`, `result['stdout']`, `items \| length` |
 
-One of them is required; `msg` wins when both are given. An undefined `var` prints "VARIABLE IS NOT DEFINED!".
+Supply at least one argument. `msg` wins when both are given. An undefined `var` prints "VARIABLE IS NOT DEFINED!".
+
+Write `var` as a bare expression, such as `var: a + 1` or `var: result.stdout`.
+Template delimiters in `var` cause an error. To interpolate text, use
+`msg: "Result was {{ result.stdout }}"`. The result stays literal even if it looks like an expression.
 
 #### Example
 
@@ -2316,6 +2320,17 @@ Fail unless every expression holds.
 | `success_msg` | string | `All assertions passed` | Message on success |
 
 On failure the result has `assertion` (the failed expression) and `evaluated_to: false`.
+
+Write each condition as a bare expression such as `a == 1`. A single complete
+template expression such as `"{{ a == 1 }}"` also works. Drop the braces from
+mixed expressions such as `"{{ a }} == 1"`, including interpolations inside
+quotes. These rules also apply to `when`, `until`, `changed_when`, `failed_when`
+and `break_when`.
+
+With `expr: "a == 1"` in play, role or inventory variables, `that: "{{ expr }}"`
+checks the original definition. Text from registered output, facts, lookups,
+loop items and job parameters cannot supply expression source. Compare it
+directly, for example `that: result.stdout == 'ready'`. Messages still accept templates.
 
 #### Example
 

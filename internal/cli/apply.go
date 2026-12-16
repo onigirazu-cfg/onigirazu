@@ -52,6 +52,10 @@ func NewApplyCommand() *cobra.Command {
 // Job parameters may contain event data that has already been rendered.
 type jobDataKey struct{}
 
+func jobContext() context.Context {
+	return context.WithValue(context.Background(), jobDataKey{}, true)
+}
+
 // newApplyCommand is apply; with onResult the run prints nothing on stdout
 // and hands its result to onResult instead (drift uses it)
 func newApplyCommand(onResult func(*types.PlaybookResult)) *cobra.Command {
@@ -510,6 +514,7 @@ Examples:
 				executionEngine.SetExtraVars(vars)
 				// -e ansible_user=... reaches the hosts, as in Ansible
 				if ctx.Value(jobDataKey{}) != nil {
+					executionEngine.SetJobData(true)
 					inventoryManager.SetConnectionData(vars)
 				} else {
 					inventoryManager.SetConnectionOverrides(vars)

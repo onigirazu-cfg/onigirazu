@@ -36,7 +36,7 @@ func (m *AssertModule) Execute(ctx context.Context, host types.Host, args map[st
 	}
 	vars := taskVars(args)
 	for _, cond := range conditions {
-		holds, err := expression.Condition(cond, vars)
+		holds, err := expression.SourceCondition(ctx, cond, vars)
 		if err != nil {
 			result.Success, result.Error = false, err.Error()
 			result.Output["assertion"] = cond

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Conditions, `assert.that` and `debug.var` keep host output separate from expression source. Use bare expressions for mixed conditions and for `debug.var`. Dynamic filters and tests require known names.
+- MCP and listen pass job variables as JSON. Package verification quotes version prefixes for the shell.
+
 - Variable aliases, connection settings and inline templates now preserve template syntax in command output, facts and lookup results as literal data. Previously a managed host could cause a second rendering pass to run a lookup on the controller.
 
 - Registered secrets are masked in planning, drift, verification and compliance reports, notifications, the serve API and progress stream, MCP replies, audit records, and the interactive dashboard. The execution state file masks task errors and output while preserving play and task names used by `diff` and `state`. Long lines of a multi-line secret are masked on their own. Inline `!vault` scalars are registered automatically. Unix execution cache permissions are 0700 for the directory and 0600 for result files.
@@ -18,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Go 1.26.10 closes govulncheck GO-2026-6809 (crypto/x509 distrusts compromised intermediate certificates)
 
 ### Fixed
+
+- Variable resolution ignores incidental names, retries unresolved indirect references and isolates rendered values per host. CLI connection templates, ad-hoc inventory variables and delegate-only variables in template files work again.
 
 - Release no longer skips both the gate check and the tests (and so publishes nothing): the unused workflow_run job is gone and job conditions check `validate` explicitly. v1.212.4 was tagged without assets because of this.
 

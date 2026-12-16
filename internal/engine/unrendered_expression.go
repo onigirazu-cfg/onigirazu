@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 )
 
 // Keep rendering failures local to the host/task evaluation, including the
@@ -13,9 +15,10 @@ type unrenderedKey struct{}
 
 // vars must be a per-call copy: rendering and removing failed keys mutate it.
 func (e *ExecutionEngine) lazyEvaluationContext(ctx context.Context, host string, vars map[string]interface{}) context.Context {
-	bad, rendered := e.resolveLazyVars(ctx, host, vars)
+	bad, rendered, sources := e.resolveLazyVars(ctx, host, vars)
+	ctx = expression.WithDefinitions(ctx, sources)
 	if len(rendered) > 0 {
-		ctx = context.WithValue(ctx, renderedKey{}, rendered)
+		ctx = context.WithValue(ctx, renderedKey{}, hostRender{host, rendered})
 	}
 	for name := range bad {
 		delete(vars, name)
@@ -54,6 +57,17 @@ func checkUnrenderedExpression(ctx context.Context, code string, vars map[string
 			}
 		}
 	}
+	var cause error
+	expressionNames(code, func(name, tail string) {
+		_, present := vars[name]
+		if u, ok := bad[name]; ok && !present && cause == nil && !safeUnrenderedUse.MatchString(tail) {
+			cause = fmt.Errorf("variable %q: %w", name, u.err)
+		}
+	})
+	return cause
+}
+
+func expressionNames(code string, visit func(string, string)) {
 	previous := ""
 	for i := 0; i < len(code); {
 		c := code[i]
@@ -77,9 +91,13 @@ func checkUnrenderedExpression(ctx context.Context, code string, vars map[string
 				i++
 			}
 			name := code[start:i]
-			_, present := vars[name]
-			if u, ok := bad[name]; ok && !present && previous != "." && previous != "|" && previous != "is" && !safeUnrenderedUse.MatchString(code[i:]) {
-				return fmt.Errorf("variable %q: %w", name, u.err)
+			tail := strings.TrimSpace(code[i:])
+			keyword := strings.HasPrefix(tail, "=") && !strings.HasPrefix(tail, "==")
+			if previous != "." && previous != "|" && previous != "is" && previous != "is not" && !keyword && !strings.HasPrefix(tail, "(") {
+				visit(name, code[i:])
+			}
+			if previous == "is" && name == "not" {
+				name = "is not"
 			}
 			previous = name
 			continue
@@ -89,7 +107,6 @@ func checkUnrenderedExpression(ctx context.Context, code string, vars map[string
 		}
 		i++
 	}
-	return nil
 }
 
 // Only template blocks in rendered fields contain expressions; literal text

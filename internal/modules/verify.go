@@ -238,7 +238,7 @@ func verifyCheckScript(c verifyCheck) (string, error) {
 		}
 		s += fmt.Sprintf("[ $i = 1 ] || { fail %d 'not installed'; exit 0; }; ", n)
 		if v, ok := a["version"]; ok {
-			s += fmt.Sprintf("ver=$(dpkg-query -W -f='${Version}' %s 2>/dev/null || rpm -q --qf '%%{VERSION}-%%{RELEASE}' %s 2>/dev/null); case \"$ver\" in %s*) ;; *) fail %d \"version $ver\"; exit 0 ;; esac; ", name, name, fmt.Sprint(v), n)
+			s += fmt.Sprintf("ver=$(dpkg-query -W -f='${Version}' %s 2>/dev/null || rpm -q --qf '%%{VERSION}-%%{RELEASE}' %s 2>/dev/null); case \"$ver\" in %s*) ;; *) fail %d \"version $ver\"; exit 0 ;; esac; ", name, name, vq(v), n)
 		}
 		return s + fmt.Sprintf("ok %d ''", n), nil
 	case "service":

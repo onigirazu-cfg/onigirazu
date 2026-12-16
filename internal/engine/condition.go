@@ -10,15 +10,15 @@ import (
 
 // conditionHolds evaluates a when/until/changed_when/failed_when condition
 // against the host's variables. A bare expression and one {{ }} block are
-// evaluated as expressions; other text with {{ }} is rendered as a template
+// evaluated as expressions; control blocks are rendered as templates
 // and the result read as a boolean.
 func (e *ExecutionEngine) conditionHolds(ctx context.Context, condition string, variables map[string]interface{}) (bool, error) {
 	condition = strings.TrimSpace(condition)
 	if condition == "" {
 		return true, nil
 	}
-	if _, whole := expression.Unwrap(condition); whole || !strings.Contains(condition, "{{") {
-		holds, err := expression.Condition(condition, e.expressionVariables(variables))
+	if !strings.Contains(condition, "{%") {
+		holds, err := expression.SourceCondition(ctx, condition, e.expressionVariables(variables))
 		return holds, enrichExpressionError(ctx, condition, variables, err)
 	}
 	rendered, err := e.renderEvaluation(ctx, condition, variables)

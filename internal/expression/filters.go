@@ -34,7 +34,11 @@ var filterNames = []string{
 }
 
 func filterFunctions() []expr.Option {
+	filters := map[string]filterFunc{}
 	fn := func(name string, f func(params ...interface{}) (interface{}, error)) expr.Option {
+		if !strings.HasPrefix(name, "jinja_") {
+			filters[name] = f
+		}
 		return expr.Function(name, f)
 	}
 	str := func(v interface{}) string {
@@ -351,13 +355,17 @@ func filterFunctions() []expr.Option {
 			if len(p) < 2 {
 				return nil, fmt.Errorf("map needs a filter name")
 			}
+			filter, err := mappedFilter(p[1], filters)
+			if err != nil {
+				return nil, err
+			}
 			items, err := Items(p[0])
 			if err != nil {
 				return nil, err
 			}
 			out := make([]interface{}, 0, len(items))
 			for _, item := range items {
-				v, err := applyFilter(str(p[1]), item, p[2:])
+				v, err := filter(append([]interface{}{item}, p[2:]...)...)
 				if err != nil {
 					return nil, err
 				}
@@ -511,16 +519,49 @@ func attribute(item interface{}, name string) interface{} {
 	return item
 }
 
-// applyFilter runs a filter by name, for map('name')
-func applyFilter(name string, value interface{}, args []interface{}) (interface{}, error) {
-	env := map[string]interface{}{"v": value}
-	call := name + "(v"
-	for i, a := range args {
-		key := fmt.Sprintf("a%d", i)
-		env[key] = a
-		call += ", " + key
+var plainName = regexp.MustCompile(`^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*$`)
+
+func dynamicName(v interface{}) (string, error) {
+	name, ok := v.(string)
+	if !ok || !plainName.MatchString(name) {
+		return "", fmt.Errorf("expected a plain filter or test name")
 	}
-	return Eval(call+")", env)
+	return strings.TrimPrefix(strings.TrimPrefix(name, "ansible.builtin."), "ansible.legacy."), nil
+}
+
+// Use the registered function directly. Only evaluator builtins need a call
+// expression, whose tokens all come from this fixed list and argument indexes.
+func mappedFilter(value interface{}, filters map[string]filterFunc) (filterFunc, error) {
+	name, err := dynamicName(value)
+	if err != nil {
+		return nil, err
+	}
+	if f := filters[name]; f != nil {
+		return f, nil
+	}
+	extraMu.RLock()
+	f := extraFilters[name]
+	extraMu.RUnlock()
+	if f != nil {
+		return f, nil
+	}
+	if name == "length" || name == "count" {
+		name = "len"
+	}
+	for _, builtin := range []string{"len", "int", "float", "trim", "first", "last", "sum", "min", "max", "reverse", "flatten", "abs", "round", "bool", "default", "dict2items", "items2dict", "replace", "trimPrefix", "trimSuffix", "splitAfter", "repeat", "indexOf", "lastIndexOf", "hasPrefix", "hasSuffix", "ceil", "floor"} {
+		if name == builtin {
+			return func(args ...interface{}) (interface{}, error) {
+				env := map[string]interface{}{}
+				keys := make([]string, len(args))
+				for i, arg := range args {
+					keys[i] = fmt.Sprintf("a%d", i)
+					env[keys[i]] = arg
+				}
+				return Eval(builtin+"("+strings.Join(keys, ",")+")", env)
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("unknown filter %q", name)
 }
 
 // selectItems is select/reject(test, arg) and selectattr/rejectattr(attr,
@@ -537,6 +578,16 @@ func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
 			return nil, fmt.Errorf("selectattr needs an attribute")
 		}
 		attr, rest = fmt.Sprint(rest[0]), rest[1:]
+	}
+	if len(rest) > 0 {
+		name, err := dynamicName(rest[0])
+		if err != nil {
+			return nil, err
+		}
+		rest = append([]interface{}{name}, rest[1:]...)
+		if len(items) == 0 && !knownSelectionTest(name) {
+			return nil, fmt.Errorf("unknown test %q", name)
+		}
 	}
 	out := []interface{}{}
 	for _, item := range items {
@@ -686,3 +737,30 @@ func setOp(p []interface{}, op string) (interface{}, error) {
 }
 
 var wordRe = regexp.MustCompile(`\w+`)
+
+// Empty inputs must reject unknown tests without executing a filesystem test.
+func knownSelectionTest(name string) bool {
+	switch name {
+	case "success", "succeeded", "successful", "reachable", "finished", "started", "timedout", "all":
+		return true
+	case "any", "nan", "isnan", "uri", "url", "urn", "vault_encrypted", "vaulted_file":
+		return true
+	case "same_file", "is_same_file", "mount", "is_mount", "failed", "failure", "changed", "change":
+		return true
+	case "skipped", "skip", "unreachable", "version", "version_compare", "mapping", "sequence", "iterable":
+		return true
+	case "boolean", "integer", "float", "lower", "upper", "even", "odd", "divisibleby":
+		return true
+	case "subset", "superset", "issubset", "issuperset", "exists", "file", "directory", "link":
+		return true
+	case "abs", "is_file", "is_dir", "is_link", "is_abs", "link_exists", "defined", "undefined":
+		return true
+	case "none", "truthy", "falsy", "equalto", "eq", "sameas", "ne", "in":
+		return true
+	case "contains", "match", "search", "regex", "string", "number", "gt", "lt":
+		return true
+	case "ge", "le":
+		return true
+	}
+	return false
+}

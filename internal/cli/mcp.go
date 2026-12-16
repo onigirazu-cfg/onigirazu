@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 
@@ -115,20 +114,9 @@ func (o *mcpOptions) optionsFrom(args map[string]interface{}) driftCheckOptions 
 		d.become = b
 	}
 	if ev, ok := args["extra_vars"].(map[string]interface{}); ok {
-		keys := make([]string, 0, len(ev))
-		for k := range ev {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			v := ev[k]
-			if _, isString := v.(string); !isString {
-				if j, err := json.Marshal(v); err == nil {
-					v = string(j)
-				}
-			}
-			d.extraVars = append(d.extraVars, fmt.Sprintf("%s=%v", k, v))
-		}
+		// MCP arguments have already passed through JSON decoding.
+		encoded, _ := json.Marshal(ev)
+		d.extraVars = []string{string(encoded)}
 	}
 	d.inventory = o.inventoryPaths(args)
 	return d
@@ -174,7 +162,7 @@ func (o *mcpOptions) tools() []mcpTool {
 			InputSchema: schema([]string{"playbook"}, playbookArgs()),
 			run: func(args map[string]interface{}) (string, error) {
 				d := o.optionsFrom(args)
-				result, err := runPlaybook(d.applyArgs(argString(args, "playbook"), true))
+				result, err := runPlaybookContext(jobContext(), d.applyArgs(argString(args, "playbook"), true))
 				if err != nil {
 					return "", err
 				}
@@ -188,7 +176,7 @@ func (o *mcpOptions) tools() []mcpTool {
 			InputSchema: schema([]string{"playbook"}, playbookArgs()),
 			run: func(args map[string]interface{}) (string, error) {
 				d := o.optionsFrom(args)
-				result, err := runPlaybook(d.applyArgs(argString(args, "playbook"), true))
+				result, err := runPlaybookContext(jobContext(), d.applyArgs(argString(args, "playbook"), true))
 				if err != nil {
 					return "", err
 				}
@@ -202,7 +190,7 @@ func (o *mcpOptions) tools() []mcpTool {
 			InputSchema: schema([]string{"playbook"}, playbookArgs()),
 			run: func(args map[string]interface{}) (string, error) {
 				d := o.optionsFrom(args)
-				result, err := runPlaybook(append(d.applyArgs(argString(args, "playbook"), false), "--verify-only"))
+				result, err := runPlaybookContext(jobContext(), append(d.applyArgs(argString(args, "playbook"), false), "--verify-only"))
 				if err != nil {
 					return "", err
 				}
@@ -220,7 +208,7 @@ func (o *mcpOptions) tools() []mcpTool {
 				if t := argString(args, "control_tags"); t != "" {
 					co.tags = strings.Split(t, ",")
 				}
-				report, _, err := complyReport(context.Background(), co)
+				report, _, err := complyReport(jobContext(), co)
 				if err != nil {
 					return "", err
 				}
@@ -280,7 +268,7 @@ func (o *mcpOptions) tools() []mcpTool {
 			InputSchema: schema([]string{"playbook"}, playbookArgs()),
 			run: func(args map[string]interface{}) (string, error) {
 				d := o.optionsFrom(args)
-				result, err := runPlaybook(d.applyArgs(argString(args, "playbook"), false))
+				result, err := runPlaybookContext(jobContext(), d.applyArgs(argString(args, "playbook"), false))
 				if err != nil {
 					return "", err
 				}
