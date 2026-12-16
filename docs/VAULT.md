@@ -40,4 +40,21 @@ onigirazu vault encrypt_string --name db_password 's3cret'     # prints a !vault
 Encryption uses the first password given (`--vault-id prod@file` writes format 1.2 with the
 label); without one it asks twice.
 
-Values decrypted in a run are plain variables: mark tasks that show them with `no_log: true`.
+## Secret masking
+
+Onigirazu registers decrypted `!vault` scalars individually. A whole encrypted
+file is loaded as ordinary data, so its values are not automatically registered.
+Values shorter than four bytes are not registered. Use `no_log: true` on tasks
+that could expose those values.
+
+Registered values are masked in logs, apply output and the execution cache,
+plan, drift, verify and comply reports, notifications, serve job results and
+progress, MCP tool replies, audit records and the interactive dashboard. In the
+execution state file, task errors and output are masked. Task names, keys and
+resource identities are retained for matching and tracking, so avoid putting
+secrets in those fields.
+
+Managed state and rollback snapshots retain original values so undo can restore
+resources. Their local files use mode 0600 on Unix. The execution cache uses
+mode 0700 for its directory and 0600 for result files. Masking applies to newly
+written records.

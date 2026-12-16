@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 const (
@@ -134,7 +136,7 @@ func (s *server) notify(event string, j *ServeJob, r *JobResult) {
 				if errors.As(err, &requestError) {
 					err = requestError.Err
 				}
-				fmt.Fprintf(os.Stderr, "serve: notify %s %s %s: %v\n", j.Name, event, redactURL(target.URL), err)
+				fmt.Fprintf(os.Stderr, "serve: notify %s %s %s: %s\n", j.Name, event, redactURL(target.URL), logger.Scrub(err.Error()))
 			}
 		}()
 	}

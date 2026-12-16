@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 var (
@@ -139,6 +141,7 @@ func openVaultNodes(n *yaml.Node, changed *bool) error {
 			return fmt.Errorf("line %d: %w", n.Line, err)
 		}
 		n.Tag, n.Value, n.Style = "!!str", string(plain), yaml.DoubleQuotedStyle
+		logger.Redact(n.Value)
 		*changed = true
 		return nil
 	}

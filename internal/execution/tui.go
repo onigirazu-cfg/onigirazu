@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"golang.org/x/term"
 )
@@ -332,7 +333,7 @@ func (w *tuiLogWriter) Write(p []byte) (n int, err error) {
 // modes that show it (warnings and errors always, info in VERBOSE, debug in
 // DEBUG)
 func (m *EnhancedTUIModel) AddLog(message string) {
-	level, text := parseLogLine(message)
+	level, text := parseLogLine(logger.Scrub(message))
 	tier := 1
 	switch level {
 	case "ERROR", "WARN":
@@ -814,8 +815,8 @@ func (m *EnhancedTUIModel) renderStatsModal() string {
 			stats *DetailedTaskStats
 		}
 		var tasksByDur []taskDuration
-		for name, stats := range m.taskStats {
-			tasksByDur = append(tasksByDur, taskDuration{name, stats})
+		for _, stats := range m.taskStats {
+			tasksByDur = append(tasksByDur, taskDuration{stats.Name, stats})
 		}
 		sort.Slice(tasksByDur, func(i, j int) bool {
 			return tasksByDur[i].stats.AvgDuration > tasksByDur[j].stats.AvgDuration
@@ -1593,7 +1594,10 @@ func (m *EnhancedTUIModel) processEvent(event ExecutionEvent) {
 	defer m.mutex.Unlock()
 
 	level := "INFO"
-	msg := event.Message
+	msg := logger.Scrub(event.Message)
+	event.PlayName = logger.Scrub(event.PlayName)
+	taskKey := event.TaskName
+	event.TaskName = logger.Scrub(event.TaskName)
 
 	switch event.Type {
 	case "execution_start":
@@ -1642,8 +1646,12 @@ func (m *EnhancedTUIModel) processEvent(event ExecutionEvent) {
 
 	case "task_end":
 		if event.Result != nil {
-			m.recordResult(*event.Result)
-			for _, entry := range resultLines(event.Result) {
+			result := *event.Result
+			result.TaskName = logger.Scrub(result.TaskName)
+			result.Error = logger.Scrub(result.Error)
+			result.Output = logger.ScrubCopy(result.Output)
+			m.recordResult(result)
+			for _, entry := range resultLines(&result) {
 				m.addLog(entry)
 			}
 		}
@@ -1653,7 +1661,7 @@ func (m *EnhancedTUIModel) processEvent(event ExecutionEvent) {
 			duration = 0
 		}
 
-		if stats, exists := m.taskStats[event.TaskName]; exists {
+		if stats, exists := m.taskStats[taskKey]; exists {
 			// Increment appropriate status counter
 			if event.TaskFailed {
 				stats.Failed++
@@ -1699,7 +1707,7 @@ func (m *EnhancedTUIModel) processEvent(event ExecutionEvent) {
 			} else {
 				newStats.Success = 1
 			}
-			m.taskStats[event.TaskName] = newStats
+			m.taskStats[taskKey] = newStats
 		}
 		return
 

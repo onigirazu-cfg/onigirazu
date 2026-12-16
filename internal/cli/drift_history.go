@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 // Drift history: every drift check is kept in ~/.onigirazu/drift-history, so
@@ -64,7 +66,7 @@ func annotateSince(r *DriftReport, history []historyEntry) {
 				if !checkedHost(&h.DriftReport, host) {
 					continue
 				}
-				if !hasDriftItem(&h.DriftReport, host, items[i].Task) {
+				if !hasDriftItem(&h.DriftReport, host, items[i]) {
 					break
 				}
 				since = h.CheckedAt
@@ -90,9 +92,15 @@ func checkedHost(r *DriftReport, host string) bool {
 	return false
 }
 
-func hasDriftItem(r *DriftReport, host, task string) bool {
+func hasDriftItem(r *DriftReport, host string, item DriftItem) bool {
 	for _, it := range r.Drift[host] {
-		if it.Task == task {
+		if it.Key != "" && item.Key != "" {
+			if reportTaskKey(it.Key) == item.Key {
+				return true
+			}
+			continue
+		}
+		if logger.Scrub(it.Task) == item.Task {
 			return true
 		}
 	}

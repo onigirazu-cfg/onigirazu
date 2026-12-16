@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/diffview"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -161,9 +163,11 @@ func buildDriftReport(playbook string, result *types.PlaybookResult) *DriftRepor
 	}
 	hosts := map[string]bool{}
 	for _, play := range result.Plays {
+		playName := logger.Scrub(play.Name)
 		for _, host := range play.Hosts {
 			hosts[host.Host] = true
 			for _, t := range host.Tasks {
+				key, task := reportTaskKey(t.TaskKey), logger.Scrub(t.TaskName)
 				status := "ok"
 				switch {
 				case t.Ignored:
@@ -176,11 +180,11 @@ func buildDriftReport(playbook string, result *types.PlaybookResult) *DriftRepor
 					status = "changed"
 				}
 				if len(report.Tasks[host.Host]) < 2000 {
-					report.Tasks[host.Host] = append(report.Tasks[host.Host], TaskRun{Key: t.TaskKey, Play: play.Name, Task: t.TaskName, Module: t.Module, Status: status, DurationMS: t.Duration.Milliseconds()})
+					report.Tasks[host.Host] = append(report.Tasks[host.Host], TaskRun{Key: key, Play: playName, Task: task, Module: t.Module, Status: status, DurationMS: t.Duration.Milliseconds()})
 				} else {
 					report.TasksTruncated = true
 				}
-				item := DriftItem{DurationMS: t.Duration.Milliseconds(), Key: t.TaskKey, Play: play.Name, Task: t.TaskName, Module: t.Module, Detail: taskDetail(t), Diff: diffview.TaskDiff(t)}
+				item := DriftItem{DurationMS: t.Duration.Milliseconds(), Key: key, Play: playName, Task: task, Module: t.Module, Detail: logger.Scrub(taskDetail(t)), Diff: diffview.TaskDiff(t)}
 				switch {
 				case t.Failed && !t.Ignored:
 					report.Errors[host.Host] = append(report.Errors[host.Host], item)
@@ -192,9 +196,11 @@ func buildDriftReport(playbook string, result *types.PlaybookResult) *DriftRepor
 		}
 	}
 	report.Hosts = len(hosts)
-	report.Orphans = result.Orphans
+	report.Orphans = slices.Clone(result.Orphans)
 	orphaned := map[string]bool{}
-	for _, o := range result.Orphans {
+	for i := range report.Orphans {
+		o := &report.Orphans[i]
+		o.ID, o.Task = logger.Scrub(o.ID), logger.Scrub(o.Task)
 		orphaned[o.Host] = true
 	}
 	for h := range hosts {
@@ -205,6 +211,10 @@ func buildDriftReport(playbook string, result *types.PlaybookResult) *DriftRepor
 	sort.Strings(report.InSync)
 	return report
 }
+
+// reportTaskKey is a task key as reports carry it: also masked, not hashed,
+// since a hash of a key with a weak secret can be guessed.
+func reportTaskKey(key string) string { return logger.Scrub(key) }
 
 // taskDetail is the short explanation a module gave for a result
 func taskDetail(t types.TaskResult) string {

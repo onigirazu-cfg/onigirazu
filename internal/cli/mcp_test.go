@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 func TestMCPProtocol(t *testing.T) {
@@ -115,5 +117,19 @@ func TestMCPPerCallInventoryDoesNotWriteGlobal(t *testing.T) {
 	host, _ := json.Marshal(resp.Result)
 	if !strings.Contains(string(host), "10.0.0.2") {
 		t.Errorf("inventory_host with per-call inventory: %s", host)
+	}
+}
+
+func TestMCPTextKeepsJSONFieldsAndNumbers(t *testing.T) {
+	const fixture = "9007199254740993"
+	logger.Redact(fixture)
+	const text = `{"9007199254740993": "9007199254740993", "duration": 9007199254740995, "pin": 9007199254740993}`
+	want := `{
+  "9007199254740993": "***",
+  "duration": 9007199254740995,
+  "pin": "***"
+}`
+	if got := scrubMCPText(text); got != want {
+		t.Fatalf("structured text = %s, want %s", got, want)
 	}
 }

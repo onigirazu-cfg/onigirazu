@@ -858,7 +858,7 @@ func (s *server) setPause(paused bool, by, reason string) (servePause, error) {
 	}
 	if err != nil {
 		err = fmt.Errorf("pause state not saved, it holds until a restart: %w", err)
-		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+		fmt.Fprintf(os.Stderr, "serve: %s\n", logger.Scrub(err.Error()))
 	}
 	return s.pause, err
 }
@@ -986,7 +986,7 @@ func (s *server) saveResult(r *JobResult) {
 	err := s.writeResult(r)
 	s.storageError(err)
 	if err != nil {
-		fmt.Fprintf(s.out, "serve: %s: result not saved: %v\n", r.Job, err)
+		fmt.Fprintf(s.out, "serve: %s: result not saved: %s\n", r.Job, logger.Scrub(err.Error()))
 	}
 }
 
@@ -1296,7 +1296,7 @@ func (s *server) expirePending(now time.Time) []*JobResult {
 			continue
 		}
 		if err := s.expire(job, r, now); err != nil {
-			fmt.Fprintf(s.out, "serve: %s: result not saved: %v\n", job, err)
+			fmt.Fprintf(s.out, "serve: %s: result not saved: %s\n", job, logger.Scrub(err.Error()))
 		}
 		expired = append(expired, resultCopy(r))
 	}
@@ -1401,7 +1401,7 @@ next:
 			s.cancels[r.ID] = cancel
 			r.Status, r.Started = "running", time.Now().UTC()
 			if err := s.store(r); err != nil {
-				fmt.Fprintf(s.out, "serve: %s: result not saved: %v\n", r.Job, err)
+				fmt.Fprintf(s.out, "serve: %s: result not saved: %s\n", r.Job, logger.Scrub(err.Error()))
 			}
 			s.notify(eventStart, q.job, resultCopy(r))
 			fmt.Fprintf(s.out, "serve: %s: running (%s)\n", q.job.Name, r.Trigger)
@@ -1453,7 +1453,7 @@ next:
 			s.maskResult(r)
 			delete(s.secrets, r.ID)
 			if err := s.store(r); err != nil {
-				fmt.Fprintf(s.out, "serve: %s: result not saved: %v\n", r.Job, err)
+				fmt.Fprintf(s.out, "serve: %s: result not saved: %s\n", r.Job, logger.Scrub(err.Error()))
 			}
 			switch r.Status {
 			case statusCancelled:
@@ -1490,6 +1490,9 @@ func (s *server) runSecretMask(id string) *strings.Replacer {
 
 // maskResult also hides parameters echoed in execution errors and reports; mu is held.
 func (s *server) maskResult(r *JobResult) {
+	r.Summary = logger.Scrub(r.Summary)
+	// Reports already mask registered values in their builders, which know
+	// which fields carry text and which identify hosts or hold statuses.
 	mask := s.runSecretMask(r.ID)
 	if mask == nil {
 		return
@@ -2868,25 +2871,26 @@ func driftDifference(from, other *DriftReport) []compareItem {
 	unkeyed := make(map[taskName]bool)
 	for host, items := range other.Drift {
 		for _, item := range items {
-			name := taskName{host, item.Play, item.Task}
+			name := taskName{host, logger.Scrub(item.Play), logger.Scrub(item.Task)}
 			names[name] = true
 			if item.Key == "" {
 				unkeyed[name] = true
 			} else {
-				keys[taskKey{host, item.Key}] = true
+				keys[taskKey{host, reportTaskKey(item.Key)}] = true
 			}
 		}
 	}
 	out := make([]compareItem, 0)
 	for host, items := range from.Drift {
 		for _, item := range items {
-			name := taskName{host, item.Play, item.Task}
+			name := taskName{host, logger.Scrub(item.Play), logger.Scrub(item.Task)}
 			matched := names[name]
-			if item.Key != "" {
-				matched = keys[taskKey{host, item.Key}] || unkeyed[name]
+			key := reportTaskKey(item.Key)
+			if key != "" {
+				matched = keys[taskKey{host, key}] || unkeyed[name]
 			}
 			if !matched {
-				out = append(out, compareItem{Host: host, Key: item.Key, Play: item.Play, Task: item.Task, Module: item.Module})
+				out = append(out, compareItem{Host: host, Key: key, Play: name.play, Task: name.task, Module: item.Module})
 			}
 		}
 	}
@@ -3328,13 +3332,14 @@ func firstFailure(errs map[string][]DriftItem, mask *strings.Replacer) string {
 	}
 	sort.Strings(hosts)
 	item := errs[hosts[0]][0]
-	detail := item.Detail
+	detail, task := logger.Scrub(item.Detail), logger.Scrub(item.Task)
 	if mask != nil {
-		detail = mask.Replace(detail) // before any trimming or cutting changes a secret's exact text
+		// Mask before any trimming or cutting changes a secret's exact text.
+		detail, task = mask.Replace(detail), mask.Replace(task)
 	}
 	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(detail), "\n", 2)[0])
 	if line == "" {
-		line = item.Task + " failed"
+		line = task + " failed"
 	}
 	if r := []rune(line); len(r) > 200 {
 		line = string(r[:199]) + "…"

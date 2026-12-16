@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -29,6 +30,10 @@ var (
 // Redact registers a value to hide from every log line, also as it looks
 // inside JSON or %q: messages can carry either
 func Redact(value string) {
+	// A value read from a file often ends in a newline that is gone where it is used
+	if trimmed := strings.TrimRight(value, "\r\n"); trimmed != value {
+		Redact(trimmed)
+	}
 	if len(value) < 4 || strings.TrimSpace(value) == "" {
 		return
 	}
@@ -121,33 +126,124 @@ func scrubFields(fields map[string]interface{}) (map[string]interface{}, error) 
 	if err := dec.Decode(&out); err != nil {
 		return nil, err
 	}
-	scrubbed, _ := scrubValue(out).(map[string]interface{})
+	scrubbed, _ := scrubValue(out, true).(map[string]interface{})
 	return scrubbed, nil
 }
 
-func scrubValue(value interface{}) interface{} {
+// ScrubCopy copies maps and slices, masking strings and the numbers that are a
+// registered secret. Field names and other numbers stay as they are; typed
+// collections and structs inside the value come back in their JSON shape.
+func ScrubCopy[T any](value T) T {
+	if copy, ok := scrubValue(value, false).(T); ok {
+		return copy
+	}
+	return value
+}
+
+func scrubValue(value interface{}, logFields bool) interface{} {
 	switch v := value.(type) {
 	case string:
 		return Scrub(v)
 	case json.Number:
-		if s := Scrub(v.String()); s != v.String() {
-			return s
+		if logFields {
+			if s := Scrub(v.String()); s != v.String() {
+				return s
+			}
+		} else if isSecret(v.String()) {
+			return redacted
 		}
-		return v
+	case int, int64, uint64:
+		if isSecret(fmt.Sprint(v)) {
+			return redacted
+		}
+	case float64:
+		if isSecret(strconv.FormatFloat(v, 'f', -1, 64)) {
+			return redacted
+		}
+	case bool, nil, []byte:
+		return value
 	case []interface{}:
-		for i := range v {
-			v[i] = scrubValue(v[i])
-		}
-		return v
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(v))
-		for k, item := range v {
-			out[Scrub(k)] = scrubValue(item)
+		out := slices.Clone(v)
+		for i, item := range v {
+			out[i] = scrubValue(item, logFields)
 		}
 		return out
-	default: // booleans and null
-		return v
+	case []map[string]interface{}:
+		out := slices.Clone(v)
+		for i, item := range v {
+			out[i] = ScrubCopy(item)
+		}
+		return out
+	case []string:
+		out := slices.Clone(v)
+		for i, item := range v {
+			out[i] = Scrub(item)
+		}
+		return out
+	case map[string]string:
+		if v != nil {
+			out := make(map[string]string, len(v))
+			for k, item := range v {
+				out[k] = Scrub(item)
+			}
+			return out
+		}
+	case map[string]interface{}:
+		if v != nil {
+			out := make(map[string]interface{}, len(v))
+			for k, item := range v {
+				if logFields {
+					k = Scrub(k)
+				}
+				out[k] = scrubValue(item, logFields)
+			}
+			return out
+		}
+	default:
+		return scrubTyped(value, logFields)
 	}
+	return value
+}
+
+// scrubTyped handles the collections scrubValue has no case for
+func scrubTyped(value interface{}, logFields bool) interface{} {
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.String:
+		return Scrub(v.String())
+	case reflect.Slice, reflect.Array:
+		out := make([]interface{}, v.Len())
+		for i := range out {
+			out[i] = scrubValue(v.Index(i).Interface(), logFields)
+		}
+		return out
+	case reflect.Map:
+		out := make(map[string]interface{}, v.Len())
+		for _, key := range v.MapKeys() {
+			out[fmt.Sprint(key.Interface())] = scrubValue(v.MapIndex(key).Interface(), logFields)
+		}
+		return out
+	case reflect.Struct, reflect.Pointer:
+		data, err := json.Marshal(value)
+		if err != nil {
+			return Scrub(fmt.Sprintf("%+v", value))
+		}
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		var out interface{}
+		if err := dec.Decode(&out); err != nil {
+			return redacted
+		}
+		return scrubValue(out, logFields)
+	}
+	return value
+}
+
+// isSecret reports whether text is exactly a registered value
+func isSecret(text string) bool {
+	redactMu.RLock()
+	defer redactMu.RUnlock()
+	return known[text]
 }
 
 // resetRedaction forgets every registered secret (tests)

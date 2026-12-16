@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -325,4 +326,29 @@ func TestBuildDriftReportTaskCap(t *testing.T) {
 	assert.True(t, r.TasksTruncated)
 	assert.Equal(t, 1, r.DriftTasks)
 	assert.Equal(t, int64(1000), r.Drift["web"][0].DurationMS)
+}
+
+func TestBuildDriftReportCopiesOrphansAndMasksKeys(t *testing.T) {
+	const one, two = "drift-fixture-secret-one", "drift-fixture-secret-two"
+	logger.Redact(one)
+	logger.Redact(two)
+	orphan := types.ManagedOrphan{Host: "host", Type: "file", ID: "/tmp/" + one, Task: "create " + one}
+	result := runOf("host",
+		types.TaskResult{TaskName: one, TaskKey: "play/tasks/" + one, Changed: true},
+		types.TaskResult{TaskName: two, TaskKey: "play/tasks/" + two, Changed: true},
+	)
+	result.Orphans = []types.ManagedOrphan{orphan}
+	report := buildDriftReport("play.yml", result)
+	require.Equal(t, orphan, result.Orphans[0])
+	require.Equal(t, types.ManagedOrphan{Host: "host", Type: "file", ID: "/tmp/***", Task: "create ***"}, report.Orphans[0])
+	items := report.Drift["host"]
+	require.Len(t, items, 2)
+	require.Equal(t, "***", items[0].Task)
+	require.Equal(t, items[0].Task, items[1].Task)
+	require.Equal(t, "play/tasks/***", items[0].Key) // masked, not hashed: a hash of a weak secret can be guessed
+	require.Equal(t, items[0].Key, report.Tasks["host"][0].Key)
+
+	previous := &DriftReport{Drift: map[string][]DriftItem{"host": {{Key: result.Plays[0].Hosts[0].Tasks[0].TaskKey, Task: one}}}}
+	require.True(t, hasDriftItem(previous, "host", items[0]))
+	require.False(t, hasDriftItem(previous, "other", items[0]))
 }

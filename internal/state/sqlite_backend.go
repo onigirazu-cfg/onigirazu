@@ -147,7 +147,7 @@ func (sb *SQLiteBackend) SaveState(ctx context.Context, state *types.State) erro
 	}
 
 	// Marshal state to JSON
-	stateJSON, err := json.MarshalIndent(state, "", "  ")
+	stateJSON, err := json.MarshalIndent(scrubStateResults(state), "", "  ")
 	if err != nil {
 		return fmt.Errorf("error serializing state: %w", err)
 	}

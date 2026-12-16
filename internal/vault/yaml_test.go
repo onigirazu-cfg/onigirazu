@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 func TestLoadInlineAndWholeFile(t *testing.T) {
@@ -58,5 +60,34 @@ func TestLazySource(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("the source is asked once, got %d", calls)
+	}
+}
+
+func TestLoadRegistersInlineValuesOnly(t *testing.T) {
+	const inline = "inline-vault-registration-fixture"
+	const whole = "whole-vault-registration-fixture"
+	SetSecrets([]Secret{testSecret})
+	defer SetSecrets(nil)
+	ciphertext, err := Encrypt([]byte(inline), testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := "value: !vault |\n  " + strings.ReplaceAll(strings.TrimSpace(string(ciphertext)), "\n", "\n  ") + "\n"
+	if _, err := Load([]byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+	if got := logger.Scrub(inline); got != "***" {
+		t.Fatal("inline value was not registered")
+	}
+	ciphertext, err = Encrypt([]byte("value: "+whole+"\n"), testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := Load(ciphertext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(plain), whole) || logger.Scrub(whole) != whole {
+		t.Fatal("whole-file value was changed or registered")
 	}
 }

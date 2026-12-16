@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -251,5 +252,38 @@ func TestCacheManager_Prune(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "exec-old-0.json")); err == nil {
 		t.Errorf("oldest run kept")
+	}
+}
+
+func TestCacheModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	root := t.TempDir()
+	existing := filepath.Join(root, "existing")
+	require.NoError(t, os.Mkdir(existing, 0o755))
+	require.NoError(t, os.Chmod(existing, 0o755))
+	previous := filepath.Join(existing, "old.json")
+	require.NoError(t, os.WriteFile(previous, nil, 0o644))
+	require.NoError(t, os.Chmod(previous, 0o644))
+	for _, dir := range []string{existing, filepath.Join(root, "new")} {
+		manager, err := NewCacheManagerWithPath(dir)
+		require.NoError(t, err)
+		st, err := os.Stat(dir)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o700), st.Mode().Perm())
+		if dir == existing {
+			st, err := os.Stat(previous)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0o600), st.Mode().Perm())
+		}
+		for _, id := range []string{"old", "new"} {
+			require.NoError(t, manager.Save(&ExecutionResult{ExecutionID: id}))
+		}
+		for _, name := range []string{"old.json", "new.json", "current.json"} {
+			st, err := os.Stat(filepath.Join(dir, name))
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0o600), st.Mode().Perm())
+		}
 	}
 }

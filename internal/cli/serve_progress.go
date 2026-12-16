@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/engine"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -107,10 +108,10 @@ func (p *runProgress) emit(e progressEvent) {
 		return
 	}
 	if e.Type == "play_start" {
-		p.play = p.mask.Replace(e.Play)
+		p.play = p.mask.Replace(logger.Scrub(e.Play))
 	}
 	if e.Type == "plan" {
-		e.Play = p.mask.Replace(e.Play)
+		e.Play = p.mask.Replace(logger.Scrub(e.Play))
 		hosts := make([]string, len(e.Hosts))
 		for i, host := range e.Hosts {
 			hosts[i] = p.mask.Replace(host)
@@ -123,7 +124,7 @@ func (p *runProgress) emit(e progressEvent) {
 	} else {
 		e.Play = p.play
 	}
-	e.Task, e.Host = p.mask.Replace(e.Task), p.mask.Replace(e.Host)
+	e.Task, e.Host = p.mask.Replace(logger.Scrub(e.Task)), p.mask.Replace(e.Host)
 	p.seq++
 	e.Seq, e.At = p.seq, time.Now().UTC()
 	if e.Host != "" {
