@@ -524,7 +524,7 @@ func (m *EnhancedManager) createBackup() error {
 	}
 	defer src.Close()
 
-	dst, err := os.Create(backupFile) // #nosec G304 -- backupFile is constructed from state file path
+	dst, err := createOwnerOnly(backupFile)
 	if err != nil {
 		return err
 	}
@@ -617,7 +617,7 @@ func (m *EnhancedManager) Restore(backupFile string) error {
 	}
 	defer src.Close()
 
-	dst, err := os.Create(m.stateFile)
+	dst, err := createOwnerOnly(m.stateFile)
 	if err != nil {
 		m.mutex.Unlock()
 		return err

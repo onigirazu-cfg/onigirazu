@@ -132,7 +132,7 @@ func (rm *RotationManager) archiveResults(results []types.PlayResult, playbook s
 	}
 
 	// Create archive directory if it doesn't exist
-	if err := os.MkdirAll(rm.policy.ArchiveDir, 0755); err != nil {
+	if err := os.MkdirAll(rm.policy.ArchiveDir, 0750); err != nil {
 		return fmt.Errorf("failed to create archive directory: %w", err)
 	}
 
@@ -160,7 +160,7 @@ func (rm *RotationManager) archiveResults(results []types.PlayResult, playbook s
 
 	// Compress if compression manager available (try to get compression manager)
 	// For now, write uncompressed JSON; compression is optional for archives
-	if err := os.WriteFile(archiveFile, jsonData, 0644); err != nil {
+	if err := writeOwnerOnly(archiveFile, jsonData); err != nil {
 		return fmt.Errorf("failed to write archive file: %w", err)
 	}
 
