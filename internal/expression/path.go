@@ -39,6 +39,9 @@ func LookupPath(path string, variables map[string]interface{}) (value interface{
 // IndexPath walks already evaluated values, preserving explicit None.
 func IndexPath(value interface{}, keys []interface{}, found bool) (interface{}, bool) {
 	for _, key := range keys {
+		if _, failed := value.(*EntryError); failed {
+			return value, true
+		}
 		value, found = indexValue(value, key)
 		if !found {
 			return nil, false
@@ -49,8 +52,9 @@ func IndexPath(value interface{}, keys []interface{}, found bool) (interface{}, 
 
 // jinjaDefined is "path is defined": a variable that holds None is defined
 func jinjaDefined(variables map[string]interface{}, path string, fallback interface{}) bool {
-	if _, found, known := LookupPath(path, variables); known {
-		return found
+	if v, found, known := LookupPath(path, variables); known {
+		_, failed := v.(*EntryError)
+		return found && !failed
 	}
 	return fallback != nil
 }

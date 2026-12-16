@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reading a list or map with a failed entry now reports the original error. Other entries remain accessible at their original keys and indices.
 - Conditions reject Jinja control blocks outside quotes. Variable tests and indirect lookups resolve definitions consistently, including sibling references in maps and lists.
 - Tasks on an existing host see inventory updates from `add_host` in the same play. Values supplied by `add_host` remain literal.
 

@@ -34,6 +34,9 @@ func lookupVarsPlugin(vars map[string]interface{}, terms []interface{}) ([]inter
 			}
 			return nil, fmt.Errorf("lookup vars: no variable %q", n)
 		}
+		if err := EntryFailure(v); err != nil {
+			return nil, err
+		}
 		out = append(out, v)
 	}
 	return out, nil

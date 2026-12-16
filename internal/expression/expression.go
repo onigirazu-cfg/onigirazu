@@ -152,6 +152,11 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			return Truthy(params[0]), nil
 		}, new(func(interface{}) bool)),
 		expr.Function("jinja_in", func(params ...interface{}) (interface{}, error) {
+			if _, list := params[1].([]interface{}); list {
+				if err := EntryFailure(params[1]); err != nil {
+					return nil, err
+				}
+			}
 			return contains(params[1], params[0]), nil
 		}),
 		expr.Function("dict2items", func(params ...interface{}) (interface{}, error) {
@@ -212,7 +217,11 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 	}, append(extraFilterOptions(), filterFunctions()...)...)
 	if lazy {
 		calls := callTargets{}
-		options = append(options, expr.Function("jinja_variable", variableValue), expr.Patch(calls), expr.Patch(variablePatch{calls}))
+		options = append(options,
+			expr.Function("jinja_variable", variableValue),
+			expr.Function("jinja_shape", variableShape),
+			expr.Function("jinja_probe", variableProbe),
+			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
 	program, err := expr.Compile(notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression))))))), options...)
 	if err != nil {

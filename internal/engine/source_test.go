@@ -457,15 +457,96 @@ func TestSourceDelegateTemplate(t *testing.T) {
 	inv := inventory.NewManager(nil, e.logger, nil)
 	e.inventoryMgr = inv
 	const name = "delegate.example.com"
-	h := types.Host{Name: name, Address: name, Vars: map[string]interface{}{"ansible_connection": "local", "root": "/opt", "path": "{{ root }}/app"}}
+	h := types.Host{Name: name, Address: name, Vars: map[string]interface{}{"ansible_connection": "local", "root": "/opt", "path": "{{ root }}/app", "broken": []interface{}{"good", "{{ nosuch }}"}}}
 	require.NoError(t, inv.SetInventory(&types.Inventory{Groups: map[string]*types.Group{"all": {Name: "all", Hosts: map[string]*types.Host{name: &h}}}}))
 	require.NoError(t, inv.AddHost(name, map[string]interface{}{"literal": "{{ 42 }}"}, nil))
 	dir := t.TempDir()
 	src, dest := filepath.Join(dir, "src"), filepath.Join(dir, "out")
 	require.NoError(t, os.WriteFile(src, []byte("{{ path }}|{{ literal }}"), 0600))
 	task := types.Task{Name: "sample", Module: "template", DelegateTo: name, Args: map[string]interface{}{"src": src, "dest": dest}}
+	task.RegisterVars = map[string]string{"seen": "broken is defined"}
 	require.NoError(t, e.executeTaskOnHost(context.Background(), &task, &types.Host{Name: "example.com"}, nil, &types.PlayResult{}))
 	b, err := os.ReadFile(dest)
 	require.NoError(t, err)
 	require.Equal(t, "/opt/app|{{ 42 }}", string(b))
+
+	require.Equal(t, false, e.getHostVar("example.com", "seen"))
+	require.NoError(t, os.WriteFile(src, []byte("{{ broken | to_json }}"), 0600))
+	err = e.executeTaskOnHost(context.Background(), &task, &types.Host{Name: "example.com"}, nil, &types.PlayResult{})
+	require.ErrorContains(t, err, "nosuch")
+}
+
+func TestSourceFailedEntries(t *testing.T) {
+	type dict = map[string]interface{}
+	defs := dict{
+		"bl":     []interface{}{"a", "{{ nosuch }}", "c"},
+		"bm":     dict{"a": 1, "b": "{{ nosuch }}"},
+		"alb":    "{{ bl }}",
+		"joined": "{{ bl | join(',') }}",
+		"only":   dict{"b": "{{ nosuch }}"},
+		"cfg":    dict{"base": "/b", "paths": []interface{}{"{{ cfg.base }}/1", "{{ cfg.base }}/2"}},
+	}
+	e, _ := becomeExprEngine(t)
+	v := maps.Clone(defs)
+	ctx := e.lazyEvaluationContext(context.Background(), "example.com", v)
+	for code, want := range map[string]string{
+		"bl[0]": "a", "bl[2]": "c", "bl[-1]": "c", "bm.a": "1",
+		"bl[1] | default('d')": "d", "bm.b | default('d')": "d", "alb[2]": "c", "bm.b is undefined": "True",
+		"bl | length": "3", "bm is mapping": "True", "bl is sequence": "True",
+		"'zz' not in bm": "True", "'b' in bm": "True", "bm.keys() | length": "2",
+		"cfg.paths | join(',')": "/b/1,/b/2", "cfg | to_json | from_json == cfg": "True",
+	} {
+		t.Run(code, func(t *testing.T) {
+			got, err := e.renderEvaluation(ctx, "{{ "+code+" }}", v)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		})
+	}
+	for _, code := range []string{
+		"bl", "bm", "alb", "only", "joined | to_json", "alb | to_json", "bl[1] | to_json",
+		"bm.b.x | to_json", "bl[1]", "bm.b", "bl | join(',')", "bm | to_json",
+		"bl | map('upper') | list", "bl | select | list", "bl | sort", "bm | dict2items", "lookup('vars', 'bl')",
+	} {
+		t.Run(code, func(t *testing.T) {
+			_, err := e.renderEvaluation(ctx, "{{ "+code+" }}", v)
+			require.ErrorContains(t, err, "nosuch")
+			switch code {
+			case "bl", "alb":
+				require.ErrorContains(t, err, "bl[1]")
+			case "bm":
+				require.ErrorContains(t, err, "bm.b")
+			}
+		})
+	}
+	dir := t.TempDir()
+	src, dest := filepath.Join(dir, "src"), filepath.Join(dir, "out")
+	require.NoError(t, os.WriteFile(src, []byte("{{ bm }}"), 0600))
+	host := types.Host{Name: "example.com", Vars: dict{"ansible_connection": "local"}}
+	for name, task := range map[string]types.Task{
+		"copy":       {Module: "copy", Args: dict{"content": "{{ bl }}", "dest": dest}},
+		"template":   {Module: "template", Args: dict{"src": src, "dest": dest}},
+		"fact":       {Module: "set_fact", Args: dict{"x": "{{ bm }}"}},
+		"loop":       {Loop: &types.Loop{Expr: "bl"}},
+		"items":      {Loop: &types.Loop{Items: []interface{}{"{{ bm }}"}}},
+		"env":        {Environment: dict{"VALUE": "{{ bl }}"}},
+		"debug-var":  {Args: dict{"var": "bm"}},
+		"projection": {RegisterVars: map[string]string{"x": "bm"}},
+		"delegate":   {DelegateTo: "localhost", Args: dict{"msg": "{{ alb }}"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			task.Name = name
+			if task.Module == "" {
+				task.Module = "debug"
+			}
+			if task.Args == nil {
+				task.Args = dict{"msg": "ok"}
+			}
+			run := e.executeTaskOnHost
+			if task.Loop != nil {
+				run = e.runLoopOnHost
+			}
+			err := run(context.Background(), &task, &host, defs, &types.PlayResult{})
+			require.ErrorContains(t, err, "nosuch")
+		})
+	}
 }

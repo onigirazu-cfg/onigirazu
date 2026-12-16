@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -54,16 +55,23 @@ func (m *DebugModule) Execute(ctx context.Context, host types.Host, args map[str
 				result.Error = "debug var expects a bare expression, drop the braces"
 				return result, nil
 			}
-			vars := taskVars(args)
+			vars := expression.EvaluationVars(ctx, taskVars(args))
 			value, found, _ := expression.LookupPath(varStr, vars)
 			if !found {
 				// an expression, as in Ansible: result['stdout'], x | length
 				if v, err := expression.Eval(varStr, vars); err == nil {
 					value, found = v, true
+				} else if errors.As(err, new(*expression.EntryError)) {
+					result.Success, result.Error = false, err.Error()
+					return result, nil
 				}
 			}
 			if !found {
 				value = "VARIABLE IS NOT DEFINED!"
+			}
+			if err := expression.EntryFailure(value); err != nil {
+				result.Success, result.Error = false, err.Error()
+				return result, nil
 			}
 			msg = varStr + ": " + debugText(value)
 			result.Output[varStr] = value

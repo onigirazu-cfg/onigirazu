@@ -17,6 +17,17 @@ type unrenderedKey struct{}
 func (e *ExecutionEngine) lazyEvaluationContext(ctx context.Context, host string, vars map[string]interface{}) context.Context {
 	bad, rendered, sources := e.resolveLazyVars(ctx, host, vars)
 	ctx = expression.WithDefinitions(ctx, sources)
+	var partial map[string]interface{}
+	if len(bad) > 0 {
+		partial = make(map[string]interface{})
+		for name, v := range vars {
+			if expression.EntryFailure(v) != nil {
+				partial[name] = v
+				delete(vars, name)
+			}
+		}
+	}
+	ctx = expression.WithFailedEntries(ctx, partial)
 	if len(rendered) > 0 {
 		ctx = context.WithValue(ctx, renderedKey{}, hostRender{host, rendered})
 	}

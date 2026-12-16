@@ -1481,20 +1481,28 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 	}
 
-	moduleVars := taskVars
+	moduleCtx, moduleVars := ctx, taskVars
 	if task.Module == "template" && task.DelegateTo != "" && renderedArgs["src"] != nil {
 		moduleVars = e.mergeVariables(taskVars)
 		// Resolve delegate inventory in its own scope. Only fill missing
 		// names, leaving failed source definitions undefined.
 		delegateVars := e.hostVariables(&target, nil)
-		e.lazyHostContext(ctx, &target, delegateVars)
+		delegateCtx := e.lazyHostContext(ctx, &target, delegateVars)
+		partial := make(map[string]interface{})
+		maps.Copy(partial, expression.FailedEntries(ctx))
 		for k := range target.Vars {
 			_, exists := taskVars[k]
 			_, failed := unrendered[k]
-			if v, ok := delegateVars[k]; ok && !exists && !failed {
+			if _, incomplete := partial[k]; exists || failed || incomplete {
+				continue
+			}
+			if v, ok := delegateVars[k]; ok {
 				moduleVars[k] = v
+			} else if v, ok := expression.FailedEntries(delegateCtx)[k]; ok {
+				partial[k] = v
 			}
 		}
+		moduleCtx = expression.WithFailedEntries(ctx, partial)
 	}
 
 	moduleTask := &types.Task{
@@ -1514,15 +1522,15 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	// async with poll: 0 starts the task in the background; async_status
 	// reports on it by the job id. The run waits for such jobs at its end.
 	if task.Async > 0 && task.PollSet && task.Poll == 0 {
-		return e.startAsyncJob(ctx, task, moduleTask, host, target, moduleVars, playResult)
+		return e.startAsyncJob(moduleCtx, task, moduleTask, host, target, moduleVars, playResult)
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		// async: the task may run at most that many seconds (Ansible polls
 		// it every poll seconds; here the connection waits for it)
-		runCtx, cancelRun := ctx, context.CancelFunc(func() {})
+		runCtx, cancelRun := moduleCtx, context.CancelFunc(func() {})
 		if task.Async > 0 {
-			runCtx, cancelRun = context.WithTimeout(ctx, time.Duration(task.Async)*time.Second)
+			runCtx, cancelRun = context.WithTimeout(moduleCtx, time.Duration(task.Async)*time.Second)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(moduleVars))
 		if task.Async > 0 {
@@ -2171,7 +2179,7 @@ func (e *ExecutionEngine) loopItems(ctx context.Context, loop *types.Loop, varia
 	}
 
 	if loop.Expr != "" {
-		value, err := expression.Eval(loop.Expr, e.expressionVariables(variables))
+		value, err := expression.Eval(loop.Expr, expression.EvaluationVars(ctx, e.expressionVariables(variables)))
 		err = enrichExpressionError(ctx, loop.Expr, variables, err)
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", loop.Expr, err)
@@ -3375,7 +3383,7 @@ func (e *ExecutionEngine) applyRegisterProjections(ctx context.Context, task *ty
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		value, err := expression.Eval(task.RegisterVars[name], e.expressionVariables(vars))
+		value, err := expression.Eval(task.RegisterVars[name], expression.EvaluationVars(ctx, e.expressionVariables(vars)))
 		err = enrichExpressionError(ctx, task.RegisterVars[name], vars, err)
 		if err != nil {
 			result.Failed, result.Success, result.Error = true, false, fmt.Sprintf("register %s: %v", name, err)

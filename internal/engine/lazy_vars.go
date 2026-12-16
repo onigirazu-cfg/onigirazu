@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -148,6 +149,15 @@ func (e *ExecutionEngine) resolveLazyVars(ctx context.Context, host string, vars
 	// a container without forcing any of its siblings.
 	active := map[string]bool{}
 	cache := map[string]interface{}{}
+	failedLeaf := func(path string) (interface{}, bool) {
+		if cause, ok := errors.AsType[*expression.EntryError](bad[path].err); ok {
+			return cause, true
+		}
+		if strings.ContainsAny(path, ".[") {
+			return &expression.EntryError{Path: path, Cause: bad[path].err}, true
+		}
+		return nil, false
+	}
 	leaf := func(path string, value interface{}, keys []interface{}) (interface{}, bool) {
 		if !hasTemplate(value) {
 			return expression.IndexPath(value, keys, true)
@@ -159,13 +169,15 @@ func (e *ExecutionEngine) resolveLazyVars(ctx context.Context, host string, vars
 			bad[path] = unrenderedVar{text: fmt.Sprint(value), err: fmt.Errorf("cyclic variable reference to %q", path)}
 		}
 		if _, failed := bad[path]; failed {
-			return nil, false
+			return failedLeaf(path)
 		}
 		active[path] = true
 		var result interface{}
 		var err error
 		if inventory.IsConnectionVar(path) {
 			result, err = e.renderEvaluation(ctx, fmt.Sprint(value), env)
+		} else if alias, ok := containerAlias(value, env); ok {
+			result = alias
 		} else {
 			var args map[string]interface{}
 			args, err = e.renderEvaluationArgs(ctx, map[string]interface{}{"v": value}, env)
@@ -176,11 +188,11 @@ func (e *ExecutionEngine) resolveLazyVars(ctx context.Context, host string, vars
 		}
 		delete(active, path)
 		if _, cycle := bad[path]; cycle {
-			return nil, false
+			return failedLeaf(path)
 		}
 		if err != nil {
 			bad[path] = unrenderedVar{text: fmt.Sprint(value), err: err}
-			return nil, false
+			return failedLeaf(path)
 		}
 		cache[path] = result
 		return expression.IndexPath(result, keys, true)
@@ -244,6 +256,21 @@ func (e *ExecutionEngine) resolveLazyVars(ctx context.Context, host string, vars
 	return bad, rendered, sources
 }
 
+// A plain alias preserves the container for later reads of individual entries.
+func containerAlias(value interface{}, env map[string]interface{}) (interface{}, bool) {
+	text, _ := value.(string)
+	code, whole := expression.Unwrap(text)
+	if !whole {
+		return nil, false
+	}
+	v, _, _ := expression.LookupPath(code, env)
+	switch v.(type) {
+	case []interface{}, map[string]interface{}:
+		return v, true
+	}
+	return nil, false
+}
+
 // Quote keys that would otherwise collide with a nested path.
 func fieldPath(parent, key string) string {
 	if strings.ContainsAny(key, ".[]") {
@@ -252,8 +279,8 @@ func fieldPath(parent, key string) string {
 	return parent + "." + key
 }
 
-// walkDefinition follows requested keys first. Whole-container reads collect
-// resolved leaves only, so no resolver state can escape into a task argument.
+// walkDefinition follows requested keys first. Keep failures at their original
+// positions so siblings and shape queries remain available.
 func walkDefinition(path string, value interface{}, keys []interface{}, leaf func(string, interface{}, []interface{}) (interface{}, bool)) (interface{}, bool) {
 	switch v := value.(type) {
 	case map[string]interface{}:
@@ -266,17 +293,13 @@ func walkDefinition(path string, value interface{}, keys []interface{}, leaf fun
 			return walkDefinition(fieldPath(path, k), child, keys[1:], leaf)
 		}
 		out := make(map[string]interface{}, len(v))
-		valid := len(v) == 0
 		for k, child := range v {
-			if x, ok := walkDefinition(fieldPath(path, k), child, nil, leaf); ok {
-				valid = true
-				if x == expression.Omit {
-					continue
-				}
+			x, _ := walkDefinition(fieldPath(path, k), child, nil, leaf)
+			if x != expression.Omit {
 				out[k] = x
 			}
 		}
-		return out, valid
+		return out, true
 	case []interface{}:
 		if len(keys) > 0 {
 			i, ok := keys[0].(int)
@@ -289,29 +312,11 @@ func walkDefinition(path string, value interface{}, keys []interface{}, leaf fun
 			return walkDefinition(fmt.Sprintf("%s[%d]", path, i), v[i], keys[1:], leaf)
 		}
 		out := make([]interface{}, 0, len(v))
-		var sparse map[int]interface{}
 		for i, child := range v {
-			x, ok := walkDefinition(fmt.Sprintf("%s[%d]", path, i), child, nil, leaf)
-			if !ok {
-				// Preserve sibling indices without inserting a fake None at a failed index.
-				if sparse == nil {
-					sparse = make(map[int]interface{}, len(v))
-					for j, item := range out {
-						sparse[j] = item
-					}
-				}
-				continue
-			}
+			x, _ := walkDefinition(fmt.Sprintf("%s[%d]", path, i), child, nil, leaf)
 			if x != expression.Omit {
-				if sparse != nil {
-					sparse[i] = x
-				} else {
-					out = append(out, x)
-				}
+				out = append(out, x)
 			}
-		}
-		if sparse != nil {
-			return sparse, len(sparse) > 0
 		}
 		return out, true
 	}

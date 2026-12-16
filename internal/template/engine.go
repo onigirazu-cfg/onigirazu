@@ -2,6 +2,7 @@ package template
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -177,7 +178,7 @@ func (e *Engine) GetSecretManager() *secrets.TemplateSecretManager {
 
 // Render renders a template string with variables
 func (e *Engine) Render(ctx context.Context, templateStr string, variables map[string]interface{}) (string, error) {
-	variables = e.ExpressionVariables(variables)
+	variables = expression.EvaluationVars(ctx, e.ExpressionVariables(variables))
 	// no template syntax at all: most arguments; the passes below are
 	// regular expressions over the whole text
 	if !strings.Contains(templateStr, "{") {
@@ -217,6 +218,10 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 		templateStr = blockTagNewline.ReplaceAllString(templateStr, "$1")
 	}
 	templateStr, values, exprErr := evalBlocks(templateStr, variables)
+	var failure *expression.EntryError
+	if errors.As(exprErr, &failure) {
+		return "", exprErr
+	}
 	if !strings.Contains(templateStr, "{{") && !strings.Contains(templateStr, "{%") {
 		return restoreLoops(restoreBlocks(templateStr, values), loops), nil
 	}
@@ -527,7 +532,7 @@ func (e *Engine) ValidateTemplate(templateStr string) error {
 
 // RenderTaskArgs renders template variables in task arguments
 func (e *Engine) RenderTaskArgs(ctx context.Context, args map[string]interface{}, variables map[string]interface{}) (map[string]interface{}, error) {
-	variables = e.ExpressionVariables(variables)
+	variables = expression.EvaluationVars(ctx, e.ExpressionVariables(variables))
 	result := make(map[string]interface{})
 
 	for key, value := range args {

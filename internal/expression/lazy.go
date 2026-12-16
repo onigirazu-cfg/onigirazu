@@ -1,8 +1,10 @@
 package expression
 
 import (
+	"context"
 	"fmt"
 	"iter"
+	"maps"
 
 	"github.com/expr-lang/expr/ast"
 )
@@ -41,6 +43,36 @@ func readVariable(vars map[string]interface{}, name string, keys ...interface{})
 	return IndexPath(v, keys, ok)
 }
 
+type failedEntriesKey struct{}
+
+// WithFailedEntries keeps incomplete containers out of the ordinary data map.
+func WithFailedEntries(ctx context.Context, partial map[string]interface{}) context.Context {
+	if len(partial) == 0 && ctx.Value(failedEntriesKey{}) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, failedEntriesKey{}, partial)
+}
+
+func FailedEntries(ctx context.Context) map[string]interface{} {
+	partial, _ := ctx.Value(failedEntriesKey{}).(map[string]interface{})
+	return partial
+}
+
+// EvaluationVars exposes incomplete definitions only to path-aware reads.
+func EvaluationVars(ctx context.Context, vars map[string]interface{}) map[string]interface{} {
+	partial := FailedEntries(ctx)
+	if len(partial) == 0 || HasResolver(vars) {
+		return vars
+	}
+	env := make(map[string]interface{}, len(vars)+1)
+	maps.Copy(env, vars)
+	SetResolver(env, maps.Keys(partial), func(name string, keys []interface{}) (interface{}, bool) {
+		v, ok := partial[name]
+		return IndexPath(v, keys, ok)
+	})
+	return env
+}
+
 // Record call targets before rewriting identifiers. A variable can have
 // the same name as a builtin, for example "last" in vars[last].
 type callTargets map[ast.Node]bool
@@ -72,6 +104,7 @@ func (calls callTargets) Visit(node *ast.Node) {
 type variablePatch struct{ calls callTargets }
 
 func (p variablePatch) Visit(node *ast.Node) {
+	patchRead(*node)
 	id, ok := (*node).(*ast.IdentifierNode)
 	if !ok || id.Value == "jinja_variable" || id.Value == lookupVars || id.Value == orderKey || p.calls[id] {
 		return
@@ -85,5 +118,101 @@ func (p variablePatch) Visit(node *ast.Node) {
 func variableValue(args ...interface{}) (interface{}, error) {
 	vars, _ := args[0].(map[string]interface{})
 	v, _ := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
+	return v, EntryFailure(v)
+}
+
+func variableShape(args ...interface{}) (interface{}, error) {
+	vars, _ := args[0].(map[string]interface{})
+	v, _ := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
+	if failure, failed := v.(*EntryError); failed {
+		return nil, failure
+	}
 	return v, nil
+}
+
+func variableProbe(args ...interface{}) (interface{}, error) {
+	v, err := variableShape(args...)
+	if err != nil {
+		return nil, nil
+	}
+	return v, EntryFailure(v)
+}
+
+// EntryError occupies the original key or index until a read needs its value.
+type EntryError struct {
+	Path  string
+	Cause error
+}
+
+func (e *EntryError) Error() string { return fmt.Sprintf("variable %q: %v", e.Path, e.Cause) }
+func (e *EntryError) Unwrap() error { return e.Cause }
+
+func EntryFailure(value interface{}) error {
+	switch v := value.(type) {
+	case *EntryError:
+		return v
+	case []interface{}:
+		for _, x := range v {
+			if err := EntryFailure(x); err != nil {
+				return err
+			}
+		}
+	case map[string]interface{}:
+		for _, x := range v {
+			if err := EntryFailure(x); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Shape queries and undefined probes only affect their direct operand.
+// In particular, length after a filter must still check the filter input.
+func patchRead(node ast.Node) {
+	var arg ast.Node
+	reader := "jinja_shape"
+	switch n := node.(type) {
+	case *ast.BuiltinNode:
+		if n.Name != "len" || len(n.Arguments) != 1 {
+			return
+		}
+		arg = n.Arguments[0]
+	case *ast.CallNode:
+		id, ok := n.Callee.(*ast.IdentifierNode)
+		if !ok || len(n.Arguments) == 0 {
+			return
+		}
+		switch id.Value {
+		case "default", "jinja_defined":
+			arg = n.Arguments[len(n.Arguments)-1]
+			if id.Value == "default" {
+				arg = n.Arguments[0]
+			}
+			if chain, ok := arg.(*ast.ChainNode); ok {
+				arg = chain.Node
+			}
+			reader = "jinja_probe"
+		case "keys", "len":
+			arg = n.Arguments[0]
+		case "jinja_is":
+			if len(n.Arguments) < 2 {
+				return
+			}
+			test, ok := n.Arguments[1].(*ast.StringNode)
+			if !ok || (test.Value != "sequence" && test.Value != "mapping") {
+				return
+			}
+			arg = n.Arguments[0]
+		case "jinja_in":
+			if len(n.Arguments) == 2 {
+				arg = n.Arguments[1]
+			}
+		}
+	}
+	if call, ok := arg.(*ast.CallNode); ok {
+		if id, ok := call.Callee.(*ast.IdentifierNode); ok && id.Value == "jinja_variable" {
+			id.Value = reader
+		}
+	}
 }

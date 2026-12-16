@@ -254,8 +254,13 @@ fallback. A field can refer to a sibling, even inside a nested map or list.
 For example, with `app: {root: /opt/app, config_dir: "{{ app.root }}/conf"}`,
 `app.config_dir` resolves to `/opt/app/conf`. Reading `app` resolves both fields.
 If one field refers back to itself, the error names its path and other fields
-remain available. A reference in an unused branch does not create a cycle. Each loop
-item and later task can evaluate the definition again with current values.
+remain available. Reading a whole list or map, including through an alias or
+a filter such as `join` or `to_json`, fails if any entry fails. You can still
+read other entries, use `default` on a failed entry, check the length, list
+map keys or test whether a key exists.
+
+A reference in an unused branch does not create a cycle. Each loop item and
+later task can evaluate the definition again with current values.
 
 If a command prints `{{ 6 * 7 }}` and `message: "{{ r.stdout }}"` reads its
 registered output, `{{ message }}` produces the literal text `{{ 6 * 7 }}`.

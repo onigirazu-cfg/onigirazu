@@ -77,6 +77,7 @@ func AssertionList(ctx context.Context, code string) ([]interface{}, bool) {
 // SourceCondition evaluates a single condition. Only source definitions can
 // supply an expression indirectly.
 func SourceCondition(ctx context.Context, code string, vars map[string]interface{}) (bool, error) {
+	vars = EvaluationVars(ctx, vars)
 	if HasControlBlock(code) {
 		return false, fmt.Errorf("condition %q: %w", code, ErrConditionSource)
 	}
