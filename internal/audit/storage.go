@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 // Storage manages persisting and retrieving audit records
@@ -48,6 +50,8 @@ func (s *Storage) SaveRecord(record *ExecutionRecord) error {
 	if err != nil {
 		return fmt.Errorf("failed to create record directory: %w", err)
 	}
+
+	record = scrubRecord(record)
 
 	// Save main record
 	recordPath := filepath.Join(recordDir, "record.json")
@@ -88,6 +92,32 @@ func (s *Storage) SaveRecord(record *ExecutionRecord) error {
 
 	s.logger.Debug("Saved audit record: %s", recordPath)
 	return nil
+}
+
+func scrubRecord(record *ExecutionRecord) *ExecutionRecord {
+	out := *record
+	out.User = logger.Scrub(out.User)
+	out.ErrorMessage = logger.Scrub(out.ErrorMessage)
+	out.Tags = logger.ScrubCopy(out.Tags)
+	out.Variables = logger.ScrubCopy(out.Variables)
+	out.Metadata = logger.ScrubCopy(out.Metadata)
+	out.Environment = logger.ScrubCopy(out.Environment)
+	out.Plays = slices.Clone(out.Plays)
+	for i := range out.Plays {
+		play := &out.Plays[i]
+		play.Name = logger.Scrub(play.Name)
+		play.Tasks = slices.Clone(play.Tasks)
+		for j := range play.Tasks {
+			task := &play.Tasks[j]
+			task.Name = logger.Scrub(task.Name)
+			task.Error = logger.Scrub(task.Error)
+			task.Output = logger.Scrub(task.Output)
+			task.Stdout = logger.Scrub(task.Stdout)
+			task.Stderr = logger.Scrub(task.Stderr)
+			task.Metadata = logger.ScrubCopy(task.Metadata)
+		}
+	}
+	return &out
 }
 
 // recordMeta represents metadata for a record

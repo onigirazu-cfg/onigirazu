@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/execution"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	sshpkg "github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/internal/state"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -271,7 +273,7 @@ func detectChanges(task *types.Task, prevResult *types.TaskResult) []string {
 			if len(task.Args) > 0 {
 				changes = append(changes, "Current arguments:")
 				for key, value := range task.Args {
-					changes = append(changes, fmt.Sprintf("  %s: %v", key, value))
+					changes = append(changes, logger.Scrub(fmt.Sprintf("  %s: %v", key, value)))
 				}
 			}
 		}
@@ -357,7 +359,7 @@ func outputDiffText(diffs map[string][]*TaskDiff, changedOnly, detailed, verbose
 		}
 
 		fmt.Println("───────────────────────────────────────────────────────────")
-		fmt.Printf("Play: %s\n", playName)
+		fmt.Printf("Play: %s\n", logger.Scrub(playName))
 		fmt.Println("───────────────────────────────────────────────────────────")
 		fmt.Println()
 
@@ -422,7 +424,7 @@ func printTaskDiff(diff *TaskDiff, detailed, verbose, noColor bool) {
 		}
 	}
 
-	fmt.Printf("  %s %s\n", statusColor, diff.Task.Name)
+	fmt.Printf("  %s %s\n", statusColor, logger.Scrub(diff.Task.Name))
 	fmt.Printf("    Module: %s\n", diff.Task.Module)
 
 	if diff.Status == DiffStatusNew {
@@ -445,7 +447,7 @@ func printTaskDiff(diff *TaskDiff, detailed, verbose, noColor bool) {
 	if detailed && len(diff.Task.Args) > 0 {
 		fmt.Println("    Arguments:")
 		for key, value := range diff.Task.Args {
-			fmt.Printf("      %s: %v\n", key, value)
+			fmt.Printf("      %s: %s\n", key, logger.Scrub(fmt.Sprint(value)))
 		}
 	}
 
@@ -483,8 +485,8 @@ func outputDiffJSON(diffs map[string][]*TaskDiff) error {
 	for playName, playDiffs := range diffs {
 		for _, diff := range playDiffs {
 			output = append(output, JSONDiff{
-				Play:    playName,
-				Task:    diff.Task.Name,
+				Play:    logger.Scrub(playName),
+				Task:    logger.Scrub(diff.Task.Name),
 				Module:  diff.Task.Module,
 				Status:  diff.Status,
 				Changes: diff.Changes,
@@ -497,20 +499,29 @@ func outputDiffJSON(diffs map[string][]*TaskDiff) error {
 	return encoder.Encode(output)
 }
 
+// scrubYAML masks secrets and quotes a masked text: a plain scalar must not
+// start with the * of the marker
+func scrubYAML(text string) string {
+	if masked := logger.Scrub(text); strings.Contains(masked, "***") {
+		return strconv.Quote(masked)
+	}
+	return text
+}
+
 // outputDiffYAML outputs differences in YAML format
 func outputDiffYAML(diffs map[string][]*TaskDiff) error {
 	// Simple YAML output (without external dependencies)
 	for playName, playDiffs := range diffs {
-		fmt.Printf("- play: %s\n", playName)
+		fmt.Printf("- play: %s\n", scrubYAML(playName))
 		fmt.Println("  tasks:")
 		for _, diff := range playDiffs {
-			fmt.Printf("    - task: %s\n", diff.Task.Name)
+			fmt.Printf("    - task: %s\n", scrubYAML(diff.Task.Name))
 			fmt.Printf("      module: %s\n", diff.Task.Module)
 			fmt.Printf("      status: %s\n", diff.Status)
 			if len(diff.Changes) > 0 {
 				fmt.Println("      changes:")
 				for _, change := range diff.Changes {
-					fmt.Printf("        - %s\n", strings.ReplaceAll(change, "\n", " "))
+					fmt.Printf("        - %s\n", scrubYAML(strings.ReplaceAll(change, "\n", " ")))
 				}
 			}
 		}

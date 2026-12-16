@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -326,4 +327,21 @@ func TestTUIRollout(t *testing.T) {
 	assert.Contains(t, s, "kept: web3: restart (command)")
 	key(m, "esc")
 	assert.NotContains(t, screen(m), "ROLLOUT (")
+}
+
+func TestTUIScrubsTaskEventsBeforeDisplaying(t *testing.T) {
+	const secret = "dashboard-fixture-first\ndashboard-fixture-second"
+	logger.Redact(secret)
+	m, _ := newTestModel()
+	result := types.TaskResult{
+		TaskName: "run " + secret, Host: "local", Failed: true, Error: secret,
+		Output: map[string]interface{}{"stdout": secret},
+	}
+	taskEnd(m, result)
+	assert.Equal(t, "run ***", m.results[0].TaskName)
+	assert.Equal(t, "***", m.results[0].Error)
+	assert.Equal(t, "***", m.results[0].Output["stdout"])
+	assert.Equal(t, secret, result.Output["stdout"])
+	assert.Contains(t, screen(m), "run *** [failed]")
+	assert.NotContains(t, screen(m), "dashboard-fixture-first")
 }

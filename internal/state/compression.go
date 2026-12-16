@@ -47,7 +47,7 @@ func NewCompressionManager(config *CompressionConfig) *CompressionManager {
 // CompressState compresses a state to bytes (JSON + gzip if enabled)
 func (cm *CompressionManager) CompressState(state *types.State) ([]byte, error) {
 	// Marshal state to JSON
-	jsonData, err := json.MarshalIndent(state, "", "  ")
+	jsonData, err := json.MarshalIndent(scrubStateResults(state), "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal state to JSON: %w", err)
 	}
@@ -154,7 +154,7 @@ type CompressionStats struct {
 // GetStats calculates compression statistics
 func (cm *CompressionManager) GetStats(state *types.State) (*CompressionStats, error) {
 	// Get uncompressed size
-	jsonData, err := json.MarshalIndent(state, "", "  ")
+	jsonData, err := json.MarshalIndent(scrubStateResults(state), "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal state: %w", err)
 	}

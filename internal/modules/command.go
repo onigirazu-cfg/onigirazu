@@ -180,7 +180,9 @@ func runCommand(ctx context.Context, exec *executor.CommandExecutor, args map[st
 	return result, nil
 }
 
-// lastLines is the tail of a text, for error messages
+// lastLines is the tail of a text, for error messages. It keeps whole lines and
+// does not mask them: failed_when and until read this message. Reports mask it
+// later, and a long line of a secret is recognized on its own.
 func lastLines(text string, n int) string {
 	lines := strings.Split(text, "\n")
 	if len(lines) > n {

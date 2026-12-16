@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/brand"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 // Report is the outcome of a profile on a set of hosts
@@ -58,7 +60,10 @@ func BuildPartial(p *Profile, hostChecks map[string][]map[string]interface{}, er
 
 func build(p *Profile, hostChecks map[string][]map[string]interface{}, errors map[string]string, partial bool) *Report {
 	_, index := p.Checks()
-	r := &Report{Profile: p.Name, Title: p.Title, Time: time.Now().UTC(), Hosts: map[string]*HostResult{}, Errors: errors}
+	r := &Report{Profile: logger.Scrub(p.Name), Title: logger.Scrub(p.Title), Time: time.Now().UTC(), Hosts: map[string]*HostResult{}, Errors: maps.Clone(errors)}
+	for host, text := range r.Errors {
+		r.Errors[host] = logger.Scrub(text)
+	}
 	for host, checks := range hostChecks {
 		h := &HostResult{}
 		results := make([]ControlResult, len(p.Controls))
@@ -68,7 +73,7 @@ func build(p *Profile, hostChecks map[string][]map[string]interface{}, errors ma
 			expected[control]++
 		}
 		for i, c := range p.Controls {
-			results[i] = ControlResult{ID: c.ID, Title: c.Title, Severity: strings.ToLower(c.Severity), Tags: c.Tags, OK: true, Remediation: c.Remediation}
+			results[i] = ControlResult{ID: logger.Scrub(c.ID), Title: logger.Scrub(c.Title), Severity: strings.ToLower(c.Severity), Tags: logger.ScrubCopy(c.Tags), OK: true, Remediation: logger.Scrub(c.Remediation)}
 		}
 		for i, check := range checks {
 			if i >= len(index) {
@@ -82,7 +87,7 @@ func build(p *Profile, hostChecks map[string][]map[string]interface{}, errors ma
 			if !ok {
 				cr := &results[index[i]]
 				cr.OK = false
-				cr.Details = append(cr.Details, fmt.Sprintf("%v: %v", check["check"], check["detail"]))
+				cr.Details = append(cr.Details, logger.Scrub(fmt.Sprintf("%v: %v", check["check"], check["detail"])))
 			}
 		}
 		for i, cr := range results {

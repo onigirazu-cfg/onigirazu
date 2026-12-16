@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -14,6 +15,10 @@ import (
 // (engine.RolloutObserver)
 func (m *EnhancedTUIModel) OnRolloutBatch(phase string, report types.BatchReport) {
 	r := report
+	r.Play = logger.Scrub(r.Play)
+	r.Reason = logger.Scrub(r.Reason)
+	r.RollbackErrors = logger.ScrubCopy(r.RollbackErrors)
+	r.Irreversible = logger.ScrubCopy(r.Irreversible)
 	m.send(ExecutionEvent{Type: "rollout", Phase: phase, Batch: &r, Timestamp: time.Now()})
 }
 

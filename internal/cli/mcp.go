@@ -343,10 +343,38 @@ func newMCPServer(o *mcpOptions, out io.Writer) *mcpServer {
 
 func (s *mcpServer) send(resp mcpResponse) {
 	resp.JSONRPC = "2.0"
+	if resp.Error != nil {
+		resp.Error = &mcpError{Code: resp.Error.Code, Message: logger.Scrub(resp.Error.Message)}
+	}
+	if result, ok := resp.Result.(map[string]interface{}); ok {
+		if content, ok := result["content"].([]map[string]interface{}); ok {
+			for _, item := range content {
+				if body, ok := item["text"].(string); ok {
+					item["text"] = scrubMCPText(body)
+				}
+			}
+		}
+	}
 	data, _ := json.Marshal(resp)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, _ = s.out.Write(append(data, '\n'))
+}
+
+func scrubMCPText(body string) string {
+	// Some tools return JSON inside their MCP text. Keep the inner
+	// document's property names and numeric values intact.
+	if json.Valid([]byte(body)) {
+		decoder := json.NewDecoder(strings.NewReader(body))
+		decoder.UseNumber()
+		var value interface{}
+		if err := decoder.Decode(&value); err == nil {
+			if masked, err := jsonString(logger.ScrubCopy(value)); err == nil {
+				return masked
+			}
+		}
+	}
+	return logger.Scrub(body)
 }
 
 // handle answers one request; notifications (no id) get no answer

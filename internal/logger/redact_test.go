@@ -129,3 +129,67 @@ func TestRedactMarshalError(t *testing.T) {
 	assert.Equal(t, "m ***", got["message"])
 	assert.Contains(t, got["fields"].(map[string]interface{})["fields_error"], "bad ***")
 }
+
+func TestScrubCopyKeepsInputAndExactNumbers(t *testing.T) {
+	defer resetRedaction()
+	const secret = "9007199254740993"
+	Redact(secret)
+	const big = int64(9007199254740995) // not exact as a float64
+	input := map[string]interface{}{
+		secret: []interface{}{map[string]interface{}{"text": secret, "int": big, "json": json.Number("9007199254740995")}, []string{secret}},
+	}
+	out := ScrubCopy(input)
+	require.Equal(t, map[string]interface{}{
+		secret: []interface{}{map[string]interface{}{"text": "***", "int": big, "json": json.Number("9007199254740995")}, []string{"***"}},
+	}, out)
+	scrubbed, ok := out[secret].([]interface{})
+	require.True(t, ok)
+	text, ok := scrubbed[1].([]string)
+	require.True(t, ok)
+	text[0] = "changed"
+	require.Equal(t, map[string]interface{}{
+		secret: []interface{}{map[string]interface{}{"text": secret, "int": big, "json": json.Number("9007199254740995")}, []string{secret}},
+	}, input)
+}
+
+func TestScrubCopyMasksNumbersAndTypedValues(t *testing.T) {
+	resetRedaction()
+	defer resetRedaction()
+	type row struct{ Msg string }
+	Redact("12345678")
+	Redact("typed-fixture")
+	got := ScrubCopy(map[string]interface{}{
+		"int": 12345678, "float": float64(12345678), "number": json.Number("12345678"), "other": 123456789, "nil": nil,
+		"rows":  []row{{"typed-fixture"}},
+		"any":   map[interface{}]interface{}{"k": "typed-fixture"},
+		"lists": map[string][]string{"k": {"typed-fixture"}},
+	})
+	assert.Equal(t, map[string]interface{}{
+		"int": "***", "float": "***", "number": "***", "other": 123456789, "nil": nil,
+		"rows":  []interface{}{map[string]interface{}{"Msg": "***"}},
+		"any":   map[string]interface{}{"k": "***"},
+		"lists": map[string]interface{}{"k": []string{"***"}},
+	}, got)
+}
+
+func TestRedactValueEndingInNewline(t *testing.T) {
+	resetRedaction()
+	defer resetRedaction()
+	Redact("newline-fixture\n")
+	assert.Equal(t, "got ***", Scrub("got newline-fixture"))
+}
+
+func TestRedactLinesOfMultilineValue(t *testing.T) {
+	resetRedaction()
+	defer resetRedaction()
+	Redact("a-long-enough-line-one\r\nshort\na-long-enough-line-two\n")
+	assert.Equal(t, "*** | short | ***", Scrub("a-long-enough-line-one | short | a-long-enough-line-two"))
+}
+
+func TestRedactKeepsPEMHeaders(t *testing.T) {
+	resetRedaction()
+	defer resetRedaction()
+	Redact("-----BEGIN CERTIFICATE-----\nfixture-body-of-the-file\n-----END CERTIFICATE-----\n")
+	assert.Equal(t, "-----BEGIN CERTIFICATE-----\nanother-body\n", Scrub("-----BEGIN CERTIFICATE-----\nanother-body\n"))
+	assert.Equal(t, "key ***", Scrub("key fixture-body-of-the-file"))
+}

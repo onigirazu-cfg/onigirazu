@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"sort"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/spf13/cobra"
 )
@@ -99,7 +101,7 @@ func buildVerifyReport(playbook string, result *types.PlaybookResult) *VerifyRep
 			for _, t := range host.Tasks {
 				if t.Module != "verify" {
 					if t.Failed && !t.Ignored {
-						r.Errors[host.Host] = t.Error
+						r.Errors[host.Host] = logger.Scrub(t.Error)
 					}
 					continue
 				}
@@ -119,11 +121,17 @@ func buildVerifyReport(playbook string, result *types.PlaybookResult) *VerifyRep
 					}
 				}
 				if len(checks) == 0 && t.Failed {
-					r.Errors[host.Host] = t.Error
+					r.Errors[host.Host] = logger.Scrub(t.Error)
 					continue
 				}
 				for _, c := range checks {
-					h.Checks = append(h.Checks, c)
+					check := maps.Clone(c)
+					for _, field := range []string{"check", "detail"} {
+						if text, ok := check[field].(string); ok {
+							check[field] = logger.Scrub(text)
+						}
+					}
+					h.Checks = append(h.Checks, check)
 					if ok, _ := c["ok"].(bool); ok {
 						h.Passed++
 					} else {

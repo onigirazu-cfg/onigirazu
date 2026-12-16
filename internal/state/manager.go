@@ -52,7 +52,7 @@ func (m *Manager) SaveState(state *types.State) error {
 		return fmt.Errorf("error creating directory: %w", err)
 	}
 
-	data, err := json.MarshalIndent(state, "", "  ")
+	data, err := json.MarshalIndent(scrubStateResults(state), "", "  ")
 	if err != nil {
 		return fmt.Errorf("error serializing state: %w", err)
 	}

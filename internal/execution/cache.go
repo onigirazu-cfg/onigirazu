@@ -71,20 +71,26 @@ func NewCacheManager() (*CacheManager, error) {
 		return nil, fmt.Errorf("failed to get home directory: %w", err)
 	}
 
-	cacheDir := filepath.Join(homeDir, ".onigirazu", "cache", "executions")
-	if err := os.MkdirAll(cacheDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create cache directory: %w", err)
-	}
-
-	return &CacheManager{cacheDir: cacheDir}, nil
+	return NewCacheManagerWithPath(filepath.Join(homeDir, ".onigirazu", "cache", "executions"))
 }
 
-// NewCacheManagerWithPath creates a new cache manager with a specific path
+// NewCacheManagerWithPath creates a new cache manager with a specific path.
 func NewCacheManagerWithPath(cacheDir string) (*CacheManager, error) {
-	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create cache directory: %w", err)
 	}
-
+	// Best effort for what an earlier version left: the cache may be mounted
+	// read-only, and it must still open. New files are 0600 anyway.
+	_ = os.Chmod(cacheDir, 0o700) // #nosec G302 -- this is a directory
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".json" {
+			_ = os.Chmod(filepath.Join(cacheDir, entry.Name()), 0o600)
+		}
+	}
 	return &CacheManager{cacheDir: cacheDir}, nil
 }
 
@@ -103,19 +109,35 @@ func (cm *CacheManager) Save(result *ExecutionResult) error {
 		return fmt.Errorf("failed to marshal execution result: %w", err)
 	}
 
-	if err := os.WriteFile(filename, data, 0644); err != nil {
+	if err := cm.writeFile(filename, data); err != nil {
 		return fmt.Errorf("failed to write cache file: %w", err)
 	}
 
-	// Also update "current.json" symlink
+	// Also update the current record.
 	currentFile := filepath.Join(cm.cacheDir, "current.json")
-	_ = os.Remove(currentFile) // Ignore error if file doesn't exist
-	if err := os.WriteFile(currentFile, data, 0644); err != nil {
+	if err := cm.writeFile(currentFile, data); err != nil {
 		// Non-critical error
 		fmt.Fprintf(os.Stderr, "Warning: failed to update current.json: %v\n", err)
 	}
 	cm.prune(keepExecutions)
 	return nil
+}
+
+func (cm *CacheManager) writeFile(path string, data []byte) error {
+	file, err := os.CreateTemp(cm.cacheDir, ".execution-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
 }
 
 // keepExecutions is how many runs show-execution keeps; older ones are
