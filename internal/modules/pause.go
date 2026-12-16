@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -50,7 +51,7 @@ func (m *PauseModule) Execute(ctx context.Context, host types.Host, args map[str
 	prompt := ""
 	if promptVal, exists := args["prompt"]; exists {
 		if promptStr, ok := promptVal.(string); ok {
-			prompt = promptStr
+			prompt = logger.Scrub(promptStr)
 		}
 	}
 

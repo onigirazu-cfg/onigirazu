@@ -15,6 +15,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/config"
 	"github.com/onigirazu-cfg/onigirazu/internal/engine"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/managed"
 	"github.com/onigirazu-cfg/onigirazu/internal/rollback"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -141,26 +142,27 @@ func (m *managedRun) destroyOrphans(ctx context.Context, u undoer, result *types
 	var done, kept, failed []string
 	for _, r := range act {
 		ok, err := u.Undo(ctx, managed.UndoResult(r))
+		id := logger.Scrub(r.ID)
 		var keptErr *rollback.KeptError
 		switch {
 		case errors.As(err, &keptErr):
-			kept = append(kept, fmt.Sprintf("%s %s on %s: %s", r.Type, r.ID, r.Host, keptErr.Reason))
+			kept = append(kept, fmt.Sprintf("%s %s on %s: %s", r.Type, id, r.Host, logger.Scrub(keptErr.Reason)))
 		case err != nil:
-			failed = append(failed, fmt.Sprintf("%s %s on %s: %v", r.Type, r.ID, r.Host, err))
+			failed = append(failed, fmt.Sprintf("%s %s on %s: %s", r.Type, id, r.Host, logger.Scrub(err.Error())))
 			continue
 		case !ok:
-			kept = append(kept, fmt.Sprintf("%s %s on %s: no previous state", r.Type, r.ID, r.Host))
+			kept = append(kept, fmt.Sprintf("%s %s on %s: no previous state", r.Type, id, r.Host))
 		default:
 			verb := "removed"
 			if r.Action() == managed.ActionRestore {
 				verb = "put back"
 			}
-			done = append(done, fmt.Sprintf("%s %s %s on %s", verb, r.Type, r.ID, r.Host))
+			done = append(done, fmt.Sprintf("%s %s %s on %s", verb, r.Type, id, r.Host))
 		}
 		m.st.Remove(r.Host, r.Type, r.ID)
 	}
 	for _, r := range forget {
-		kept = append(kept, fmt.Sprintf("%s %s on %s: forgotten, left as it is", r.Type, r.ID, r.Host))
+		kept = append(kept, fmt.Sprintf("%s %s on %s: forgotten, left as it is", r.Type, logger.Scrub(r.ID), r.Host))
 		m.st.Remove(r.Host, r.Type, r.ID)
 	}
 	m.save(ctx, log)
@@ -216,9 +218,9 @@ func printOrphans(w io.Writer, orphans []types.ManagedOrphan) {
 	fmt.Fprintf(w, "\nNo longer in the playbook: %d resource(s)\n", len(orphans))
 	for _, o := range orphans {
 		what := orphanText[o.Action]
-		fmt.Fprintf(w, "  %s %s %s on %s: %s", orphanMarks[o.Action], o.Type, o.ID, o.Host, what)
+		fmt.Fprintf(w, "  %s %s %s on %s: %s", orphanMarks[o.Action], o.Type, logger.Scrub(o.ID), o.Host, what)
 		if o.Task != "" {
-			fmt.Fprintf(w, " [was: %s]", o.Task)
+			fmt.Fprintf(w, " [was: %s]", logger.Scrub(o.Task))
 		}
 		fmt.Fprintln(w)
 	}

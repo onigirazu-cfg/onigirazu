@@ -5,11 +5,13 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 // TaskDiff renders the before/after a module reported (--diff) as unified
-// diffs
+// diffs. Secrets are masked first: the diff marks every line, and a value
+// of several lines would no longer match
 func TaskDiff(t types.TaskResult) string {
 	list, _ := t.Output["diff"].([]interface{})
 	var b strings.Builder
@@ -21,12 +23,16 @@ func TaskDiff(t types.TaskResult) string {
 		before, _ := d["before"].(string)
 		after, _ := d["after"].(string)
 		header, _ := d["before_header"].(string)
+		header = logger.Scrub(header)
 		text, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-			A: diffLines(before), B: diffLines(after),
+			A: diffLines(logger.Scrub(before)), B: diffLines(logger.Scrub(after)),
 			FromFile: "before: " + header, ToFile: "after: " + header, Context: 3,
 		})
 		if err != nil {
 			continue
+		}
+		if text == "" && before != after {
+			text = "--- before: " + header + "\n+++ after: " + header + "\n(only masked values differ)\n"
 		}
 		b.WriteString(text)
 		if text != "" && !strings.HasSuffix(text, "\n") {
