@@ -2270,7 +2270,10 @@ is in `hostvars` and `groups`. Runs once per task (once per loop item), whatever
 | `groups` | string/list | - | Groups to add it to (created when missing); `group`, `groupname` are aliases |
 | any other | any | - | Host variables, connection ones included (`ansible_host`, `ansible_port`, `ansible_user`, `ansible_ssh_private_key_file`, ...) |
 
-A host the inventory has gets the variables and the groups. The result is `add_host: {host_name, groups, host_vars}`.
+For a host already targeted by the play, the next task sees the updated inventory
+values. Later plays see them too. Values supplied by `add_host` stay literal,
+including any template syntax in a registered result passed to the module.
+The result is `add_host: {host_name, groups, host_vars}`.
 
 ```yaml
 - name: The new VM
@@ -2326,7 +2329,9 @@ On failure the result has `assertion` (the failed expression) and `evaluated_to:
 
 Write each condition as a bare expression such as `a == 1`. A single complete
 template expression such as `"{{ a == 1 }}"` also works. Drop the braces from
-mixed expressions such as `"{{ a }} == 1"`. In a bare expression, quoted
+mixed expressions such as `"{{ a }} == 1"`. Conditions reject control blocks
+such as `{% if use_tls %}`. Use a bare expression such as
+`(use_tls and port == 443) or (not use_tls and port == 80)` instead. In a bare expression, quoted
 delimiters are literal text. For example, `'{{ x }}' in config_text` searches
 for the characters `{{ x }}`. These rules also apply to `when`, `until`,
 `changed_when`, `failed_when` and `break_when`.

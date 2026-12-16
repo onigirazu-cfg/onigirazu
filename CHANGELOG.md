@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Conditions reject Jinja control blocks outside quotes. Variable tests and indirect lookups resolve definitions consistently, including sibling references in maps and lists.
+- Tasks on an existing host see inventory updates from `add_host` in the same play. Values supplied by `add_host` remain literal.
+
 - `assert.that` checks each entry of a playbook-defined list. Conditions and `debug.var` can follow literal paths into definitions. Quoted Jinja delimiters in bare conditions stay literal.
 - Variable resolution follows indirect references before applying defaults, skips unused branches and evaluates loop definitions per item. Higher-precedence definitions can override `add_host` data. Delegate-only template variables stay local to the module.
 - `select`, `reject`, `selectattr` and `rejectattr` accept `==`, `!=`, `<`, `<=`, `>` and `>=`.

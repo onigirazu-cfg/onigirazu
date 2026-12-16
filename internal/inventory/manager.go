@@ -36,7 +36,7 @@ type Manager struct {
 	// merges hosts into parent groups; host variables are resolved from these
 	groupVars    map[string]map[string]interface{}
 	groupParents map[string][]string
-	runtimeVars  map[string]map[string]interface{}
+	runtimeVars  map[string]RuntimeValues
 	// connection variables given with -e: they win over the inventory
 	connOverrides    map[string]interface{}
 	literalOverrides bool
@@ -720,10 +720,10 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			overrides[name] = value
 		}
 	}
-	data := m.runtimeVars[host.Name]
+	data := m.runtimeVars[host.Name].Latest
 	if m.literalOverrides {
 		data = make(map[string]interface{})
-		maps.Copy(data, m.runtimeVars[host.Name])
+		maps.Copy(data, m.runtimeVars[host.Name].Latest)
 		maps.Copy(data, m.connOverrides)
 	}
 	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))

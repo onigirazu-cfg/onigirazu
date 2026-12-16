@@ -77,12 +77,8 @@ func AssertionList(ctx context.Context, code string) ([]interface{}, bool) {
 // SourceCondition evaluates a single condition. Only source definitions can
 // supply an expression indirectly.
 func SourceCondition(ctx context.Context, code string, vars map[string]interface{}) (bool, error) {
-	if HasControlBlock(code) && RenderTemplate != nil {
-		text, err := RenderTemplate(code, vars)
-		if err != nil {
-			return false, fmt.Errorf("condition %q: %w", code, err)
-		}
-		return Truthy(strings.TrimSpace(text)), nil
+	if HasControlBlock(code) {
+		return false, fmt.Errorf("condition %q: %w", code, ErrConditionSource)
 	}
 	inner, wrapped := Unwrap(code)
 	if !wrapped {
@@ -110,19 +106,4 @@ func SourceCondition(ctx context.Context, code string, vars map[string]interface
 		return Condition(src, vars)
 	}
 	return false, fmt.Errorf("condition %q: cannot evaluate data as an expression, %w", code, ErrConditionSource)
-}
-
-// WithTaskDefinitions accounts for the task layer and the final -e override.
-func WithTaskDefinitions(ctx context.Context, task, extra map[string]interface{}) context.Context {
-	sources, _ := ctx.Value(definitionsKey{}).(map[string]interface{})
-	if sources == nil {
-		sources = map[string]interface{}{}
-	}
-	for name, v := range task {
-		delete(sources, name)
-		if _, overridden := extra[name]; !overridden {
-			sources[name] = v
-		}
-	}
-	return WithDefinitions(ctx, sources)
 }

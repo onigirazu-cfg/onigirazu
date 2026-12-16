@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1319,25 +1320,14 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	taskVars := e.hostVariables(host, variables)
-	ctx = e.lazyHostContext(ctx, host, taskVars, variables)
+	maps.Copy(taskVars, task.Vars)
+	maps.Copy(taskVars, e.extraVars)
+	ctx = e.lazyHostContext(ctx, host, taskVars, variables, task.Vars)
 	unrendered, _ := ctx.Value(unrenderedKey{}).(map[string]unrenderedVar)
-	// task vars come last; their values may use other variables, nested in
-	// lists and maps too, and "{{ a_list }}" stays a list
-	if len(task.Vars) > 0 {
-		ctx = expression.WithTaskDefinitions(ctx, task.Vars, e.extraVars)
-	}
-	for k, v := range task.Vars {
-		if hasTemplate(v) {
-			rendered, err := e.renderEvaluationArgs(ctx, map[string]interface{}{"v": v}, taskVars)
-			if err != nil {
-				return failed(fmt.Errorf("task var %s: %w", k, err))
-			}
-			v = rendered["v"]
+	for k := range task.Vars {
+		if failure, ok := unrendered[k]; ok {
+			return failed(fmt.Errorf("task var %s: %w", k, failure.err))
 		}
-		taskVars[k] = v
-	}
-	for k, v := range e.extraVars { // -e wins over task vars too
-		taskVars[k] = v
 	}
 
 	// Debug: log available variables
@@ -1494,12 +1484,15 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	moduleVars := taskVars
 	if task.Module == "template" && task.DelegateTo != "" && renderedArgs["src"] != nil {
 		moduleVars = e.mergeVariables(taskVars)
-		// Only fill missing names. A failed source definition stays undefined.
-		for k, v := range target.Vars {
-			if _, exists := taskVars[k]; !exists {
-				if _, failed := unrendered[k]; !failed {
-					moduleVars[k] = v
-				}
+		// Resolve delegate inventory in its own scope. Only fill missing
+		// names, leaving failed source definitions undefined.
+		delegateVars := e.hostVariables(&target, nil)
+		e.lazyHostContext(ctx, &target, delegateVars)
+		for k := range target.Vars {
+			_, exists := taskVars[k]
+			_, failed := unrendered[k]
+			if v, ok := delegateVars[k]; ok && !exists && !failed {
+				moduleVars[k] = v
 			}
 		}
 	}

@@ -3,8 +3,11 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
@@ -147,8 +150,13 @@ func TestSourceDataOrigins(t *testing.T) {
 func TestSourceControlBlock(t *testing.T) {
 	e, _ := becomeExprEngine(t)
 	h := types.Host{Name: "example.com", Address: "localhost"}
-	task := types.Task{Name: "sample", Module: "assert", Args: map[string]interface{}{"that": "{% if a %}true{% else %}false{% endif %}"}}
-	require.NoError(t, e.executeTaskOnHost(context.Background(), &task, &h, map[string]interface{}{"a": true}, &types.PlayResult{}))
+	for _, task := range []types.Task{
+		{Name: "check", Module: "assert", Args: map[string]interface{}{"that": "{% if use_tls %}port == 443{% else %}port == 80{% endif %}"}},
+		{Name: "when", Module: "debug", When: "{% if use_tls %}True{% else %}False{% endif %}", Args: map[string]interface{}{"msg": "ok"}},
+	} {
+		err := e.executeTaskOnHost(context.Background(), &task, &h, map[string]interface{}{"use_tls": true, "port": 80}, &types.PlayResult{})
+		require.ErrorContains(t, err, "braces")
+	}
 }
 
 func TestSourceHandlerLoop(t *testing.T) {
@@ -323,4 +331,141 @@ func TestSourceRuntimeOverride(t *testing.T) {
 	run(nil, nil, "{{ 21 + 21 }}")
 	run(map[string]interface{}{roleScopeKey: roleVariableScope{vars: defs}}, nil, "42")
 	run(nil, defs, "42")
+}
+
+func TestSourceShuffled(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	type dict = map[string]interface{}
+	defs := dict{
+		"cert_dir": "/etc/ssl", "tls_cert": "{{ cert_dir }}/server.pem", "broken": "{{ nosuch }}/x",
+		"defined_ok": "{{ tls_cert is defined }}", "missing": "{{ nosuch is defined }}", "invalid": "{{ broken is defined }}", "absent": "{{ tls_cert is undefined }}",
+		"fallback": "{{ broken | default('safe') }}", "alias": "{{ tls_cert }}", "key": "alias", "indirect": "{{ lookup('vars', key) }}", "dynamic": "{{ vars[key] | default('bad') }}",
+		"app":   dict{"root": "/opt/app", "config_dir": "{{ app.root }}/conf", "deep": dict{"x": "{{ app.config_dir }}/x"}},
+		"whole": "{{ app }}", "keysv": "{{ app.keys() | list | length }}", "lst": []interface{}{"a", "{{ lst[0] }}b"},
+		"mapped": "{{ [app] | map(attribute='config_dir') | list }}", "probe": "{{ app.deep.x is defined }}",
+		"looped": "{% for x in lst %}{{ x }}{% endfor %}",
+		"names":  "{{ query('varnames','^tls_cert$') }}",
+	}
+	const cert = "/etc/ssl/server.pem"
+	app := dict{"root": "/opt/app", "config_dir": "/opt/app/conf", "deep": dict{"x": "/opt/app/conf/x"}}
+	want := dict{"cert_dir": "/etc/ssl", "tls_cert": cert, "alias": cert, "key": "alias", "dynamic": cert, "indirect": cert,
+		"defined_ok": "True", "missing": "False", "invalid": "False", "absent": "False", "fallback": "safe",
+		"app": app, "whole": app, "keysv": "3", "lst": []interface{}{"a", "ab"}, "mapped": []interface{}{"/opt/app/conf"}, "probe": "True", "looped": "aab", "names": []interface{}{"tls_cert"}}
+	keys := slices.Collect(maps.Keys(defs))
+	for range 40 {
+		rand.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
+		v := dict{}
+		for _, k := range keys {
+			v[k] = defs[k]
+		}
+		e.lazyEvaluationContext(context.Background(), "example.com", v)
+		require.Equal(t, want, v)
+	}
+}
+
+func TestSourceLeafCycle(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]interface{}{"app": map[string]interface{}{"a": "{{ app.b }}", "b": "{{ app.a }}", "root": "/opt", "path": "{{ app.root }}/app"}, "ok": "{{ app.path }}", "fallback": "{{ app.a | default('safe') }}"}
+	ctx := e.lazyEvaluationContext(context.Background(), "example.com", v)
+	require.Equal(t, "/opt/app", v["ok"])
+	require.Equal(t, "safe", v["fallback"])
+	_, err := e.renderEvaluation(ctx, "{{ app.a }}", v)
+	require.ErrorContains(t, err, "cyclic")
+	require.ErrorContains(t, err, "app.")
+}
+
+func TestSourceCurrentHost(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	const name = "example.com"
+	defs := map[string]interface{}{"root": "/opt", "path": "{{ root }}/app", "via": "{{ hostvars[inventory_hostname].path }}"}
+	v := maps.Clone(defs)
+	v["inventory_hostname"] = name
+	v["host_names"] = "{{ query('varnames', '^hostvars$') }}"
+	v["host_probe"] = "{{ hostvars[inventory_hostname].path is defined }}"
+	v["hostvars"] = map[string]interface{}{name: defs}
+	e.lazyEvaluationContext(context.Background(), name, v)
+	require.Equal(t, "/opt/app", v["via"])
+	require.Equal(t, "True", v["host_probe"])
+	require.Equal(t, []interface{}{"hostvars"}, v["host_names"])
+	require.Equal(t, "/opt/app", v["hostvars"].(map[string]interface{})[name].(map[string]interface{})["path"])
+}
+
+func TestSourceRunningPlay(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	inv := inventory.NewManager(nil, e.logger, nil)
+	e.inventoryMgr = inv
+	const name = "example.com"
+	h := types.Host{Name: name, Address: name, Vars: map[string]interface{}{"ansible_connection": "local", "base_root": "/opt", "install_root": "{{ base_root }}/app"}}
+	require.NoError(t, inv.SetInventory(&types.Inventory{Groups: map[string]*types.Group{"all": {Name: "all", Hosts: map[string]*types.Host{name: &h}}}}))
+	hosts, err := inv.GetHosts(name)
+	require.NoError(t, err)
+	run := func(host *types.Host, module string, args map[string]interface{}) types.TaskResult {
+		t.Helper()
+		r := &types.PlayResult{}
+		require.NoError(t, e.executeTaskOnHost(context.Background(), &types.Task{Name: module, Module: module, Args: args}, host, nil, r))
+		return r.Hosts[0].Tasks[0]
+	}
+	args := map[string]interface{}{"msg": "{{ install_root }}"}
+	require.Equal(t, "/opt/app", run(&hosts[0], "debug", args).Output["msg"])
+	run(&hosts[0], "add_host", map[string]interface{}{"name": name, "install_root": "/srv/app", "label": "added"})
+	require.Equal(t, "/srv/app", run(&hosts[0], "debug", args).Output["msg"])
+	require.Equal(t, "added", run(&hosts[0], "debug", map[string]interface{}{"msg": "{{ label }}"}).Output["msg"])
+	fresh, err := inv.GetHosts(name)
+	require.NoError(t, err)
+	require.Equal(t, "/srv/app", run(&fresh[0], "debug", args).Output["msg"])
+}
+
+func TestSourceTaskLeaves(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	host := types.Host{Name: "example.com", Vars: map[string]interface{}{"ansible_connection": "local"}}
+	e.setHostVar(host.Name, "data", "{{ 6 * 7 }}")
+	task := types.Task{Name: "sample", Module: "debug", Args: map[string]interface{}{"var": "app.path"}, Vars: map[string]interface{}{
+		"app": map[string]interface{}{"root": "{{ data }}", "path": "{{ app.root }}/app"},
+	}}
+	result := &types.PlayResult{}
+	require.NoError(t, e.executeTaskOnHost(context.Background(), &task, &host, nil, result))
+	require.Equal(t, "{{ 6 * 7 }}/app", result.Hosts[0].Tasks[0].Output["app.path"])
+}
+
+func TestSourceRuntimeHistory(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	inv := inventory.NewManager(nil, e.logger, nil)
+	e.inventoryMgr = inv
+	const name = "example.com"
+	for _, value := range []string{"{{ 1 }}", "{{ 2 }}"} {
+		require.NoError(t, inv.AddHost(name, map[string]interface{}{"x": value}, nil))
+	}
+	for value, want := range map[string]string{"{{ 1 }}": "{{ 1 }}", "{{ 2 }}": "{{ 2 }}", "{{ 3 }}": "3"} {
+		v := map[string]interface{}{"x": value}
+		e.lazyEvaluationContext(context.Background(), name, v)
+		require.Equal(t, want, v["x"])
+	}
+}
+
+func TestSourceListCycle(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]interface{}{"lst": []interface{}{"{{ lst[0] }}", "a", "{{ lst[1] }}b"}, "ok": "{{ lst[2] }}"}
+	ctx := e.lazyEvaluationContext(context.Background(), "example.com", v)
+	require.Equal(t, "ab", v["ok"])
+	_, err := e.renderEvaluation(ctx, "{{ lst[0] }}", v)
+	require.ErrorContains(t, err, "cyclic")
+	require.ErrorContains(t, err, "lst[0]")
+}
+
+func TestSourceDelegateTemplate(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	inv := inventory.NewManager(nil, e.logger, nil)
+	e.inventoryMgr = inv
+	const name = "delegate.example.com"
+	h := types.Host{Name: name, Address: name, Vars: map[string]interface{}{"ansible_connection": "local", "root": "/opt", "path": "{{ root }}/app"}}
+	require.NoError(t, inv.SetInventory(&types.Inventory{Groups: map[string]*types.Group{"all": {Name: "all", Hosts: map[string]*types.Host{name: &h}}}}))
+	require.NoError(t, inv.AddHost(name, map[string]interface{}{"literal": "{{ 42 }}"}, nil))
+	dir := t.TempDir()
+	src, dest := filepath.Join(dir, "src"), filepath.Join(dir, "out")
+	require.NoError(t, os.WriteFile(src, []byte("{{ path }}|{{ literal }}"), 0600))
+	task := types.Task{Name: "sample", Module: "template", DelegateTo: name, Args: map[string]interface{}{"src": src, "dest": dest}}
+	require.NoError(t, e.executeTaskOnHost(context.Background(), &task, &types.Host{Name: "example.com"}, nil, &types.PlayResult{}))
+	b, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	require.Equal(t, "/opt/app|{{ 42 }}", string(b))
 }

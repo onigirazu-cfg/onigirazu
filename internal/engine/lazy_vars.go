@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
@@ -80,17 +81,26 @@ func (e *ExecutionEngine) resolveLazyVars(ctx context.Context, host string, vars
 	previous := previousRender(ctx, host)
 	loopData, _ := ctx.Value(loopDataKey{}).(map[string]bool)
 	facts, _ := e.hostFactsOf(host)
-	var added map[string]interface{}
+	var added inventory.RuntimeValues
 	if inv, ok := e.inventoryMgr.(interface {
-		RuntimeVars(string) map[string]interface{}
+		RuntimeVars(string) inventory.RuntimeValues
 	}); ok {
 		added = inv.RuntimeVars(host)
 	}
-	layers, _ := ctx.Value(definitionLayersKey{}).(definitionLayers)
+	layers, layered := ctx.Value(definitionLayersKey{}).(definitionLayers)
 	scope, _ := vars[roleScopeKey].(roleVariableScope)
 	pending := map[string]interface{}{}
 	sources := map[string]interface{}{}
+	// A running play retains its original inventory snapshot. Refresh
+	// definitions from add_host without reinterpreting older runtime data.
 	e.mutex.RLock()
+	if layered {
+		for name, v := range added.Latest {
+			if _, present := vars[name]; !present && !layers.overrides(name, scope) {
+				vars[name] = v
+			}
+		}
+	}
 	for name, value := range vars {
 		if notLazy[name] || loopData[name] {
 			continue
@@ -98,14 +108,21 @@ func (e *ExecutionEngine) resolveLazyVars(ctx context.Context, host string, vars
 		if _, ok := e.extraVars[name]; ok {
 			continue
 		}
-		if _, ok := e.hostVars[host][name]; ok {
+		_, task := layers.task[name]
+		if _, ok := e.hostVars[host][name]; ok && !task {
 			continue
 		}
-		// A running play can still hold an older snapshot after add_host
-		// changes or clears this key.
-		_, runtimeKey := added[name]
-		if (runtimeKey && !layers.overrides(name, scope)) || reflect.DeepEqual(previous[name], value) || reflect.DeepEqual(facts[name], value) {
+		if !task && (reflect.DeepEqual(previous[name], value) || reflect.DeepEqual(facts[name], value)) {
 			continue
+		}
+		if latest, ok := added.Latest[name]; ok && !layers.overrides(name, scope) {
+			if added.Contains(name, value) {
+				continue
+			}
+			if old, ok := layers.inventory[name]; ok && reflect.DeepEqual(old, value) {
+				vars[name] = latest
+				continue
+			}
 		}
 		sources[name] = value
 		if !hasTemplate(value) {
@@ -127,47 +144,176 @@ func (e *ExecutionEngine) resolveLazyVars(ctx context.Context, host string, vars
 	}
 	ctx = context.WithValue(ctx, unrenderedKey{}, bad)
 	env := e.expressionVariables(vars)
-	// Only a read of an active value closes a cycle.
+	// Only scalar leaves are active or cached. A path can descend into
+	// a container without forcing any of its siblings.
 	active := map[string]bool{}
-	resolve := func(name string) (interface{}, bool) {
-		value, ok := pending[name]
-		if !ok {
-			v, found := vars[name]
-			return v, found
+	cache := map[string]interface{}{}
+	leaf := func(path string, value interface{}, keys []interface{}) (interface{}, bool) {
+		if !hasTemplate(value) {
+			return expression.IndexPath(value, keys, true)
 		}
-		if active[name] {
-			bad[name] = unrenderedVar{text: fmt.Sprint(value), err: fmt.Errorf("cyclic variable reference to %q", name)}
+		if result, ok := cache[path]; ok {
+			return expression.IndexPath(result, keys, true)
+		}
+		if active[path] {
+			bad[path] = unrenderedVar{text: fmt.Sprint(value), err: fmt.Errorf("cyclic variable reference to %q", path)}
+		}
+		if _, failed := bad[path]; failed {
 			return nil, false
 		}
-		active[name] = true
+		active[path] = true
 		var result interface{}
 		var err error
-		if text, ok := value.(string); ok && inventory.IsConnectionVar(name) {
-			result, err = e.renderEvaluation(ctx, text, env)
+		if inventory.IsConnectionVar(path) {
+			result, err = e.renderEvaluation(ctx, fmt.Sprint(value), env)
 		} else {
 			var args map[string]interface{}
 			args, err = e.renderEvaluationArgs(ctx, map[string]interface{}{"v": value}, env)
-			result = args["v"]
+			var ok bool
+			if result, ok = args["v"]; !ok {
+				result = expression.Omit
+			}
 		}
-		delete(active, name)
-		delete(pending, name)
-		if _, cycle := bad[name]; cycle {
+		delete(active, path)
+		if _, cycle := bad[path]; cycle {
 			return nil, false
 		}
 		if err != nil {
-			bad[name] = unrenderedVar{text: fmt.Sprint(value), err: err}
+			bad[path] = unrenderedVar{text: fmt.Sprint(value), err: err}
 			return nil, false
 		}
-		vars[name], env[name], rendered[name] = result, result, result
-		return result, true
+		cache[path] = result
+		return expression.IndexPath(result, keys, true)
 	}
-	// varnames sees the same set of names regardless of evaluation order.
-	expression.SetResolver(env, maps.Keys(sources), resolve)
+	resolve := func(name string, keys []interface{}) (interface{}, bool) {
+		if value, ok := pending[name]; ok {
+			return walkDefinition(name, value, keys, leaf)
+		}
+		v, ok := vars[name]
+		return expression.IndexPath(v, keys, ok)
+	}
+	hosts, _ := vars["hostvars"].(map[string]interface{})
+	current, _ := hosts[host].(map[string]interface{})
+	if current != nil {
+		delete(env, "hostvars")
+		hosts = maps.Clone(hosts)
+	}
+	hostSnapshot := func() map[string]interface{} {
+		snapshot := make(map[string]interface{}, len(current))
+		for k := range current {
+			if v, ok := resolve(k, nil); ok {
+				snapshot[k] = v
+			}
+		}
+		return snapshot
+	}
+	// Include every name removed from the evaluation map in varnames.
+	names := func(yield func(string) bool) {
+		if current != nil && !yield("hostvars") {
+			return
+		}
+		maps.Keys(pending)(yield)
+	}
+	expression.SetResolver(env, names, func(name string, keys []interface{}) (interface{}, bool) {
+		if name == "hostvars" && current != nil {
+			if len(keys) > 0 && keys[0] == host {
+				if len(keys) > 1 {
+					return resolve(fmt.Sprint(keys[1]), keys[2:])
+				}
+				return hostSnapshot(), true
+			}
+			if len(keys) == 0 {
+				all := maps.Clone(hosts)
+				all[host] = hostSnapshot()
+				return all, true
+			}
+		}
+		return resolve(name, keys)
+	})
 	for name := range pending {
-		resolve(name)
+		if result, ok := resolve(name, nil); ok {
+			vars[name], rendered[name] = result, result
+		} else if _, failed := bad[name]; failed {
+			vars[name] = sources[name]
+		}
 	}
-	for name := range bad {
-		vars[name] = sources[name]
+	if current != nil {
+		hosts[host] = hostSnapshot()
+		vars["hostvars"] = hosts
 	}
 	return bad, rendered, sources
+}
+
+// Quote keys that would otherwise collide with a nested path.
+func fieldPath(parent, key string) string {
+	if strings.ContainsAny(key, ".[]") {
+		return fmt.Sprintf("%s[%q]", parent, key)
+	}
+	return parent + "." + key
+}
+
+// walkDefinition follows requested keys first. Whole-container reads collect
+// resolved leaves only, so no resolver state can escape into a task argument.
+func walkDefinition(path string, value interface{}, keys []interface{}, leaf func(string, interface{}, []interface{}) (interface{}, bool)) (interface{}, bool) {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		if len(keys) > 0 {
+			k := fmt.Sprint(keys[0])
+			child, ok := v[k]
+			if !ok {
+				return nil, false
+			}
+			return walkDefinition(fieldPath(path, k), child, keys[1:], leaf)
+		}
+		out := make(map[string]interface{}, len(v))
+		valid := len(v) == 0
+		for k, child := range v {
+			if x, ok := walkDefinition(fieldPath(path, k), child, nil, leaf); ok {
+				valid = true
+				if x == expression.Omit {
+					continue
+				}
+				out[k] = x
+			}
+		}
+		return out, valid
+	case []interface{}:
+		if len(keys) > 0 {
+			i, ok := keys[0].(int)
+			if i < 0 {
+				i += len(v)
+			}
+			if !ok || i < 0 || i >= len(v) {
+				return nil, false
+			}
+			return walkDefinition(fmt.Sprintf("%s[%d]", path, i), v[i], keys[1:], leaf)
+		}
+		out := make([]interface{}, 0, len(v))
+		var sparse map[int]interface{}
+		for i, child := range v {
+			x, ok := walkDefinition(fmt.Sprintf("%s[%d]", path, i), child, nil, leaf)
+			if !ok {
+				// Preserve sibling indices without inserting a fake None at a failed index.
+				if sparse == nil {
+					sparse = make(map[int]interface{}, len(v))
+					for j, item := range out {
+						sparse[j] = item
+					}
+				}
+				continue
+			}
+			if x != expression.Omit {
+				if sparse != nil {
+					sparse[i] = x
+				} else {
+					out = append(out, x)
+				}
+			}
+		}
+		if sparse != nil {
+			return sparse, len(sparse) > 0
+		}
+		return out, true
+	}
+	return leaf(path, value, keys)
 }

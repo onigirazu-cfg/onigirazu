@@ -13,10 +13,10 @@ const lazyKey = "__onigirazu_lazy"
 // names, never the resolver or the values it returns.
 type lazyScope struct {
 	names   iter.Seq[string]
-	resolve func(string) (interface{}, bool)
+	resolve func(string, []interface{}) (interface{}, bool)
 }
 
-func SetResolver(vars map[string]interface{}, names iter.Seq[string], resolve func(string) (interface{}, bool)) {
+func SetResolver(vars map[string]interface{}, names iter.Seq[string], resolve func(string, []interface{}) (interface{}, bool)) {
 	vars[lazyKey] = lazyScope{names, resolve}
 }
 
@@ -25,14 +25,20 @@ func HasResolver(vars map[string]interface{}) bool {
 	return ok
 }
 
-func readVariable(vars map[string]interface{}, name string) (interface{}, bool) {
+func readVariable(vars map[string]interface{}, name string, keys ...interface{}) (interface{}, bool) {
 	v, ok := vars[name]
 	if !ok {
 		if scope, lazy := vars[lazyKey].(lazyScope); lazy {
-			return scope.resolve(name)
+			if name == "vars" && len(keys) > 0 {
+				if explicit, found := scope.resolve(name, nil); found {
+					return IndexPath(explicit, keys, true)
+				}
+				return readVariable(vars, fmt.Sprint(keys[0]), keys[1:]...)
+			}
+			return scope.resolve(name, keys)
 		}
 	}
-	return v, ok
+	return IndexPath(v, keys, ok)
 }
 
 // Record call targets before rewriting identifiers. A variable can have
@@ -46,9 +52,18 @@ func (calls callTargets) Visit(node *ast.Node) {
 	}
 	calls[call.Callee] = true
 	if id, ok := call.Callee.(*ast.IdentifierNode); ok && id.Value == "jinja_index" && len(call.Arguments) == 2 {
-		if base, ok := call.Arguments[0].(*ast.IdentifierNode); ok && base.Value == "vars" {
+		// Keep the full path together so reading a sibling never forces
+		// evaluation of its parent container.
+		switch base := call.Arguments[0].(type) {
+		case *ast.IdentifierNode:
 			id.Value = "jinja_variable"
 			call.Arguments = []ast.Node{&ast.IdentifierNode{Value: lookupVars}, &ast.StringNode{Value: base.Value}, call.Arguments[1]}
+		case *ast.CallNode:
+			if fn, ok := base.Callee.(*ast.IdentifierNode); ok && fn.Value == "jinja_variable" {
+				id.Value = fn.Value
+				base.Arguments = append(base.Arguments, call.Arguments[1])
+				call.Arguments = base.Arguments
+			}
 		}
 	}
 }
@@ -69,14 +84,6 @@ func (p variablePatch) Visit(node *ast.Node) {
 
 func variableValue(args ...interface{}) (interface{}, error) {
 	vars, _ := args[0].(map[string]interface{})
-	v, found := readVariable(vars, fmt.Sprint(args[1]))
-	// vars[key] indexes an explicit vars value when present. Otherwise
-	// the key names a variable in this evaluation.
-	if len(args) == 3 {
-		if found {
-			return jinjaIndex(v, args[2]), nil
-		}
-		v, _ = readVariable(vars, fmt.Sprint(args[2]))
-	}
+	v, _ := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
 	return v, nil
 }

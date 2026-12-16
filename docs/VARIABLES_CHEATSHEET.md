@@ -250,14 +250,19 @@ defaults and vars, inventory and `vars_files` values, also inside lists and maps
 For each host, the engine resolves dependencies before rendering a variable once.
 Aliases can span more than three levels. Dynamic references such as `vars[key]`
 and `lookup('vars', key)` resolve the requested definition before applying a
-fallback. A reference in an unused branch does not create a cycle. Each loop
+fallback. A field can refer to a sibling, even inside a nested map or list.
+For example, with `app: {root: /opt/app, config_dir: "{{ app.root }}/conf"}`,
+`app.config_dir` resolves to `/opt/app/conf`. Reading `app` resolves both fields.
+If one field refers back to itself, the error names its path and other fields
+remain available. A reference in an unused branch does not create a cycle. Each loop
 item and later task can evaluate the definition again with current values.
 
 If a command prints `{{ 6 * 7 }}` and `message: "{{ r.stdout }}"` reads its
 registered output, `{{ message }}` produces the literal text `{{ 6 * 7 }}`.
 The same rule applies to facts, file lookups, loop items and inline template content.
 
-Cyclic references and failed definitions are undefined until used. A dependent
+Tests such as `is defined` and `is undefined` resolve the requested value first.
+A missing name, a cycle or a failed definition counts as undefined. A dependent
 variable can use `default` or `is defined` to handle a missing value. Otherwise
 using it reports the underlying rendering error.
 

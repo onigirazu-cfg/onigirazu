@@ -31,6 +31,7 @@ func (e *ExecutionEngine) lazyEvaluationContext(ctx context.Context, host string
 
 var safeUnrenderedUse = regexp.MustCompile(`^\s*(?:is\s+(?:not\s+)?(?:defined|undefined)\b|\|\s*(?:ansible\.(?:builtin|legacy)\.)?(?:default|d)\s*\()`)
 var indirectName = regexp.MustCompile(`\b(?:vars\s*\[|(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]\s*,)\s*(?:['"](\w+)['"]|(\w+))\s*[]),]`)
+var leafSteps = regexp.MustCompile(`^(?:\.\w+|\[\d+\])+`)
 var evaluationTemplate = regexp.MustCompile(`(?s)\{\{(.*?)\}\}|\{%(.*?)%\}`)
 
 func identifierStart(c byte) bool {
@@ -59,6 +60,11 @@ func checkUnrenderedExpression(ctx context.Context, code string, vars map[string
 	}
 	var cause error
 	expressionNames(code, func(name, tail string) {
+		if steps := leafSteps.FindString(tail); steps != "" && cause == nil {
+			if u, ok := bad[name+steps]; ok && !safeUnrenderedUse.MatchString(tail[len(steps):]) {
+				cause = fmt.Errorf("variable %q: %w", name+steps, u.err)
+			}
+		}
 		_, present := vars[name]
 		if u, ok := bad[name]; ok && !present && cause == nil && !safeUnrenderedUse.MatchString(tail) {
 			cause = fmt.Errorf("variable %q: %w", name, u.err)

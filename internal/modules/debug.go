@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
@@ -56,7 +55,7 @@ func (m *DebugModule) Execute(ctx context.Context, host types.Host, args map[str
 				return result, nil
 			}
 			vars := taskVars(args)
-			value, found := lookupVar(vars, varStr)
+			value, found, _ := expression.LookupPath(varStr, vars)
 			if !found {
 				// an expression, as in Ansible: result['stdout'], x | length
 				if v, err := expression.Eval(varStr, vars); err == nil {
@@ -99,21 +98,6 @@ func (m *DebugModule) Validate(args map[string]interface{}) error {
 	}
 
 	return nil
-}
-
-// lookupVar resolves a dotted path ("result.stdout") in vars
-func lookupVar(vars map[string]interface{}, path string) (interface{}, bool) {
-	var cur interface{} = vars
-	for _, key := range strings.Split(path, ".") {
-		m, ok := cur.(map[string]interface{})
-		if !ok {
-			return nil, false
-		}
-		if cur, ok = m[key]; !ok {
-			return nil, false
-		}
-	}
-	return cur, true
 }
 
 // debugText prints a value the way Ansible's output shows it: text as is,

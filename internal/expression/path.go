@@ -1,7 +1,6 @@
 package expression
 
 import (
-	"reflect"
 	"regexp"
 	"strconv"
 )
@@ -20,33 +19,32 @@ func LookupPath(path string, variables map[string]interface{}) (value interface{
 	if !staticPath.MatchString(path) {
 		return nil, false, false
 	}
-	var cur interface{} = variables
-	for _, m := range pathStep.FindAllStringSubmatch(path, -1) {
-		if cur == nil {
-			return nil, false, true
-		}
-		rv := reflect.ValueOf(cur)
-		switch rv.Kind() {
-		case reflect.Map:
-			if rv.Type().Key().Kind() != reflect.String || m[4] != "" {
-				return nil, false, true
-			}
-			v := rv.MapIndex(reflect.ValueOf(m[1] + m[2] + m[3]).Convert(rv.Type().Key()))
-			if !v.IsValid() {
-				return nil, false, true
-			}
-			cur = v.Interface()
-		case reflect.Slice, reflect.Array:
+	steps := pathStep.FindAllStringSubmatch(path, -1)
+	keys := make([]interface{}, 0, len(steps)-1)
+	for _, m := range steps[1:] {
+		if m[4] != "" {
 			i, err := strconv.Atoi(m[4])
-			if err != nil || i >= rv.Len() {
+			if err != nil {
 				return nil, false, true
 			}
-			cur = rv.Index(i).Interface()
-		default:
-			return nil, false, false
+			keys = append(keys, i)
+		} else {
+			keys = append(keys, m[1]+m[2]+m[3])
 		}
 	}
-	return cur, true, true
+	value, found = readVariable(variables, steps[0][1], keys...)
+	return value, found, true
+}
+
+// IndexPath walks already evaluated values, preserving explicit None.
+func IndexPath(value interface{}, keys []interface{}, found bool) (interface{}, bool) {
+	for _, key := range keys {
+		value, found = indexValue(value, key)
+		if !found {
+			return nil, false
+		}
+	}
+	return value, found
 }
 
 // jinjaDefined is "path is defined": a variable that holds None is defined

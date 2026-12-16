@@ -3,6 +3,7 @@ package inventory
 import (
 	"fmt"
 	"maps"
+	"reflect"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -10,8 +11,26 @@ import (
 // Changes during a run (add_host, group_by): they live in memory for the
 // rest of the run, as in Ansible.
 
+// RuntimeValues distinguishes older add_host snapshots from inventory definitions.
+type RuntimeValues struct {
+	Latest map[string]interface{}
+	older  map[string][]interface{}
+}
+
+func (r RuntimeValues) Contains(name string, value interface{}) bool {
+	if v, ok := r.Latest[name]; ok && reflect.DeepEqual(v, value) {
+		return true
+	}
+	for _, v := range r.older[name] {
+		if reflect.DeepEqual(v, value) {
+			return true
+		}
+	}
+	return false
+}
+
 // RuntimeVars returns an immutable snapshot of the data supplied by add_host.
-func (m *Manager) RuntimeVars(host string) map[string]interface{} {
+func (m *Manager) RuntimeVars(host string) RuntimeValues {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 	return m.runtimeVars[host]
@@ -34,11 +53,18 @@ func (m *Manager) AddHost(name string, vars map[string]interface{}, groups []str
 		m.inventory.Groups = map[string]*types.Group{}
 	}
 	if m.runtimeVars == nil {
-		m.runtimeVars = map[string]map[string]interface{}{}
+		m.runtimeVars = map[string]RuntimeValues{}
 	}
-	data := map[string]interface{}{}
-	maps.Copy(data, m.runtimeVars[name])
-	maps.Copy(data, vars)
+	prev := m.runtimeVars[name]
+	data := RuntimeValues{Latest: map[string]interface{}{}, older: map[string][]interface{}{}}
+	maps.Copy(data.Latest, prev.Latest)
+	maps.Copy(data.older, prev.older)
+	for k, v := range vars {
+		if old, ok := prev.Latest[k]; ok {
+			data.older[k] = append(data.older[k], old)
+		}
+		data.Latest[k] = v
+	}
 	m.runtimeVars[name] = data
 	var entries []*types.Host
 	for _, g := range m.inventory.Groups {

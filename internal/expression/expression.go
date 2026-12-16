@@ -612,37 +612,46 @@ func splitTop(code, sep string) []string {
 
 // jinjaIndex is container[key], or nil when the key or index is missing
 func jinjaIndex(container, key interface{}) interface{} {
+	v, _ := indexValue(container, key)
+	return v
+}
+
+func indexValue(container, key interface{}) (interface{}, bool) {
 	switch c := container.(type) {
 	case map[string]interface{}:
-		return c[fmt.Sprint(key)]
+		v, ok := c[fmt.Sprint(key)]
+		return v, ok
 	case nil:
-		return nil
+		return nil, false
 	}
 	rv := reflect.ValueOf(container)
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array, reflect.String:
 		i, ok := key.(int)
 		if !ok {
-			return nil
+			return nil, false
 		}
 		if i < 0 {
 			i += rv.Len()
 		}
 		if i < 0 || i >= rv.Len() {
-			return nil
+			return nil, false
 		}
 		if rv.Kind() == reflect.String {
-			return string(rv.String()[i])
+			return string(rv.String()[i]), true
 		}
-		return rv.Index(i).Interface()
+		return rv.Index(i).Interface(), true
 	case reflect.Map:
+		if key == nil || !reflect.TypeOf(key).AssignableTo(rv.Type().Key()) {
+			return nil, false
+		}
 		v := rv.MapIndex(reflect.ValueOf(key))
 		if !v.IsValid() {
-			return nil
+			return nil, false
 		}
-		return v.Interface()
+		return v.Interface(), true
 	}
-	return nil
+	return nil, false
 }
 
 // jinjaAdd is Jinja's +
@@ -692,10 +701,8 @@ func (p indexPatch) Visit(node *ast.Node) {
 	if !ok {
 		return
 	}
-	if _, isName := m.Property.(*ast.StringNode); isName {
-		if id, ok := m.Node.(*ast.IdentifierNode); !p.lazy || !ok || id.Value != "vars" {
-			return
-		}
+	if _, isName := m.Property.(*ast.StringNode); isName && !p.lazy {
+		return
 	}
 	ast.Patch(node, &ast.CallNode{
 		Callee:    &ast.IdentifierNode{Value: "jinja_index"},
