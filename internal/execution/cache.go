@@ -79,18 +79,16 @@ func NewCacheManagerWithPath(cacheDir string) (*CacheManager, error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create cache directory: %w", err)
 	}
-	if err := os.Chmod(cacheDir, 0o700); err != nil { // #nosec G302 -- this is a directory
-		return nil, fmt.Errorf("failed to protect cache directory: %w", err)
-	}
+	// Best effort for what an earlier version left: the cache may be mounted
+	// read-only, and it must still open. New files are 0600 anyway.
+	_ = os.Chmod(cacheDir, 0o700) // #nosec G302 -- this is a directory
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".json" {
-			if err := os.Chmod(filepath.Join(cacheDir, entry.Name()), 0o600); err != nil && !os.IsNotExist(err) {
-				return nil, fmt.Errorf("failed to protect cache file: %w", err)
-			}
+			_ = os.Chmod(filepath.Join(cacheDir, entry.Name()), 0o600)
 		}
 	}
 	return &CacheManager{cacheDir: cacheDir}, nil

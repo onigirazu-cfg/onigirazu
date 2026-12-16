@@ -39,10 +39,10 @@ func Redact(value string) {
 		Redact(trimmed)
 	}
 	// Output is often split into lines, so the lines of a longer secret count
-	// too. Short ones do not: they would mask ordinary words everywhere.
+	// too. Short ones and PEM headers do not: they are in ordinary text as well.
 	if lines := strings.Split(value, "\n"); len(lines) > 1 {
 		for _, line := range lines {
-			if line = strings.TrimSuffix(line, "\r"); len(line) >= minSecretLine {
+			if line = strings.TrimSuffix(line, "\r"); len(line) >= minSecretLine && !strings.HasPrefix(line, "-----") {
 				Redact(line)
 			}
 		}

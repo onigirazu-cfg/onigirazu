@@ -185,3 +185,11 @@ func TestRedactLinesOfMultilineValue(t *testing.T) {
 	Redact("a-long-enough-line-one\r\nshort\na-long-enough-line-two\n")
 	assert.Equal(t, "*** | short | ***", Scrub("a-long-enough-line-one | short | a-long-enough-line-two"))
 }
+
+func TestRedactKeepsPEMHeaders(t *testing.T) {
+	resetRedaction()
+	defer resetRedaction()
+	Redact("-----BEGIN CERTIFICATE-----\nfixture-body-of-the-file\n-----END CERTIFICATE-----\n")
+	assert.Equal(t, "-----BEGIN CERTIFICATE-----\nanother-body\n", Scrub("-----BEGIN CERTIFICATE-----\nanother-body\n"))
+	assert.Equal(t, "key ***", Scrub("key fixture-body-of-the-file"))
+}

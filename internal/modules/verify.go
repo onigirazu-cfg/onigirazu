@@ -435,7 +435,7 @@ func parseVerifyOutput(checks []verifyCheck, out string) (report []map[string]in
 		detail := st[1]
 		if !seen {
 			detail = "no result"
-		} else if c.kind == "command" {
+		} else if c.kind == "command" && strings.HasPrefix(detail, "exit ") && len(detail) > maxVerifyDetail {
 			detail = cutDetail(logger.Scrub(detail)) // cut after masking: part of a secret would not be recognized
 		}
 		if ok {

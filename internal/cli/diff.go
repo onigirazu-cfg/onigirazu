@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -498,20 +499,29 @@ func outputDiffJSON(diffs map[string][]*TaskDiff) error {
 	return encoder.Encode(output)
 }
 
+// scrubYAML masks secrets and quotes a masked text: a plain scalar must not
+// start with the * of the marker
+func scrubYAML(text string) string {
+	if masked := logger.Scrub(text); strings.Contains(masked, "***") {
+		return strconv.Quote(masked)
+	}
+	return text
+}
+
 // outputDiffYAML outputs differences in YAML format
 func outputDiffYAML(diffs map[string][]*TaskDiff) error {
 	// Simple YAML output (without external dependencies)
 	for playName, playDiffs := range diffs {
-		fmt.Printf("- play: %s\n", logger.Scrub(playName))
+		fmt.Printf("- play: %s\n", scrubYAML(playName))
 		fmt.Println("  tasks:")
 		for _, diff := range playDiffs {
-			fmt.Printf("    - task: %s\n", logger.Scrub(diff.Task.Name))
+			fmt.Printf("    - task: %s\n", scrubYAML(diff.Task.Name))
 			fmt.Printf("      module: %s\n", diff.Task.Module)
 			fmt.Printf("      status: %s\n", diff.Status)
 			if len(diff.Changes) > 0 {
 				fmt.Println("      changes:")
 				for _, change := range diff.Changes {
-					fmt.Printf("        - %s\n", strings.ReplaceAll(change, "\n", " "))
+					fmt.Printf("        - %s\n", scrubYAML(strings.ReplaceAll(change, "\n", " ")))
 				}
 			}
 		}

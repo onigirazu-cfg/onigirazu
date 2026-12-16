@@ -225,6 +225,7 @@ func TestSecretCanary(t *testing.T) {
 	outputs["diff_detailed"], _ = capture(func() {
 		require.NoError(t, command("diff", diffPlay, "--detailed"))
 	})
+	require.Equal(t, "\"*** name\"", scrubYAML(single+" name")) // a bare *** is a YAML alias
 
 	hooks := make(chan string, 8)
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
