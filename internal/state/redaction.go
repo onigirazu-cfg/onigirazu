@@ -7,8 +7,8 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
-// scrubStateResults copies historical results for storage. The diff command
-// matches by task name and uses args_hash to detect changes, so those values,
+// scrubStateResults copies historical results for storage. The diff and state
+// commands find entries by play and task name and by args_hash, so those values,
 // task keys and resource identities must survive saving.
 func scrubStateResults(state *types.State) *types.State {
 	if state == nil {
@@ -18,7 +18,6 @@ func scrubStateResults(state *types.State) *types.State {
 	out.Results = slices.Clone(out.Results)
 	for i := range out.Results {
 		play := &out.Results[i]
-		play.Name, play.PlayName = logger.Scrub(play.Name), logger.Scrub(play.PlayName)
 		play.Tasks = scrubStateTasks(play.Tasks)
 		play.Hosts = slices.Clone(play.Hosts)
 		for j := range play.Hosts {

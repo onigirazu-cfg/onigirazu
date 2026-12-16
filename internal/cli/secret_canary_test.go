@@ -59,13 +59,15 @@ func TestSecretCanary(t *testing.T) {
 	write("vault-key", key+"\n")
 	encrypted, err := vault.Encrypt([]byte(multiline), vault.Secret{Password: []byte(key)})
 	require.NoError(t, err)
+	vaulted := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!vault", Value: string(encrypted), Style: yaml.TaggedStyle | yaml.LiteralStyle}
 	inv := writeYAML("hosts.yml", map[string]any{"all": map[string]any{
 		"vars": map[string]any{
 			"fixture_alias": single,
-			"fixture_vault": &yaml.Node{Kind: yaml.ScalarNode, Tag: "!vault", Value: string(encrypted), Style: yaml.TaggedStyle | yaml.LiteralStyle},
+			"fixture_vault": vaulted,
 		},
 		"hosts": map[string]any{
 			"canary-failure": map[string]any{"ansible_connection": "local"},
+			"canary-stderr":  map[string]any{"ansible_connection": "local"},
 			"canary-local":   map[string]any{"ansible_connection": "local", "ansible_become_pass": single},
 		},
 	}})
@@ -118,14 +120,24 @@ func TestSecretCanary(t *testing.T) {
         dest: %q
         content: "{{ fixture_alias }}\n{{ fixture_vault }}\n"
 - name: Failure
-  hosts: canary-failure
+  hosts: canary-failure:canary-stderr
   gather_facts: false
   tasks:
     - fail:
         msg: "{{ fixture_vault }}\n{{ fixture_alias }}"
+      when: inventory_hostname == 'canary-failure'
+      check_mode: false
+    - name: multi-line stderr
+      shell: |
+        printf '%%s\n' "$CANARY" >&2
+        exit 3
+      environment:
+        CANARY: "{{ fixture_vault }}"
+      when: inventory_hostname == 'canary-stderr'
       check_mode: false
   verify:
     - file: {path: %q}
+    - command: {cmd: "printf '%%s\n' '{{ fixture_vault }}' >&2; exit 3"}
 `, "play "+single, "command "+single, "copy "+single, filepath.Join(dir, "target"), filepath.Join(dir, "missing-"+single)))
 	for _, format := range []string{"text", "json", "yaml"} {
 		write("target", "old\n")
@@ -206,6 +218,13 @@ func TestSecretCanary(t *testing.T) {
 		require.Error(t, command("apply", statePlay, "--no-destroy"))
 	})
 	outputs["state"] = read(state)
+	// diff prints arguments as the playbook has them: only an inline !vault value is decrypted there
+	diffPlay := writeYAML("diff-play.yml", []any{map[string]any{"name": "Inline", "hosts": "canary-local", "tasks": []any{
+		map[string]any{"name": "inline value", "copy": map[string]any{"dest": filepath.Join(dir, "inline"), "content": vaulted}},
+	}}})
+	outputs["diff_detailed"], _ = capture(func() {
+		require.NoError(t, command("diff", diffPlay, "--detailed"))
+	})
 
 	hooks := make(chan string, 8)
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

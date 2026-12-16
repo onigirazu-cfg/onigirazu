@@ -21,6 +21,10 @@ import (
 
 const redacted = "***"
 
+// minSecretLine is the length from which a line of a multi-line secret is
+// hidden on its own
+const minSecretLine = 16
+
 var (
 	redactMu sync.RWMutex
 	secrets  []string
@@ -33,6 +37,15 @@ func Redact(value string) {
 	// A value read from a file often ends in a newline that is gone where it is used
 	if trimmed := strings.TrimRight(value, "\r\n"); trimmed != value {
 		Redact(trimmed)
+	}
+	// Output is often split into lines, so the lines of a longer secret count
+	// too. Short ones do not: they would mask ordinary words everywhere.
+	if lines := strings.Split(value, "\n"); len(lines) > 1 {
+		for _, line := range lines {
+			if line = strings.TrimSuffix(line, "\r"); len(line) >= minSecretLine {
+				Redact(line)
+			}
+		}
 	}
 	if len(value) < 4 || strings.TrimSpace(value) == "" {
 		return

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/executor"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -180,9 +181,10 @@ func runCommand(ctx context.Context, exec *executor.CommandExecutor, args map[st
 	return result, nil
 }
 
-// lastLines is the tail of a text, for error messages
+// lastLines is the tail of a text, for error messages. Secrets are masked
+// first: a part of one would not be recognized later
 func lastLines(text string, n int) string {
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(logger.Scrub(text), "\n")
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}

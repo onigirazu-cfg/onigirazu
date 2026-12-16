@@ -178,3 +178,10 @@ func TestRedactValueEndingInNewline(t *testing.T) {
 	Redact("newline-fixture\n")
 	assert.Equal(t, "got ***", Scrub("got newline-fixture"))
 }
+
+func TestRedactLinesOfMultilineValue(t *testing.T) {
+	resetRedaction()
+	defer resetRedaction()
+	Redact("a-long-enough-line-one\r\nshort\na-long-enough-line-two\n")
+	assert.Equal(t, "*** | short | ***", Scrub("a-long-enough-line-one | short | a-long-enough-line-two"))
+}

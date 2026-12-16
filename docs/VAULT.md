@@ -44,15 +44,17 @@ label); without one it asks twice.
 
 Onigirazu registers decrypted `!vault` scalars individually. A whole encrypted
 file is loaded as ordinary data, so its values are not automatically registered.
-Values shorter than four bytes are not registered. Use `no_log: true` on tasks
-that could expose those values.
+Values shorter than four bytes are not registered. In a multi-line value each line
+of 16 bytes or more is also masked on its own; shorter lines are not once output is
+split into lines. Use `no_log: true` on tasks that could expose such values.
 
-Registered values are masked in logs, apply output and the execution cache,
+Registered values are masked in error messages, logs, apply and diff output and the execution cache,
 plan, drift, verify and comply reports, notifications, serve job results and
 progress, MCP tool replies, audit records and the interactive dashboard. In the
-execution state file, task errors and output are masked. Task names, keys and
+execution state file, task errors and output are masked. Play and task names, keys and
 resource identities are retained for matching and tracking, so avoid putting
-secrets in those fields.
+secrets in those fields. `onigirazu inventory` prints real values, as
+`ansible-inventory` does, because other tools read them.
 
 Managed state and rollback snapshots retain original values so undo can restore
 resources. Their local files use mode 0600 on Unix. The execution cache uses

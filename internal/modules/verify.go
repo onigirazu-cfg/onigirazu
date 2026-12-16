@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -340,7 +341,7 @@ func verifyCheckScript(c verifyCheck) (string, error) {
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "o=$(mktemp); r=$(mktemp); timeout %d sh -c %s >\"$o\" 2>\"$r\"; rc=$?; ", timeout, vq(cmd))
-		fmt.Fprintf(&b, "[ $rc = %d ] || { fail %d \"exit $rc: $(head -c 200 \"$r\" | tr '\\n' ' ')\"; rm -f \"$o\" \"$r\"; exit 0; }; ", want, n)
+		fmt.Fprintf(&b, "[ $rc = %d ] || { fail %d \"exit $rc: $(head -c 4096 \"$r\" | tr '\\n' ' ')\"; rm -f \"$o\" \"$r\"; exit 0; }; ", want, n)
 		b.WriteString(verifyContains(n, a, "stdout", `"$o"`))
 		b.WriteString(verifyContains(n, a, "stderr", `"$r"`))
 		fmt.Fprintf(&b, "rm -f \"$o\" \"$r\"; ok %d ''", n)
@@ -399,6 +400,16 @@ func verifyCheckScript(c verifyCheck) (string, error) {
 	return "", fmt.Errorf("verify: unknown kind %s", c.kind)
 }
 
+// maxVerifyDetail bounds the stderr of a failed command check in a report
+const maxVerifyDetail = 220
+
+func cutDetail(s string) string {
+	if r := []rune(s); len(r) > maxVerifyDetail {
+		return string(r[:maxVerifyDetail])
+	}
+	return s
+}
+
 // parseVerifyOutput matches the script's lines back to the checks; a check
 // that printed nothing (the shell died) counts as failed
 func parseVerifyOutput(checks []verifyCheck, out string) (report []map[string]interface{}, passed, failed int) {
@@ -424,6 +435,8 @@ func parseVerifyOutput(checks []verifyCheck, out string) (report []map[string]in
 		detail := st[1]
 		if !seen {
 			detail = "no result"
+		} else if c.kind == "command" {
+			detail = cutDetail(logger.Scrub(detail)) // cut after masking: part of a secret would not be recognized
 		}
 		if ok {
 			passed++

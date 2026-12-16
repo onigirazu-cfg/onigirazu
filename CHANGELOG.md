@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Registered secrets are masked in planning, drift, verification and compliance reports, notifications, the serve API and progress stream, MCP replies, audit records, and the interactive dashboard. The execution state file masks task errors and output while preserving task identities used by `diff`. Inline `!vault` scalars are registered automatically. Unix execution cache permissions are 0700 for the directory and 0600 for result files.
+- Registered secrets are masked in planning, drift, verification and compliance reports, notifications, the serve API and progress stream, MCP replies, audit records, and the interactive dashboard. The execution state file masks task errors and output while preserving play and task names used by `diff` and `state`. Long lines of a multi-line secret are masked on their own. Inline `!vault` scalars are registered automatically. Unix execution cache permissions are 0700 for the directory and 0600 for result files.
 - On Unix, state backups, state archives, compressed state files and a new SQLite state database are owner-only (0600, archive directory 0750), like the state files themselves; they were world-readable. Backups, archives and databases created by earlier versions keep their mode
 - Registered secrets are now masked in what `apply` prints and caches: the result (text, JSON and YAML), `debug` messages, `pause` prompts, diffs, orphan and rollout reports. Host names and playbook paths stay as they are.
 - Secrets with characters that JSON escapes (quotes, backslashes, `&`, `<`, `>`, newlines) are now masked in logs with `--log-format json`, and in JSON or quoted text inside any log message

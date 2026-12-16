@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 func checks(t *testing.T, list ...map[string]interface{}) []verifyCheck {
@@ -74,5 +76,22 @@ func TestVerifyChecksValidation(t *testing.T) {
 	_, passed, failed := parseVerifyOutput(cs, "")
 	if passed != 0 || failed != 1 {
 		t.Errorf("missing result: passed=%d failed=%d", passed, failed)
+	}
+}
+
+func TestVerifyCommandDetailMaskedBeforeCut(t *testing.T) {
+	const fixture = "verify-detail-fixture-value"
+	logger.Redact(fixture)
+	detail := "exit 3: " + strings.Repeat("x", maxVerifyDetail-18) + fixture
+	checks := []verifyCheck{{n: 0, kind: "command", label: "command"}, {n: 1, kind: "file", label: "file"}}
+	report, _, failed := parseVerifyOutput(checks, "0\tfail\t"+detail+"\n1\tfail\t"+strings.Repeat("y", 500)+"\n")
+	if failed != 2 {
+		t.Fatalf("failed = %d", failed)
+	}
+	if got := report[0]["detail"].(string); strings.Contains(got, "verify-det") || !strings.Contains(got, "***") {
+		t.Errorf("command detail: %s", got)
+	}
+	if got := report[1]["detail"].(string); len(got) != 500 {
+		t.Errorf("other details are not cut: %d", len(got))
 	}
 }

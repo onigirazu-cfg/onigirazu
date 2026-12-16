@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/cli"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 )
 
 func main() {
@@ -21,11 +22,11 @@ func main() {
 		var exit *cli.ExitError
 		if errors.As(err, &exit) {
 			if exit.Message != "" {
-				fmt.Fprintln(os.Stderr, exit.Message)
+				fmt.Fprintln(os.Stderr, logger.Scrub(exit.Message))
 			}
 			code = exit.Code
 		} else {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error: %s\n", logger.Scrub(err.Error()))
 			code = 1
 		}
 	}
