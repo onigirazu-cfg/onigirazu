@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,6 +42,18 @@ func NewSQLiteBackend(config *SQLiteConfig) (*SQLiteBackend, error) {
 	dbDir := filepath.Dir(config.Database)
 	if err := os.MkdirAll(dbDir, 0750); err != nil {
 		return nil, fmt.Errorf("cannot create database directory: %w", err)
+	}
+
+	// SQLite creates a database 0644 and gives its WAL the same mode, so create a new one
+	// first. An existing database keeps its mode: it may be shared with a group on purpose.
+	if config.Database != ":memory:" {
+		dbFile, err := os.OpenFile(config.Database, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			err = dbFile.Close()
+		}
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("cannot create database file: %w", err)
+		}
 	}
 
 	// Open database connection

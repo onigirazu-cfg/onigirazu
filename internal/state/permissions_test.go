@@ -25,7 +25,13 @@ func TestStateArchivePermissions(t *testing.T) {
 		t.Fatalf("archiveResults failed: %v", err)
 	}
 
-	assertMode(t, archiveDir, 0750)
+	info, err := os.Stat(archiveDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extra := info.Mode().Perm() &^ 0750; extra != 0 { // a strict umask may remove more
+		t.Fatalf("archive directory is too open: %o", info.Mode().Perm())
+	}
 
 	entries, err := os.ReadDir(archiveDir)
 	if err != nil || len(entries) != 1 {
@@ -45,7 +51,9 @@ func TestCompressFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An output left by an earlier version is readable by others.
 	output := filepath.Join(dir, "state.json.gz")
+	writeReadable(t, output)
 	cm := NewCompressionManager(DefaultCompressionConfig())
 	if err := cm.CompressFile(input, output); err != nil {
 		t.Fatalf("CompressFile failed: %v", err)
@@ -92,4 +100,47 @@ func TestStateBackupPermissions(t *testing.T) {
 		t.Fatalf("Restore failed: %v", err)
 	}
 	assertMode(t, stateFile, 0600)
+
+	writeReadable(t, stateFile)
+	if err := mgr.Restore(backups[0]); err != nil {
+		t.Fatalf("Restore over an existing file failed: %v", err)
+	}
+	assertMode(t, stateFile, 0600)
+}
+
+func TestSQLiteDatabasePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
+
+	open := func(db string) {
+		t.Helper()
+		backend, err := NewSQLiteBackend(&SQLiteConfig{Database: db, JournalMode: "wal", BusyTimeout: 5000, MaxConnections: 1})
+		if err != nil {
+			t.Fatalf("NewSQLiteBackend failed: %v", err)
+		}
+		if err := backend.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := filepath.Join(t.TempDir(), "state.db")
+	open(db)
+	assertMode(t, db, 0600)
+
+	// A database shared with a group on purpose stays shared.
+	if err := os.Chmod(db, 0660); err != nil { // #nosec G302 -- the mode under test
+		t.Fatal(err)
+	}
+	open(db)
+	assertMode(t, db, 0660)
+}
+
+func writeReadable(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil { // #nosec G302 -- the mode under test
+		t.Fatal(err)
+	}
 }
