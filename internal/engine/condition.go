@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
@@ -17,7 +18,7 @@ func (e *ExecutionEngine) conditionHolds(ctx context.Context, condition string, 
 	if condition == "" {
 		return true, nil
 	}
-	if !strings.Contains(condition, "{%") {
+	if !expression.HasControlBlock(condition) {
 		holds, err := expression.SourceCondition(ctx, condition, e.expressionVariables(variables))
 		return holds, enrichExpressionError(ctx, condition, variables, err)
 	}
@@ -35,5 +36,5 @@ func (e *ExecutionEngine) expressionVariables(vars map[string]interface{}) map[s
 	}); ok {
 		return engine.ExpressionVariables(vars)
 	}
-	return vars
+	return maps.Clone(vars)
 }

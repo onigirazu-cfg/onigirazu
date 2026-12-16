@@ -71,13 +71,16 @@ func Eval(expression string, variables map[string]interface{}) (interface{}, err
 	if inner, ok := Unwrap(expression); ok {
 		expression = inner
 	}
-	program, err := compileWithFilters(expression, evaluationFilters(variables))
+	lazy := HasResolver(variables)
+	program, err := compileWithFilters(expression, evaluationFilters(variables), lazy)
 	if err != nil {
 		return nil, err
 	}
-	env := make(map[string]interface{}, len(variables))
-	for k, v := range variables {
-		env[k] = v
+	env := map[string]interface{}{}
+	if !lazy {
+		for k, v := range variables {
+			env[k] = v
+		}
 	}
 	// lookup('template') renders with the task's variables
 	env[lookupVars] = variables
@@ -88,13 +91,13 @@ func Eval(expression string, variables map[string]interface{}) (interface{}, err
 // programs caches compiled expressions; playbooks repeat the same few
 var programs sync.Map // string -> *vm.Program
 
-func compileWithFilters(expression string, filters map[string]func(...interface{}) (interface{}, error)) (*vm.Program, error) {
+func compileWithFilters(expression string, filters map[string]func(...interface{}) (interface{}, error), lazy bool) (*vm.Program, error) {
 	names := make([]string, 0, len(filters))
 	for name := range filters {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	key := fmt.Sprintf("%q:%s", names, expression)
+	key := fmt.Sprintf("%t:%q:%s", lazy, names, expression)
 	if cached, ok := programs.Load(key); ok {
 		if program, ok := cached.(*vm.Program); ok {
 			return program, nil
@@ -108,7 +111,7 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 		expr.Patch(inPatch{}),
 		expr.Patch(truthPatch{}),
 		expr.Patch(methodPatch{}),
-		expr.Patch(indexPatch{}),
+		expr.Patch(indexPatch{lazy: lazy}),
 		expr.Patch(orderPatch{}),
 		expr.Function("jinja_dict", orderedDict),
 		expr.Function("jinja_ordered", orderedCall),
@@ -207,6 +210,10 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			return params[0], nil
 		}),
 	}, append(extraFilterOptions(), filterFunctions()...)...)
+	if lazy {
+		calls := callTargets{}
+		options = append(options, expr.Function("jinja_variable", variableValue), expr.Patch(calls), expr.Patch(variablePatch{calls}))
+	}
 	program, err := expr.Compile(notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression))))))), options...)
 	if err != nil {
 		return nil, err
@@ -678,15 +685,17 @@ func asInt(v interface{}) (int, bool) {
 // indexPatch sends x[i] with a computed index through jinja_index: strings
 // index to characters, negative indexes count from the end, a missing item
 // is undefined (nil) instead of an error
-type indexPatch struct{}
+type indexPatch struct{ lazy bool }
 
-func (indexPatch) Visit(node *ast.Node) {
+func (p indexPatch) Visit(node *ast.Node) {
 	m, ok := (*node).(*ast.MemberNode)
 	if !ok {
 		return
 	}
 	if _, isName := m.Property.(*ast.StringNode); isName {
-		return
+		if id, ok := m.Node.(*ast.IdentifierNode); !p.lazy || !ok || id.Value != "vars" {
+			return
+		}
 	}
 	ast.Patch(node, &ast.CallNode{
 		Callee:    &ast.IdentifierNode{Value: "jinja_index"},

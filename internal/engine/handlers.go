@@ -220,7 +220,7 @@ func (e *ExecutionEngine) runIncludedRole(ctx context.Context, task *types.Task,
 		targets = nil
 		for i := range hosts {
 			vars := e.mergeVariables(e.hostVariables(&hosts[i], variables), task.Vars)
-			evalCtx := e.lazyHostContext(ctx, &hosts[i], vars)
+			evalCtx := e.lazyHostContext(ctx, &hosts[i], vars, variables, task.Vars)
 			holds, err := e.conditionHolds(evalCtx, task.When, vars)
 			if err != nil {
 				ferr := e.finishTask(task, &hosts[i], types.TaskResult{

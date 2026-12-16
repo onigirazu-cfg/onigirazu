@@ -1319,7 +1319,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	taskVars := e.hostVariables(host, variables)
-	ctx = e.lazyHostContext(ctx, host, taskVars)
+	ctx = e.lazyHostContext(ctx, host, taskVars, variables)
 	unrendered, _ := ctx.Value(unrenderedKey{}).(map[string]unrenderedVar)
 	// task vars come last; their values may use other variables, nested in
 	// lists and maps too, and "{{ a_list }}" stays a list
@@ -1491,12 +1491,14 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 	}
 
+	moduleVars := taskVars
 	if task.Module == "template" && task.DelegateTo != "" && renderedArgs["src"] != nil {
+		moduleVars = e.mergeVariables(taskVars)
 		// Only fill missing names. A failed source definition stays undefined.
 		for k, v := range target.Vars {
 			if _, exists := taskVars[k]; !exists {
 				if _, failed := unrendered[k]; !failed {
-					taskVars[k] = v
+					moduleVars[k] = v
 				}
 			}
 		}
@@ -1519,7 +1521,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	// async with poll: 0 starts the task in the background; async_status
 	// reports on it by the job id. The run waits for such jobs at its end.
 	if task.Async > 0 && task.PollSet && task.Poll == 0 {
-		return e.startAsyncJob(ctx, task, moduleTask, host, target, taskVars, playResult)
+		return e.startAsyncJob(ctx, task, moduleTask, host, target, moduleVars, playResult)
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -1529,7 +1531,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		if task.Async > 0 {
 			runCtx, cancelRun = context.WithTimeout(ctx, time.Duration(task.Async)*time.Second)
 		}
-		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
+		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(moduleVars))
 		if task.Async > 0 {
 			err = asyncOutcome(&result, err, runCtx, ctx, task.Async)
 		}
@@ -1852,8 +1854,8 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 	variables map[string]interface{}, playResult *types.PlayResult) error {
 	loopVars := e.mergeVariables(e.hostVariables(host, variables), task.Vars)
 	loopVars = e.mergeVariables(loopVars, e.extraVars)
-	ctx = e.lazyHostContext(ctx, host, loopVars)
-	items, err := e.getLoopItems(ctx, task.Loop, loopVars)
+	loopCtx := e.lazyHostContext(ctx, host, loopVars, variables, task.Vars)
+	items, err := e.getLoopItems(loopCtx, task.Loop, loopVars)
 	if err != nil {
 		return e.finishTask(task, host, types.TaskResult{
 			TaskName: task.Name, Host: host.Name, Module: task.Module,
@@ -1920,7 +1922,7 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 		// Preserve per-item ignore_errors for failures before the module runs.
 		if task.IgnoreErrorsExpr != "" {
 			ignoreVars := e.mergeVariables(e.hostVariables(host, loopVars), task.Vars, e.extraVars)
-			ignoreCtx := e.lazyHostContext(ctx, host, ignoreVars)
+			ignoreCtx := e.lazyHostContext(ctx, host, ignoreVars, variables, task.Vars)
 			if holds, err := e.conditionHolds(ignoreCtx, task.IgnoreErrorsExpr, ignoreVars); err == nil && holds {
 				taskCopy.IgnoreErrors = true
 			}
@@ -1939,7 +1941,7 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 			if taskCopy.Register != "" {
 				vars[taskCopy.Register] = itemResult
 			}
-			evalCtx := e.lazyHostContext(ctx, host, vars)
+			evalCtx := e.lazyHostContext(ctx, host, vars, variables, task.Vars)
 			holds, berr := e.conditionHolds(evalCtx, task.BreakWhen, vars)
 			itemResult["break_when_result"] = holds
 			if berr != nil {

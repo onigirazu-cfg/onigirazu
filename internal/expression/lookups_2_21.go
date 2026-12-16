@@ -26,7 +26,7 @@ func lookupVarsPlugin(vars map[string]interface{}, terms []interface{}) ([]inter
 	names, kw := lookupArgs(terms, "default")
 	out := make([]interface{}, 0, len(names))
 	for _, n := range names {
-		v, ok := vars[fmt.Sprint(n)]
+		v, ok := readVariable(vars, fmt.Sprint(n))
 		if !ok {
 			if d, has := kw["default"]; has {
 				out = append(out, d)
@@ -43,6 +43,13 @@ func lookupVarnames(vars map[string]interface{}, terms []interface{}) ([]interfa
 	names := make([]string, 0, len(vars))
 	for n := range vars {
 		names = append(names, n)
+	}
+	if scope, ok := vars[lazyKey].(lazyScope); ok {
+		for name := range scope.names {
+			if _, present := vars[name]; !present {
+				names = append(names, name)
+			}
+		}
 	}
 	sort.Strings(names)
 	out := []interface{}{}

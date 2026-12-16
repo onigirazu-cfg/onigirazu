@@ -152,7 +152,7 @@ func (e *Engine) SetSecretLookup(lookup func(string, string, string) (string, er
 
 // ExpressionVariables returns transient evaluation variables with this engine's resolver.
 func (e *Engine) ExpressionVariables(variables map[string]interface{}) map[string]interface{} {
-	if e == nil {
+	if e == nil || expression.HasResolver(variables) {
 		return variables
 	}
 	return expression.WithFilters(expression.WithSecretLookup(variables, e.secretLookup), e.expressionFilters)

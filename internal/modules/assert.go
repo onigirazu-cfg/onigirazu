@@ -29,7 +29,13 @@ func (m *AssertModule) Execute(ctx context.Context, host types.Host, args map[st
 		TaskName: taskName(args), Host: host.Name, Module: m.name,
 		Timestamp: start, Success: true, Output: map[string]interface{}{},
 	}
-	conditions, err := assertConditions(args["that"])
+	that := args["that"]
+	if code, ok := that.(string); ok {
+		if list, found := expression.AssertionList(ctx, code); found {
+			that = list
+		}
+	}
+	conditions, err := assertConditions(that)
 	if err != nil {
 		result.Success, result.Error = false, err.Error()
 		return result, nil

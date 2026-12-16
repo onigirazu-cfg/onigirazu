@@ -564,6 +564,19 @@ func mappedFilter(value interface{}, filters map[string]filterFunc) (filterFunc,
 	return nil, fmt.Errorf("unknown filter %q", name)
 }
 
+var selectionOperators = map[string]string{
+	"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge",
+}
+
+func selectionTest(value interface{}) (string, error) {
+	if name, ok := value.(string); ok {
+		if test, found := selectionOperators[name]; found {
+			return test, nil
+		}
+	}
+	return dynamicName(value)
+}
+
 // selectItems is select/reject(test, arg) and selectattr/rejectattr(attr,
 // test, arg); without a test an item is kept when it is truthy
 func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
@@ -580,7 +593,7 @@ func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
 		attr, rest = fmt.Sprint(rest[0]), rest[1:]
 	}
 	if len(rest) > 0 {
-		name, err := dynamicName(rest[0])
+		name, err := selectionTest(rest[0])
 		if err != nil {
 			return nil, err
 		}

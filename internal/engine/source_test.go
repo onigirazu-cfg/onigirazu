@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -107,7 +108,7 @@ func TestSourceDelegate(t *testing.T) {
 	dir := t.TempDir()
 	src, dest := filepath.Join(dir, "src"), filepath.Join(dir, "out")
 	require.NoError(t, os.WriteFile(src, []byte("{{ only_here }}"), 0600))
-	task := types.Task{Name: "sample", Module: "template", DelegateTo: "delegate.example.com", Args: map[string]interface{}{"src": src, "dest": dest}}
+	task := types.Task{Name: "sample", Module: "template", FailedWhen: "only_here is defined", DelegateTo: "delegate.example.com", Args: map[string]interface{}{"src": src, "dest": dest}}
 	require.NoError(t, e.executeTaskOnHost(context.Background(), &task, &types.Host{Name: "example.com"}, nil, &types.PlayResult{}))
 	b, err := os.ReadFile(dest)
 	require.NoError(t, err)
@@ -193,4 +194,133 @@ func TestSourceConditionSkip(t *testing.T) {
 	result := &types.PlayResult{}
 	require.NoError(t, e.executeTaskOnHost(context.Background(), &task, &h, nil, result))
 	require.True(t, result.Hosts[0].Tasks[0].Skipped)
+}
+
+func TestSourceCollections(t *testing.T) {
+	for _, tc := range []struct{ module, code, want string }{
+		{"assert", "{{ checks }}", "Assertion failed"},
+		{"assert", "{{ good }}", ""},
+		{"assert", "{{ badBare }}", "Assertion failed"},
+		{"assert", "{{ saved }}", "data"},
+		{"assert", "{{ cm.ready }}", ""},
+		{"assert", "{{ cm['ready'] }}", ""},
+		{"assert", "{{ cl[0] }}", ""},
+		{"assert", "{{ saved[0] }}", "data"},
+		{"assert", "{{ 'a == 1' if x else 'b == 1' }}", "data"},
+		{"debug", "{{ field }}", ""},
+		{"debug", "{{ fm.f }}", ""},
+		{"debug", "{{ saved[1] }}", "braces"},
+		{"debug", "{{ 'a' if x else 'b' }}", "braces"},
+	} {
+		t.Run(tc.module+tc.code, func(t *testing.T) {
+			e, _ := becomeExprEngine(t)
+			h := types.Host{Name: "example.com", Vars: map[string]interface{}{"ansible_connection": "local"}}
+			e.setHostVar(h.Name, "saved", []interface{}{"a == 1", "a"})
+			v := map[string]interface{}{
+				"a": 1, "x": true,
+				"checks":  []interface{}{"a == 1", "{{ a == 2 }}"},
+				"badBare": []interface{}{"a == 2"},
+				"good":    []interface{}{true, "a == 1", "{{ a == 1 }}"},
+				"cm":      map[string]interface{}{"ready": "a == 1"}, "cl": []interface{}{"a == 1"},
+				"field": "a", "fm": map[string]interface{}{"f": "a"},
+			}
+			key := "that"
+			if tc.module == "debug" {
+				key = "var"
+			}
+			task := types.Task{Name: "sample", Module: tc.module, Args: map[string]interface{}{key: tc.code}}
+			result := &types.PlayResult{}
+			err := e.executeTaskOnHost(context.Background(), &task, &h, v, result)
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			if tc.module == "debug" {
+				require.Equal(t, 1, result.Hosts[0].Tasks[0].Output["a"])
+			}
+		})
+	}
+}
+
+func TestSourceLiteralConditions(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]interface{}{"config_text": "ordinary", "checks": []interface{}{"true"}}
+	ctx := e.lazyEvaluationContext(context.Background(), "", v)
+	for _, code := range []string{"'{% raw %}managed{% endraw %}' in config_text", "'{{ x }}' in config_text"} {
+		ok, err := e.conditionHolds(ctx, code, v)
+		if ok || err != nil {
+			t.Errorf("%s: %v %v", code, ok, err)
+		}
+	}
+	_, err := e.conditionHolds(ctx, "{{ checks }}", v)
+	require.Error(t, err)
+}
+
+func TestSourceBranch(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]interface{}{"endpoint": "{{ 'U' if use_default else endpoint }}", "use_default": true}
+	require.Empty(t, e.renderLazyVars(context.Background(), "", v))
+	require.Equal(t, "U", v["endpoint"])
+	v["use_default"] = false
+	v["endpoint"] = "{{ 'U' if use_default else endpoint }}"
+	require.ErrorContains(t, e.renderLazyVars(context.Background(), "", v)["endpoint"].err, "cyclic")
+}
+
+func TestSourcePending(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	for range 40 {
+		v := map[string]interface{}{
+			"key": "prod_endpoint", "endpoint": "{{ lookup('vars', key, default='fallback') }}",
+			"prod_endpoint": "{{ vars[last] }}", "last": "final", "final": "U",
+			"other": "{{ vars[key] | default('fallback') }}",
+			"names": "{{ query('varnames','^prod_') }}",
+		}
+		require.Empty(t, e.renderLazyVars(context.Background(), "", v))
+		require.Equal(t, "U", v["endpoint"])
+		require.Equal(t, "U", v["other"])
+		require.Equal(t, []interface{}{"prod_endpoint"}, v["names"])
+	}
+}
+
+func TestSourceIndirectChain(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]interface{}{"v200": "end"}
+	for i := range 200 {
+		v[fmt.Sprintf("v%d", i)] = fmt.Sprintf("{{ lookup('vars', 'v%d', default='missing') }}", i+1)
+	}
+	require.Empty(t, e.renderLazyVars(context.Background(), "", v))
+	require.Equal(t, "end", v["v0"])
+}
+
+func TestSourceLoopScope(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	h := types.Host{Name: "example.com", Vars: map[string]interface{}{"ansible_connection": "local"}}
+	e.setHostVar(h.Name, "outer", "{{ item }}")
+	task := types.Task{Name: "sample", Module: "debug", Args: map[string]interface{}{"msg": "{{ label }}"}, Loop: &types.Loop{Items: []interface{}{"one", "two"}}}
+	result := &types.PlayResult{}
+	require.NoError(t, e.runLoopOnHost(context.Background(), &task, &h, map[string]interface{}{"item": "{{ outer }}", "label": "{{ item }}"}, result))
+	require.Equal(t, "two", result.Hosts[0].Tasks[1].Output["msg"])
+}
+
+func TestSourceRuntimeOverride(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	inv := inventory.NewManager(nil, e.logger, nil)
+	e.inventoryMgr = inv
+	h := types.Host{Name: "example.com", Vars: map[string]interface{}{"ansible_connection": "local"}}
+	defs := map[string]interface{}{"label": "{{ 21 + 21 }}"}
+	require.NoError(t, inv.AddHost(h.Name, defs, nil))
+	run := func(play, taskVars map[string]interface{}, want string) {
+		t.Helper()
+		result := &types.PlayResult{}
+		task := types.Task{Name: "sample", Module: "debug", Vars: taskVars, Args: map[string]interface{}{"msg": "{{ label }}"}}
+		require.NoError(t, e.executeTaskOnHost(context.Background(), &task, &h, play, result))
+		require.Equal(t, want, result.Hosts[0].Tasks[0].Output["msg"])
+	}
+	run(defs, nil, "42")
+	h.Vars["label"] = defs["label"]
+	require.NoError(t, inv.AddHost(h.Name, map[string]interface{}{"label": "new"}, nil))
+	run(nil, nil, "{{ 21 + 21 }}")
+	run(map[string]interface{}{roleScopeKey: roleVariableScope{vars: defs}}, nil, "42")
+	run(nil, defs, "42")
 }

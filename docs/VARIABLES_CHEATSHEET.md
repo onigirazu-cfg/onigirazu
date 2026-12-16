@@ -249,8 +249,9 @@ defaults and vars, inventory and `vars_files` values, also inside lists and maps
 
 For each host, the engine resolves dependencies before rendering a variable once.
 Aliases can span more than three levels. Dynamic references such as `vars[key]`
-and `lookup('vars', key)` resolve after ordinary variables. A later task can
-evaluate the original definition again with updated facts or registered results.
+and `lookup('vars', key)` resolve the requested definition before applying a
+fallback. A reference in an unused branch does not create a cycle. Each loop
+item and later task can evaluate the definition again with current values.
 
 If a command prints `{{ 6 * 7 }}` and `message: "{{ r.stdout }}"` reads its
 registered output, `{{ message }}` produces the literal text `{{ 6 * 7 }}`.
@@ -307,7 +308,7 @@ plays:
 tasks:
   - name: Show all host variables
     debug:
-      msg: "{{ hostvars[inventory_hostname] }}"   # debug var takes only dotted paths
+      msg: "{{ hostvars[inventory_hostname] }}"
 ```
 
 ### Show Specific Variable

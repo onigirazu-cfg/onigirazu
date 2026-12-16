@@ -48,8 +48,9 @@ func (m *DebugModule) Execute(ctx context.Context, host types.Host, args map[str
 		msg = msgVal
 	} else if varVal, exists := args["var"]; exists {
 		// Support for var parameter (print variable)
-		if varStr, ok := varVal.(string); ok {
-			if strings.Contains(varStr, "{{") || strings.Contains(varStr, "{%") {
+		if code, ok := varVal.(string); ok {
+			varStr, err := expression.DebugName(ctx, code)
+			if err != nil {
 				result.Success = false
 				result.Error = "debug var expects a bare expression, drop the braces"
 				return result, nil

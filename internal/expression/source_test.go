@@ -26,3 +26,17 @@ func TestSourceFilterArguments(t *testing.T) {
 		t.Fatalf("got %v, %v", v, err)
 	}
 }
+
+func TestSourceOperators(t *testing.T) {
+	for op, matches := range map[string]int{"==": 0, "!=": 1, "<": 1, "<=": 1, ">": 0, ">=": 0} {
+		for code, want := range map[string]int{
+			"[1] | select(op, 2)": matches, "[] | reject(op, 2)": 0,
+			"rows | selectattr('n',op,2)": matches, "rows | rejectattr('n',op,2)": 1 - matches,
+		} {
+			got, err := Eval(code+" | length", map[string]interface{}{"op": op, "rows": []interface{}{map[string]interface{}{"n": 1}}})
+			if err != nil || got != want {
+				t.Errorf("%s %s: got %v, %v, want %d", code, op, got, err, want)
+			}
+		}
+	}
+}

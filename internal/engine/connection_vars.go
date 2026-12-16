@@ -16,6 +16,7 @@ import (
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
+	ctx = context.WithValue(ctx, definitionLayersKey{}, definitionLayers{inventory: host.Vars, play: playVars})
 	bad := e.renderLazyVars(ctx, host.Name, vars)
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
 		// -e wins whichever alias it is given under: -e ansible_user=x over
