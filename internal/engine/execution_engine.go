@@ -22,6 +22,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
 	"github.com/onigirazu-cfg/onigirazu/internal/facts"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/metrics"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
@@ -1721,9 +1722,9 @@ func (e *ExecutionEngine) finishTask(task *types.Task, host *types.Host, result 
 	if task.Module == "debug" && !result.Failed {
 		if msg, ok := result.Output["msg"]; ok {
 			if text, isText := msg.(string); isText {
-				fmt.Fprintf(e.output, "    %s\n", text)
+				fmt.Fprintf(e.output, "    %s\n", logger.Scrub(text))
 			} else if b, err := json.Marshal(msg); err == nil {
-				fmt.Fprintf(e.output, "    %s\n", b)
+				fmt.Fprintf(e.output, "    %s\n", logger.Scrub(string(b)))
 			}
 		}
 	}

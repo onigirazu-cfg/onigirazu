@@ -64,3 +64,32 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 		t.Fatalf("%s: mode %o, want %o", filepath.Base(path), got, want)
 	}
 }
+
+// Backups are copies of the state file, and a restore may have to create it.
+func TestStateBackupPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
+
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(stateFile, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &EnhancedManager{stateFile: stateFile}
+	if err := mgr.createBackup(); err != nil {
+		t.Fatalf("createBackup failed: %v", err)
+	}
+	backups, err := filepath.Glob(stateFile + ".backup.*")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected one backup file, got %d (err %v)", len(backups), err)
+	}
+	assertMode(t, backups[0], 0600)
+
+	if err := os.Remove(stateFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Restore(backups[0]); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+	assertMode(t, stateFile, 0600)
+}

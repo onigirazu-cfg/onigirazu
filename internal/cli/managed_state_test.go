@@ -116,3 +116,30 @@ func TestDestroyOrphansOfUntargetedHost(t *testing.T) {
 	assert.NotNil(t, st.Find("gone", "file", "/a"))
 	assert.Nil(t, st.Find("old", "file", "/a"))
 }
+
+func TestDestroyOrphansMasksRegisteredSecret(t *testing.T) {
+	const secret = "destroy-report-fixture"
+	const host = secret + ".example.com"
+	logger.Redact(secret)
+	log := logger.NewWithWriter(false, io.Discard)
+	store := managed.NewFileStore(filepath.Join(t.TempDir(), "site.yml"))
+	var resources []types.ManagedResource
+	for _, name := range []string{"done", "kept", "failed"} {
+		path := "/" + name + "/" + secret
+		resources = append(resources, types.ManagedResource{Type: "file", ID: path, Before: map[string]interface{}{"path": path, "kind": "absent"}})
+	}
+	first := runOf(host, types.TaskResult{TaskKey: "p/a", Success: true, Resources: resources})
+	updateManagedState(context.Background(), store, first, engine.ManagedScopes{Keys: map[string]bool{"p/a": true}}, true, false, false, false, log)
+	second := runOf(host, types.TaskResult{TaskKey: "p/b", Success: true})
+	m := updateManagedState(context.Background(), store, second, engine.ManagedScopes{Keys: map[string]bool{"p/b": true}}, true, false, false, false, log)
+	u := &fakeUndo{errs: map[string]error{
+		"/kept/" + secret:   &rollback.KeptError{Reason: "holds " + secret},
+		"/failed/" + secret: errors.New("busy " + secret),
+	}}
+	var out bytes.Buffer
+	assert.Error(t, m.destroyOrphans(context.Background(), u, second, anyHost, func(int) bool { return true }, &out, log))
+	assert.Contains(t, out.String(), "  removed file /done/*** on "+host+"\n")
+	assert.Contains(t, out.String(), "  kept file /kept/*** on "+host+": holds ***\n")
+	assert.Contains(t, out.String(), "  failed file /failed/*** on "+host+": busy ***\n")
+	assert.Contains(t, u.calls, "/done/"+secret, "the real path is undone")
+}

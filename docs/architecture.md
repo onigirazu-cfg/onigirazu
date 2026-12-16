@@ -32,6 +32,8 @@ hosts over SSH, or locally. Nothing is installed on the hosts; commands run thro
    (`show-execution`, `list-executions`), recorded in `~/.onigirazu/audit`
    (`internal/audit`), in the state file (`internal/state`) and in the managed state
    (`internal/managed`); `internal/rollback` takes snapshots for `rollback`.
+   The printed and cached execution record masks registered secrets in task names,
+   host errors and task output.
 
 `plan` and `drift` run the same apply code in check/diff mode and report what would
 change ([DRIFT_AND_ROLLBACK.md](DRIFT_AND_ROLLBACK.md)).

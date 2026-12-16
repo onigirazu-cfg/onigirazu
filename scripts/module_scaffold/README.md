@@ -15,5 +15,5 @@ go run ./scripts/module_scaffold -name my_module -desc "Manage X" -params path,s
 | `-force` | false | overwrite existing files |
 
 Then register the module in `NewRegistry` (`internal/modules/registry.go`), run
-`go generate ./internal/cli` and document it. See the
+`go generate ./internal/modules` and document it. See the
 [Module Development Guide](../../docs/MODULE_DEVELOPMENT_GUIDE.md).
