@@ -3,9 +3,11 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,9 +36,11 @@ type Manager struct {
 	// merges hosts into parent groups; host variables are resolved from these
 	groupVars    map[string]map[string]interface{}
 	groupParents map[string][]string
+	runtimeVars  map[string]map[string]interface{}
 	// connection variables given with -e: they win over the inventory
-	connOverrides map[string]interface{}
-	extraVars     map[string]interface{}
+	connOverrides    map[string]interface{}
+	literalOverrides bool
+	extraVars        map[string]interface{}
 }
 
 // HostFilter defines a function type for filtering hosts
@@ -77,6 +81,7 @@ func (m *Manager) LoadInventory(ctx context.Context, filePath string) error {
 	if cached, found := m.cache.Get(ctx, cacheKey); found {
 		if inventory, ok := cached.(*types.Inventory); ok {
 			m.inventory = inventory
+			m.runtimeVars = nil
 			m.lastUpdated = time.Now()
 			m.logger.Debug("Loaded inventory from cache")
 			return nil
@@ -95,6 +100,7 @@ func (m *Manager) LoadInventory(ctx context.Context, filePath string) error {
 	}
 
 	m.inventory = inventory
+	m.runtimeVars = nil
 	m.lastUpdated = time.Now()
 
 	// Cache the inventory
@@ -121,6 +127,7 @@ func (m *Manager) SetInventory(inv *types.Inventory) error {
 	}
 
 	m.inventory = inv
+	m.runtimeVars = nil
 	m.lastUpdated = time.Now()
 
 	m.logger.Info("Successfully set inventory: %d groups, %d hosts",
@@ -713,10 +720,16 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			overrides[name] = value
 		}
 	}
-	applyGroupConnectionVars(&hostCopy, host, renderConnectionVars(connectionVars, hostCopy.Vars, m.extraVars))
+	data := m.runtimeVars[host.Name]
+	if m.literalOverrides {
+		data = make(map[string]interface{})
+		maps.Copy(data, m.runtimeVars[host.Name])
+		maps.Copy(data, m.connOverrides)
+	}
+	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))
 	if len(overrides) > 0 {
 		empty := types.Host{Name: host.Name, Vars: map[string]interface{}{}}
-		applyGroupConnectionVars(&hostCopy, &empty, renderConnectionVars(overrides, hostCopy.Vars, m.extraVars))
+		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, hostCopy.Vars, data, m.extraVars))
 	}
 
 	names := append([]string(nil), groups...)
@@ -1199,11 +1212,24 @@ var connectionVarNames = []string{
 	"onigirazu_ssh_private_key_file", "onigirazu_become_password",
 }
 
+// IsConnectionVar reports whether a variable sets a scalar connection field.
+func IsConnectionVar(name string) bool { return slices.Contains(connectionVarNames, name) }
+
 // SetConnectionOverrides takes the connection variables of the extra vars
 // (-e ansible_user=deploy): as in Ansible they win over the inventory
 func (m *Manager) SetConnectionOverrides(extraVars map[string]interface{}) {
+	m.setConnectionOverrides(extraVars, false)
+}
+
+// SetConnectionData applies already evaluated job parameters as literal values.
+func (m *Manager) SetConnectionData(extraVars map[string]interface{}) {
+	m.setConnectionOverrides(extraVars, true)
+}
+
+func (m *Manager) setConnectionOverrides(extraVars map[string]interface{}, literal bool) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
+	m.literalOverrides = literal
 	m.connOverrides = nil
 	m.extraVars = make(map[string]interface{}, len(extraVars))
 	for name, value := range extraVars {
@@ -1226,6 +1252,10 @@ var connectionTemplates = template.NewEngine()
 // renderConnectionVars returns vars with its templated connection variables
 // rendered with the host's variables; the rest is left as it is
 func renderConnectionVars(vars, hostVars map[string]interface{}, extraVars ...map[string]interface{}) map[string]interface{} {
+	return renderInventoryConnections(vars, hostVars, nil, extraVars...)
+}
+
+func renderInventoryConnections(vars, hostVars, runtime map[string]interface{}, extraVars ...map[string]interface{}) map[string]interface{} {
 	renderVars := make(map[string]interface{}, len(hostVars))
 	for name, value := range hostVars {
 		renderVars[name] = value
@@ -1239,6 +1269,9 @@ func renderConnectionVars(vars, hostVars map[string]interface{}, extraVars ...ma
 	for _, name := range connectionVarNames {
 		s, ok := vars[name].(string)
 		if !ok || !(strings.Contains(s, "{{") || strings.Contains(s, "{%")) {
+			continue
+		}
+		if runtime[name] == s {
 			continue
 		}
 		rendered, err := connectionTemplates.Render(context.Background(), s, renderVars)

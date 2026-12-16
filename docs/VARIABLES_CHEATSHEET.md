@@ -247,6 +247,19 @@ defaults and vars, inventory and `vars_files` values, also inside lists and maps
 (`ssh_port: "{{ custom_port | default(22) }}"` in a role's defaults). `-e` values and what
 `register`/`set_fact` stored are data and are not rendered again.
 
+For each host, the engine resolves dependencies before rendering a variable once.
+Aliases can span more than three levels. Dynamic references such as `vars[key]`
+and `lookup('vars', key)` resolve after ordinary variables. A later task can
+evaluate the original definition again with updated facts or registered results.
+
+If a command prints `{{ 6 * 7 }}` and `message: "{{ r.stdout }}"` reads its
+registered output, `{{ message }}` produces the literal text `{{ 6 * 7 }}`.
+The same rule applies to facts, file lookups, loop items and inline template content.
+
+Cyclic references and failed definitions are undefined until used. A dependent
+variable can use `default` or `is defined` to handle a missing value. Otherwise
+using it reports the underlying rendering error.
+
 ```yaml
 plays:
   - name: Deploy App

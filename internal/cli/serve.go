@@ -1950,6 +1950,7 @@ func (s *server) jobOptions(j *ServeJob) driftCheckOptions {
 
 // execute runs a job in this process and summarizes it
 func (s *server) execute(ctx context.Context, j *ServeJob, mode string) (*JobResult, error) {
+	ctx = context.WithValue(ctx, jobDataKey{}, true)
 	started := time.Now().UTC()
 	r := &JobResult{Job: j.Name, Kind: j.Kind, Mode: mode, Started: started, Hosts: map[string]string{}}
 	if j.Kind == "drift" || j.Kind == "apply" || j.Kind == "verify" {

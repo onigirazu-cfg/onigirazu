@@ -551,11 +551,16 @@ func (e *Engine) renderValue(ctx context.Context, value interface{}, variables m
 		// "{{ list_or_map }}" keeps its type, so a variable can feed a list
 		// argument (packages, groups, ports); scalars stay strings because
 		// modules read them as such
-		if inner, whole := expression.Unwrap(v); whole {
+		if inner, whole := expression.Unwrap(v); whole && !strings.Contains(v, "{{-") && !strings.Contains(v, "-}}") {
 			if native, err := expression.Eval(inner, variables); err == nil {
 				switch native.(type) {
 				case []interface{}, map[string]interface{}:
 					return native, nil
+				case nil:
+					// Render distinguishes a defined None from an undefined name.
+				default:
+					// Keep surrounding whitespace without running a lookup twice.
+					return strings.Replace(v, strings.TrimSpace(v), formatValue(native), 1), nil
 				}
 			}
 		}

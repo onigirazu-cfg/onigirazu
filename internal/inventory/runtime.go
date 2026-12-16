@@ -2,12 +2,20 @@ package inventory
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 // Changes during a run (add_host, group_by): they live in memory for the
 // rest of the run, as in Ansible.
+
+// RuntimeVars returns an immutable snapshot of the data supplied by add_host.
+func (m *Manager) RuntimeVars(host string) map[string]interface{} {
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+	return m.runtimeVars[host]
+}
 
 // AddHost adds a host to "all" and to groups (created when missing), or, for
 // a host the inventory has, merges vars into it and adds the groups.
@@ -25,6 +33,13 @@ func (m *Manager) AddHost(name string, vars map[string]interface{}, groups []str
 	if m.inventory.Groups == nil {
 		m.inventory.Groups = map[string]*types.Group{}
 	}
+	if m.runtimeVars == nil {
+		m.runtimeVars = map[string]map[string]interface{}{}
+	}
+	data := map[string]interface{}{}
+	maps.Copy(data, m.runtimeVars[name])
+	maps.Copy(data, vars)
+	m.runtimeVars[name] = data
 	var entries []*types.Host
 	for _, g := range m.inventory.Groups {
 		if h, ok := g.Hosts[name]; ok {

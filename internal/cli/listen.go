@@ -312,7 +312,11 @@ func (d *dispatcher) match(source string, event, headers map[string]interface{})
 			if err != nil {
 				return nil, fmt.Errorf("rule %s: extra_vars %s: %w", r.Name, k, err)
 			}
-			job.args = append(job.args, "-e", k+"="+v)
+			arg := k + "=" + v
+			if strings.ContainsAny(v, " \t\n\r") {
+				arg = extraVarsArg(map[string]string{k: v})
+			}
+			job.args = append(job.args, "-e", arg)
 		}
 		jobs = append(jobs, job)
 	}
@@ -401,7 +405,7 @@ func (j *listenJob) applyArgs() []string {
 
 // runListenJob runs the playbook in this process with the job inventory and state.
 func runListenJob(j *listenJob) (changed, failed int, err error) {
-	result, err := runPlaybook(j.applyArgs())
+	result, err := runPlaybookContext(context.WithValue(context.Background(), jobDataKey{}, true), j.applyArgs())
 	if err != nil {
 		return 0, 0, err
 	}

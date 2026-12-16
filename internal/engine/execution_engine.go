@@ -1318,7 +1318,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	taskVars := e.hostVariables(host, variables)
-	ctx = e.lazyEvaluationContext(ctx, host.Name, taskVars)
+	ctx = e.lazyHostContext(ctx, host, taskVars)
 	unrendered, _ := ctx.Value(unrenderedKey{}).(map[string]unrenderedVar)
 	// task vars come last; their values may use other variables, nested in
 	// lists and maps too, and "{{ a_list }}" stays a list
@@ -1372,10 +1372,12 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		return failed(fmt.Errorf("failed to render task arguments: %w", err))
 	}
 	resolveRoleSource(task.Module, renderedArgs)
-	// a variable that could not be rendered must not reach a module as its
-	// raw template text: the task that uses it fails with the real error
-	if name, err := unrenderedUsed(renderedArgs, unrendered); err != nil {
-		return failed(fmt.Errorf("variable %q: %w", name, err))
+	// Unrelated data can match a failed definition verbatim. Check the
+	// argument source before attributing that text to a failed variable.
+	if _, err := unrenderedUsed(renderedArgs, unrendered); err != nil {
+		if cause := checkUnrenderedTemplates(ctx, task.Args, taskVars); cause != nil {
+			return failed(cause)
+		}
 	}
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target := *host
@@ -1834,7 +1836,7 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 	variables map[string]interface{}, playResult *types.PlayResult) error {
 	loopVars := e.mergeVariables(e.hostVariables(host, variables), task.Vars)
 	loopVars = e.mergeVariables(loopVars, e.extraVars)
-	ctx = e.lazyEvaluationContext(ctx, host.Name, loopVars)
+	ctx = e.lazyHostContext(ctx, host, loopVars)
 	items, err := e.getLoopItems(ctx, task.Loop, loopVars)
 	if err != nil {
 		return e.finishTask(task, host, types.TaskResult{
@@ -1897,12 +1899,12 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 		// the items were rendered once by loopItems: the loop variables are
 		// data, as registered results are, and never rendered again
 		ctx := context.WithValue(ctx, loopDataKey{}, map[string]bool{
-			itemVar: true, indexVar: true, "loop": true, "ansible_loop": true, "ansible_loop_var": true,
+			itemVar: true, indexVar: true, "_task": true, "loop": true, "ansible_loop": true, "ansible_loop_var": true,
 		})
 		// Preserve per-item ignore_errors for failures before the module runs.
 		if task.IgnoreErrorsExpr != "" {
 			ignoreVars := e.mergeVariables(e.hostVariables(host, loopVars), task.Vars, e.extraVars)
-			ignoreCtx := e.lazyEvaluationContext(ctx, host.Name, ignoreVars)
+			ignoreCtx := e.lazyHostContext(ctx, host, ignoreVars)
 			if holds, err := e.conditionHolds(ignoreCtx, task.IgnoreErrorsExpr, ignoreVars); err == nil && holds {
 				taskCopy.IgnoreErrors = true
 			}
@@ -1921,7 +1923,7 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 			if taskCopy.Register != "" {
 				vars[taskCopy.Register] = itemResult
 			}
-			evalCtx := e.lazyEvaluationContext(ctx, host.Name, vars)
+			evalCtx := e.lazyHostContext(ctx, host, vars)
 			holds, berr := e.conditionHolds(evalCtx, task.BreakWhen, vars)
 			itemResult["break_when_result"] = holds
 			if berr != nil {
@@ -3183,49 +3185,7 @@ type loopDataKey struct{}
 
 // notLazy are the variables renderLazyVars leaves alone: other hosts'
 // variables and the gathered facts
-var notLazy = map[string]bool{"hostvars": true, "groups": true, "ansible_facts": true, "onigirazu_facts": true}
-
-// renderLazyVars renders the templated variables with one host's variables,
-// as Ansible templates variables when they are used: play vars, role
-// defaults and vars, inventory and vars_files values ("{{ ssh_port |
-// default(22) }}"), nested in lists and maps too. A few passes let them refer
-// to each other. -e values and what register/set_fact stored are data and
-// never rendered. Failures retain their original text and error; the lazy
-// evaluation context removes those keys before expressions can use them.
-func (e *ExecutionEngine) renderLazyVars(ctx context.Context, host string, vars map[string]interface{}) map[string]unrenderedVar {
-	e.mutex.RLock()
-	runtime := make(map[string]bool, len(e.hostVars[host]))
-	for key := range e.hostVars[host] {
-		runtime[key] = true
-	}
-	e.mutex.RUnlock()
-	loopData, _ := ctx.Value(loopDataKey{}).(map[string]bool)
-	var failed map[string]unrenderedVar
-	for pass := 0; pass < 3; pass++ {
-		changed := false
-		failed = nil
-		for key, value := range vars {
-			if _, fromCLI := e.extraVars[key]; fromCLI || runtime[key] || notLazy[key] || loopData[key] || !hasTemplate(value) {
-				continue
-			}
-			// through RenderTaskArgs: "{{ a_list }}" stays a list
-			rendered, err := e.templateEngine.RenderTaskArgs(ctx, map[string]interface{}{"v": value}, vars)
-			if err == nil && !reflect.DeepEqual(rendered["v"], value) {
-				vars[key] = rendered["v"]
-				changed = true
-			} else if err != nil {
-				if failed == nil {
-					failed = map[string]unrenderedVar{}
-				}
-				failed[key] = unrenderedVar{text: fmt.Sprint(value), err: err}
-			}
-		}
-		if !changed {
-			break
-		}
-	}
-	return failed
-}
+var notLazy = map[string]bool{"ansible_limit": true, "inventory_hostname": true, "hostvars": true, "groups": true, "ansible_facts": true, "onigirazu_facts": true}
 
 // unrenderedVar is a variable whose template could not be rendered for a
 // host: its raw text and the error

@@ -13,7 +13,10 @@ type unrenderedKey struct{}
 
 // vars must be a per-call copy: rendering and removing failed keys mutate it.
 func (e *ExecutionEngine) lazyEvaluationContext(ctx context.Context, host string, vars map[string]interface{}) context.Context {
-	bad := e.renderLazyVars(ctx, host, vars)
+	bad, rendered := e.resolveLazyVars(ctx, host, vars)
+	if len(rendered) > 0 {
+		ctx = context.WithValue(ctx, renderedKey{}, rendered)
+	}
 	for name := range bad {
 		delete(vars, name)
 	}
@@ -24,6 +27,7 @@ func (e *ExecutionEngine) lazyEvaluationContext(ctx context.Context, host string
 }
 
 var safeUnrenderedUse = regexp.MustCompile(`^\s*(?:is\s+(?:not\s+)?(?:defined|undefined)\b|\|\s*(?:ansible\.(?:builtin|legacy)\.)?(?:default|d)\s*\()`)
+var indirectName = regexp.MustCompile(`\b(?:vars\s*\[|(?:lookup|query|q)\s*\(\s*['"](?:ansible\.(?:builtin|legacy)\.)?vars['"]\s*,)\s*(?:['"](\w+)['"]|(\w+))\s*[]),]`)
 var evaluationTemplate = regexp.MustCompile(`(?s)\{\{(.*?)\}\}|\{%(.*?)%\}`)
 
 func identifierStart(c byte) bool {
@@ -37,6 +41,18 @@ func checkUnrenderedExpression(ctx context.Context, code string, vars map[string
 	bad, _ := ctx.Value(unrenderedKey{}).(map[string]unrenderedVar)
 	if len(bad) == 0 {
 		return nil
+	}
+	// A quoted key or a variable holding a key also names a dependency.
+	for _, match := range indirectName.FindAllStringSubmatch(code, -1) {
+		name := match[1]
+		if name == "" {
+			name, _ = vars[match[2]].(string)
+		}
+		if u, ok := bad[name]; ok {
+			if _, present := vars[name]; !present {
+				return fmt.Errorf("variable %q: %w", name, u.err)
+			}
+		}
 	}
 	previous := ""
 	for i := 0; i < len(code); {
