@@ -31,11 +31,14 @@ func (p *EnhancedParser) loadIncludedRole(ctx context.Context, task *types.Task,
 			return fmt.Errorf("%s %s: %w", task.Module, name, err)
 		}
 	}
-	if role.Tasks, err = p.expandIncludes(ctx, role.Tasks, filepath.Join(role.Path, "tasks"), depth+1); err != nil {
-		return fmt.Errorf("%s %s: %w", task.Module, name, err)
+	expanded, err := p.expandRole(ctx, &role, depth+1)
+	if err != nil {
+		return err
 	}
-	// after the expansion, so imported task files find the role's files too
-	resolveRoleFiles(role.Tasks, role.Path)
+	role = *expanded
+	if apply, ok := task.Args["apply"].(map[string]any); ok {
+		role.Environment = apply["environment"]
+	}
 	if len(task.Tags) > 0 {
 		tasks := make([]types.Task, len(role.Tasks))
 		for i, t := range role.Tasks {
@@ -49,4 +52,30 @@ func (p *EnhancedParser) loadIncludedRole(ctx context.Context, task *types.Task,
 		task.Name = task.Module + " " + name
 	}
 	return nil
+}
+
+// Expand each invocation on a copy. The engine has a separate loader, so
+// keep the expanded dependencies alongside the role that requested them.
+func (p *EnhancedParser) expandRole(ctx context.Context, role *types.Role, depth int) (*types.Role, error) {
+	order, err := p.roleLoader.ResolveDependencyOrder(ctx, role)
+	if err != nil {
+		return nil, err
+	}
+	for i, raw := range order {
+		r := *raw
+		for _, part := range []struct {
+			list *[]types.Task
+			dir  string
+		}{{&r.Tasks, "tasks"}, {&r.Handlers, "handlers"}, {&r.PreTasks, "tasks"}, {&r.PostTasks, "tasks"}} {
+			*part.list, err = p.expandIncludes(ctx, *part.list, filepath.Join(r.Path, part.dir), depth)
+			if err != nil {
+				return nil, fmt.Errorf("role %s: %w", r.Name, err)
+			}
+			resolveRoleFiles(*part.list, r.Path)
+		}
+		order[i] = &r
+	}
+	main := order[len(order)-1]
+	main.Dependencies = order[:len(order)-1]
+	return main, nil
 }

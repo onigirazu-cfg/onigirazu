@@ -54,7 +54,7 @@ Every task accepts these keywords next to its module:
 | `ignore_errors` | Continue on failure |
 | `notify`, `listen` | Handlers |
 | `become`, `become_user`, `become_method` | Privilege escalation |
-| `delegate_to`, `run_once`, `local_action` | Where and how often the task runs |
+| `delegate_to`, `delegate_facts`, `run_once`, `local_action` | Where and how often the task runs |
 | `block`, `rescue`, `always` | Task groups with error handling |
 | `check_mode` | `false` runs the task for real in a check run |
 | `environment`, `vars`, `tags`, `no_log`, `timeout` | Task environment, variables, tags, hidden output, time limit |
@@ -64,6 +64,26 @@ Every task accepts these keywords next to its module:
 A templated `become` (for example, `become: "{{ use_sudo }}"`) is rendered per host with the task's variables and interpreted as a boolean.
 
 A registered result that has `stdout`/`stderr` also gets `stdout_lines`/`stderr_lines`.
+
+### Task environment
+
+Set `environment` on a play, role, block or task, or under `include_role.apply`.
+Each level inherits the outer values. Inner settings and later entries in a list
+win for the same key. For example, this task adds a variable to a shared mapping.
+
+```yaml
+- name: Show the selected region
+  shell: 'echo "$REGION"'
+  environment:
+    - "{{ shared_env }}"
+    - REGION: "{{ item }}"
+  loop: [east, west]
+```
+
+Keys and values in the playbook are rendered per host and loop item. A mapping
+from a registered result, fact or lookup keeps its contents literal. Booleans
+become `True` or `False`. Use `default(omit)` to leave a key out. An undefined
+expression fails the task. Plain text that supplies no mapping produces a warning.
 
 ### Short Forms
 
@@ -2196,7 +2216,7 @@ All support check mode. Facts a module returns in `ansible_facts` become host va
 
 - `win_optional_feature`: `name` (one or a list), `state`, `include_parent`, `source`; returns
   `reboot_required`.
-- `win_disk_facts`: `ansible_facts.ansible_disks` (`number`, `size`, `partition_style`, `partition_count`,
+- `win_disk_facts`: `ansible_facts.disks` (`number`, `size`, `partition_style`, `partition_count`,
   `bus_type`, `friendly_name`, `partitions`, ...).
 - `win_initialize_disk`: `disk_number`, `uniqueid` or `path`; `style` gpt/mbr; `online`; `force` converts an
   initialized disk only when it has no partitions.
@@ -2308,7 +2328,7 @@ Put the host into a group named by `key` for the rest of the run (created when m
 
 ### set_fact
 
-Set variables for the current host for the rest of the run. Every argument becomes a variable; types are kept. `cacheable` is accepted and ignored.
+Set variables for the current host for the rest of the run. Values keep their types. With `cacheable: true`, the facts also appear in `ansible_facts` and can be removed with `meta: clear_facts` during the run.
 
 #### Example
 
@@ -2408,12 +2428,16 @@ result, any template syntax in that result stays literal.
 ### include_role / import_role
 
 Run a role's tasks at this point. Both are resolved when the playbook is loaded.
+Roles listed in `meta/main.yml` run before their parent. Their task includes,
+handlers, files and templates resolve relative to the dependency's own directory.
+Both `include_tasks: nested.yml` and `include_tasks: {file: nested.yml}` select a task file.
 
 #### Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | - | Role name (required) |
+| `apply.environment` | mapping, expression or list | - | Environment inherited by the included tasks |
 | `tasks_from` | string | `main` | Task file of the role to run (`.yml` is added when there is no extension) |
 
 Tags of the task are added to the role's tasks.
@@ -2430,8 +2454,10 @@ Tags of the task are added to the role's tasks.
 ### setup
 
 Gather the facts of the host again (also `gather_facts`), e.g. after a task
-wrote a local fact. The host's variables get the new facts; the result's
-`ansible_facts` holds those `filter` selects.
+wrote a local fact. New facts merge into the host's `ansible_facts` under short
+names such as `hostname`. The top-level variable remains `ansible_hostname`.
+The registered result keeps the prefix in `result.ansible_facts.ansible_hostname`
+and contains only the facts selected by `filter`. See [delegated facts](../RUN_ONCE_DELEGATE_TO_GUIDE.md#delegate_to).
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -2471,6 +2497,7 @@ Engine actions.
 | Action | Effect |
 |--------|--------|
 | `flush_handlers` | Run notified handlers now |
+| `clear_facts` | Clear gathered and cacheable facts for the host. Ordinary `set_fact` values and registered results remain. |
 | `end_host` | Stop the play for this host |
 | `end_play` | Stop the play for all hosts |
 | `noop`, `clear_host_errors`, `refresh_inventory`, `reset_connection` | Accepted, no effect |

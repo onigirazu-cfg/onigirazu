@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
@@ -418,6 +419,9 @@ func (rl *RoleLoader) loadDependenciesRecursive(ctx context.Context, role *types
 // ResolveDependencyOrder resolves role dependencies in correct execution order (topological sort)
 // Returns an ordered list of roles starting with all dependencies, ending with the main role
 func (rl *RoleLoader) ResolveDependencyOrder(ctx context.Context, role *types.Role) ([]*types.Role, error) {
+	if role.Dependencies != nil {
+		return slices.Concat(role.Dependencies, []*types.Role{role}), nil
+	}
 	visited := make(map[string]bool)
 	order := make([]*types.Role, 0)
 
@@ -452,9 +456,10 @@ func (rl *RoleLoader) resolveDependencyOrderRecursive(ctx context.Context, role 
 			if err != nil {
 				return fmt.Errorf("error loading dependency %s: %w", dep.Name, err)
 			}
-			if len(dep.Vars) > 0 { // the dependency's parameters, on a copy
+			if len(dep.Vars) > 0 || dep.Environment != nil { // the dependency's parameters, on a copy
 				withParams := *depRole
 				withParams.Params = dep.Vars
+				withParams.Environment = dep.Environment
 				depRole = &withParams
 			}
 

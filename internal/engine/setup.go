@@ -3,38 +3,35 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 	"time"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/cache"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 // runSetup gathers the facts of a host again (setup, gather_facts): the
 // host's variables get them, and the result holds the ones filter selects
-func (e *ExecutionEngine) runSetup(ctx context.Context, task *types.Task, host *types.Host,
+func (e *ExecutionEngine) runSetup(ctx context.Context, task *types.Task, host, target *types.Host,
 	args map[string]interface{}, playResult *types.PlayResult) error {
 	start := time.Now()
 	result := types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module,
 		Success: true, Timestamp: start, Output: map[string]interface{}{}}
 	factPath, _ := args["fact_path"].(string)
-	sf, err := e.factsGatherer.Regather(ctx, *host, factPath)
+	sf, err := e.factsGatherer.Regather(ctx, *target, factPath)
 	if err != nil {
 		result.Success, result.Failed = false, true
 		result.Error = fmt.Sprintf("failed to gather facts: %v", err)
 	} else {
-		facts := hostFacts(*host, sf)
-		if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok {
-			e.mutex.Lock()
-			if _, saved := view.facts[host.Name]; !saved && view.before != nil {
-				if view.facts == nil {
-					view.facts = map[string]map[string]any{}
-				}
-				view.facts[host.Name], _ = e.hostFactsOf(host.Name)
-			}
-			e.mutex.Unlock()
+		owner := host
+		if task.DelegateFacts {
+			owner = target
 		}
-		e.setFacts(host.Name, facts)
+		facts := hostFacts(*owner, sf)
+		e.mergeFacts(ctx, owner.Name, facts)
 		result.Output["ansible_facts"] = filterFacts(facts, factFilters(args["filter"]))
 	}
 	result.Duration = time.Since(start)
@@ -80,4 +77,60 @@ func filterFacts(facts map[string]interface{}, patterns []string) map[string]int
 		}
 	}
 	return out
+}
+
+type factGatherer interface {
+	GatherFacts(context.Context, types.Host) (*cache.SystemFacts, error)
+	Regather(context.Context, types.Host, string) (*cache.SystemFacts, error)
+	GetCacheStats() cache.FactsCacheStats
+	InvalidateCache(string)
+}
+
+func factOwner(task *types.Task, host string) string {
+	if task.DelegateFacts && task.DelegateTo != "" {
+		return task.DelegateTo
+	}
+	return host
+}
+
+// Publish both views together. Never mutate maps retained by a task's
+// hostvars snapshot, even when several hosts delegate to the same host.
+func (e *ExecutionEngine) mergeFacts(ctx context.Context, host string, values map[string]any) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	old, _ := e.hostFactsOf(host)
+	if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok && view.before != nil {
+		if view.facts == nil {
+			view.facts = map[string]map[string]any{}
+		}
+		if _, saved := view.facts[host]; !saved {
+			view.facts[host] = old
+		}
+	}
+	all := make(map[string]any, len(old)+len(values))
+	maps.Copy(all, old)
+	maps.Copy(all, values)
+	nested, _ := old["ansible_facts"].(map[string]any)
+	short := map[string]any{}
+	maps.Copy(short, nested)
+	for k, v := range values {
+		if k != "ansible_facts" && !strings.HasPrefix(k, "onigirazu_") {
+			short[strings.TrimPrefix(k, "ansible_")] = v
+		}
+	}
+	all["ansible_facts"] = short
+	e.setFacts(host, all)
+}
+
+func (e *ExecutionEngine) clearFacts(host string) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	e.setFacts(host, nil)
+	for key, cacheable := range e.setFactKeys[host] {
+		if cacheable {
+			delete(e.hostVars[host], key)
+			delete(e.setFactKeys[host], key)
+		}
+	}
+	e.factsGatherer.InvalidateCache(host)
 }

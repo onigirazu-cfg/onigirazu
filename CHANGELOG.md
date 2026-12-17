@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chained inline ifs (`'a' if x else 'b' if y else 'c'`) work, also over several lines.
 - A filter or test call that is not closed (`{{ x | upper( }}`) is an ordinary error; it crashed the program or lost its argument.
 - Non-printable characters inside printed lists and dicts are escaped as Python does.
+- Role dependencies now expand task files, nested roles and handlers relative to their own directories.
+- Tasks resolve `environment` for each host and loop item. A mapping, an expression that returns one, or a list of either can supply the values.
+- Indirect variables now respect play variables over inventory and `set_fact` values over task variables.
+- `ansible_facts` starts empty and keeps existing facts across setup calls. Delegated tasks gather facts on the target and honor `delegate_facts`. Use `meta: clear_facts` to remove gathered and cacheable facts.
 
 - Go templates now read variables on demand, avoiding false cycles in chains of definitions and excluding internal keys from `len .`.
 - Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.

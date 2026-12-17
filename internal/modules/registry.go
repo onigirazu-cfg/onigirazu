@@ -310,13 +310,7 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	}
 
 	// Every executor a module creates for this host picks the settings up
-	host.Environment = nil
-	if len(task.Environment) > 0 {
-		host.Environment = make(map[string]string, len(task.Environment))
-		for k, v := range task.Environment {
-			host.Environment[k] = fmt.Sprint(v)
-		}
-	}
+	host.Environment = task.CommandEnvironment()
 	host.Become = task.Become
 	host.BecomeUser = task.BecomeUser
 	host.BecomeMethod = task.BecomeMethod
@@ -514,8 +508,9 @@ func (r *Registry) bridgeAllowed(module string) bool {
 
 // runBridged runs a module onigirazu lacks through ansible-core
 func (r *Registry) runBridged(ctx context.Context, task *types.Task, host types.Host) types.TaskResult {
-	env := make(map[string]interface{}, len(task.Environment))
-	for k, v := range task.Environment {
+	environment, _ := task.Environment.(map[string]any)
+	env := make(map[string]interface{}, len(environment))
+	for k, v := range environment {
 		env[k] = v
 	}
 	run := bridge.Run

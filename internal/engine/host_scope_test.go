@@ -205,11 +205,22 @@ func TestDelegatedFactActions(t *testing.T) {
 			var task types.Task
 			require.NoError(t, yaml.Unmarshal([]byte(fmt.Sprintf("%s\ndelegate_to: %s\ndelegate_facts: %t\nregister: result", tc.source, b, tc.delegate)), &task))
 			require.NoError(t, e.executeTask(t.Context(), &task, []types.Host{h}, map[string]any{"selector": tc.module, "options": "filter=ansible_kernel"}, &types.PlayResult{}))
-			facts, _ := e.hostFactsOf(a)
-			require.Equal(t, a, facts["onigirazu_hostname"])
-			require.Equal(t, h.Port, facts["onigirazu_port"])
-			_, ok := e.hostFactsOf(b)
+			owner, other := a, b
+			port := h.Port
+			if tc.delegate {
+				owner, other = b, a
+				target, err := e.delegateHost(t.Context(), b, nil)
+				require.NoError(t, err)
+				port = target.Port
+			}
+			facts, ok := e.hostFactsOf(owner)
+			require.True(t, ok)
+			require.Equal(t, owner, facts["onigirazu_hostname"])
+			require.Equal(t, port, facts["onigirazu_port"])
+			require.Contains(t, facts["ansible_facts"], "hostname")
+			_, ok = e.hostFactsOf(other)
 			require.False(t, ok)
+			require.Nil(t, e.getHostVar(b, "result"))
 			require.Nil(t, e.getHostVar(b, "ansible_facts"))
 			require.NotNil(t, e.getHostVar(a, "result"))
 		})

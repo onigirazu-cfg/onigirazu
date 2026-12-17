@@ -3,6 +3,7 @@ package parser
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -516,13 +517,13 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 			// vars of the include apply to every included task and win over
 			// the task's own, as Ansible's include params do
 			if len(task.Vars) > 0 {
-				merged := map[string]interface{}{}
-				for k, v := range included[i].Vars {
-					merged[k] = v
-				}
-				for k, v := range task.Vars {
-					merged[k] = v
-				}
+				params := map[string]any{}
+				maps.Copy(params, included[i].IncludeParams)
+				maps.Copy(params, task.Vars)
+				included[i].IncludeParams = params
+				merged := map[string]any{}
+				maps.Copy(merged, included[i].Vars)
+				maps.Copy(merged, params)
 				included[i].Vars = merged
 			}
 			// a loop over the include runs each included task over the items
@@ -627,18 +628,11 @@ func (p *EnhancedParser) processRoles(ctx context.Context, playbook *types.Playb
 			if err != nil {
 				return fmt.Errorf("failed to load role %s: %w", roleRef.Name, err)
 			}
-			// includes in a role are relative to its tasks/ and handlers/
-			if role.Tasks, err = p.expandIncludes(ctx, role.Tasks, filepath.Join(role.Path, "tasks"), 0); err != nil {
-				return fmt.Errorf("role %s: %w", roleRef.Name, err)
+			expanded, err := p.expandRole(ctx, role, 0)
+			if err != nil {
+				return err
 			}
-			if role.Handlers, err = p.expandIncludes(ctx, role.Handlers, filepath.Join(role.Path, "handlers"), 0); err != nil {
-				return fmt.Errorf("role %s: %w", roleRef.Name, err)
-			}
-			// tasks brought in by includes point into the role too
-			for _, list := range [][]types.Task{role.Tasks, role.Handlers} {
-				resolveRoleFiles(list, role.Path)
-			}
-			playbook.Plays[i].RoleObjects = append(playbook.Plays[i].RoleObjects, role)
+			playbook.Plays[i].RoleObjects = append(playbook.Plays[i].RoleObjects, expanded)
 		}
 
 		p.logger.Debug("Loaded %d roles for play %d", len(playbook.Plays[i].RoleObjects), i)

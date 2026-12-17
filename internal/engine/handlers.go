@@ -191,6 +191,8 @@ func (e *ExecutionEngine) runMeta(ctx context.Context, task *types.Task, host *t
 	}
 	switch action := metaAction(task); action {
 	case "noop", "flush_handlers", "clear_host_errors", "refresh_inventory", "reset_connection":
+	case "clear_facts":
+		e.clearFacts(host.Name)
 	case "end_host":
 		e.endHosts(host.Name)
 	case "end_play":
@@ -221,7 +223,7 @@ func (e *ExecutionEngine) runIncludedRole(ctx context.Context, task *types.Task,
 		conditionCtx := e.taskInventory(ctx, variables)
 		for i := range hosts {
 			vars := e.mergeVariables(e.hostVariables(&hosts[i], variables), task.Vars, e.extraVars)
-			evalCtx := e.lazyHostContext(conditionCtx, &hosts[i], vars, variables, task.Vars)
+			evalCtx := e.lazyHostContext(conditionCtx, &hosts[i], vars, variables, task.Vars, task.IncludeParams)
 			holds, err := e.conditionHolds(evalCtx, task.When, vars)
 			if err != nil {
 				ferr := e.finishTask(ctx, task, &hosts[i], types.TaskResult{
