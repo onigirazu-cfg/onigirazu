@@ -45,7 +45,7 @@ func (e *ExecutionEngine) applyInventoryChange(ctx context.Context, task *types.
 		return
 	}
 	// hostvars and groups are read from the inventory again
-	e.inventoryView.reset()
+	e.inventoryView.reset(nil, true)
 }
 
 func stringList(v interface{}) []string {

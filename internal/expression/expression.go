@@ -82,10 +82,15 @@ func WholeValue(text string, vars map[string]any) (any, error) {
 	return PyStr(v), nil
 }
 
+var goCall = regexp.MustCompile(`^[a-zA-Z_]\w*\s+\.[a-zA-Z_]`)
+
+// GoSyntax distinguishes Go field access and function calls from Jinja paths.
+func GoSyntax(code string) bool { return strings.HasPrefix(code, ".") || goCall.MatchString(code) }
+
 // DefinitionValue keeps scalar types until a rendered argument needs text.
 func DefinitionValue(text string, vars map[string]any) (any, error) {
 	code, whole := Unwrap(text)
-	if !whole || strings.Contains(text, "{{-") || strings.Contains(text, "-}}") || strings.HasPrefix(code, ".") {
+	if !whole || strings.Contains(text, "{{-") || strings.Contains(text, "-}}") || GoSyntax(code) {
 		return nil, nil
 	}
 	v, err := Reference(code, vars)

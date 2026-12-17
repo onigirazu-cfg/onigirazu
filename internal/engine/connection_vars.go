@@ -18,7 +18,9 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
 	ctx = e.lazyHostContext(ctx, &host, vars, playVars)
-	vars = e.mergeVariables(vars, expression.Scope(ctx))
+	if pending := expression.Scope(ctx); len(pending) > 0 {
+		vars = e.mergeVariables(vars, pending)
+	}
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
 		// -e wins whichever alias it is given under: -e ansible_user=x over
 		// an inventory onigirazu_user
@@ -40,7 +42,7 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 				}
 				return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, err)
 			}
-			if _, cli := e.extraVars[name]; cli && !e.jobData && hasTemplate(v) {
+			if _, cli := e.extraVars[name]; cli && !e.jobData[name] && hasTemplate(v) {
 				value, err := e.renderEvaluation(ctx, fmt.Sprint(v), vars)
 				if err != nil && secret {
 					err = fmt.Errorf("host %s: %s: template rendering failed", host.Name, name)

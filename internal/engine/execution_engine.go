@@ -70,7 +70,7 @@ type ExecutionEngine struct {
 	// extra vars (-e) override every other variable; limit (--limit)
 	// narrows the hosts of every play
 	extraVars map[string]interface{}
-	jobData   bool
+	jobData   map[string]bool
 	limit     string
 	// forceBecome (-b) turns become on for every play
 	forceBecome     bool
@@ -518,7 +518,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.mutex.Lock()
 	e.failedHosts = nil
 	e.hostsVersion++
-	e.inventoryView.reset()
+	e.inventoryView.reset(nil, false)
 	e.rolloutApplied = nil
 	e.rolloutReports = nil
 	e.taskKeys = nil
@@ -725,6 +725,11 @@ func (e *ExecutionEngine) executePlay(ctx context.Context, play *types.Play) (*t
 		return nil, fmt.Errorf("failed to get hosts for play '%s': %w", play.Name, err)
 	}
 	e.mutex.Lock()
+	// An unrestricted all-host play already has the immutable inventory
+	// entries. Connection resolution builds a separate slice.
+	if play.Hosts == "all" && e.limit == "" && len(e.failedHosts) == 0 {
+		e.inventoryView.reset(hosts, false)
+	}
 	if e.targetedHosts == nil {
 		e.targetedHosts = map[string]bool{}
 	}
@@ -1209,6 +1214,21 @@ func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hos
 	}
 
 	ctx = e.taskInventory(ctx, variables)
+	// group_by and add_host can change inventory precedence mid-play.
+	// Retain the connection settings frozen at play start.
+	e.inventoryView.mu.Lock()
+	changed := e.inventoryView.changed
+	e.inventoryView.mu.Unlock()
+	if changed {
+		view, _ := ctx.Value(inventoryKey{}).(*taskInventory)
+		view.capture()
+		hosts = slices.Clone(hosts)
+		for i := range hosts {
+			if fresh := view.hosts[hosts[i].Name]; fresh != nil {
+				hosts[i].Vars = fresh.Vars
+			}
+		}
+	}
 
 	// Handle loops
 	if task.Loop != nil {
@@ -1353,10 +1373,12 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	// Render task arguments with templates
-	renderedArgs, err := modules.RenderArguments(ctx, e.templateEngine, task, taskVars)
+	renderedTask, err := modules.RenderAction(ctx, e.templateEngine, task, taskVars)
 	if err != nil {
 		return failed(fmt.Errorf("failed to render task arguments: %w", err))
 	}
+	task = renderedTask
+	renderedArgs := task.Args
 	resolveRoleSource(task.Module, renderedArgs)
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target := *host
@@ -1466,11 +1488,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	moduleCtx := ctx
-	module := task.Module
-	if module == types.DynamicAction {
-		module, _ = renderedArgs["_module"].(string)
-	}
-	module = types.ShortModuleName(strings.TrimSpace(module))
+	module := types.ShortModuleName(strings.TrimSpace(task.Module))
 	// External modules consume task variables through the plain _vars map.
 	if _, builtin := modules.ModuleArgs[module]; !builtin {
 		for _, k := range slices.Sorted(maps.Keys(task.Vars)) {
@@ -2036,7 +2054,7 @@ func (e *ExecutionEngine) PlayHosts(play *types.Play) ([]types.Host, error) {
 }
 
 // SetJobData marks connection overrides as literal job parameters.
-func (e *ExecutionEngine) SetJobData(literal bool) { e.jobData = literal }
+func (e *ExecutionEngine) SetJobData(literal map[string]bool) { e.jobData = literal }
 
 // SetExtraVars sets variables that override every other variable (-e)
 func (e *ExecutionEngine) SetExtraVars(vars map[string]interface{}) {
@@ -2851,22 +2869,29 @@ func (e *ExecutionEngine) hostVariables(host *types.Host, variables map[string]i
 	return e.layerHostVariables(host, variables, true, nil)
 }
 
+// Caller holds e.mutex for reading.
+func (e *ExecutionEngine) snapshotLayers(name string, view *taskInventory) (map[string]any, map[string]any) {
+	facts, _ := e.hostFactsOf(name)
+	stored := e.hostVars[name]
+	if view != nil {
+		if old, ok := view.facts[name]; ok {
+			facts = old
+		}
+		if old, ok := view.before[name]; ok {
+			stored = old
+		}
+	}
+	return facts, stored
+}
+
 // layerHostVariables is hostVariables; without facts (connection resolution)
 // it leaves out facts and the onigirazu_host/onigirazu_hostname defaults,
 // which would win over ansible_host, and adds the host's literal passwords
 func (e *ExecutionEngine) layerHostVariables(host *types.Host, variables map[string]interface{}, withFacts bool, view *taskInventory) map[string]interface{} {
 	e.mutex.RLock()
 	defer e.mutex.RUnlock()
-	facts, hasFacts := e.hostFactsOf(host.Name)
-	hostVars := e.hostVars[host.Name]
-	if view != nil {
-		if prior, saved := view.facts[host.Name]; saved {
-			facts, hasFacts = prior, prior != nil
-		}
-		if old, ok := view.before[host.Name]; ok {
-			hostVars = old
-		}
-	}
+	facts, hostVars := e.snapshotLayers(host.Name, view)
+	hasFacts := facts != nil
 	// one map, filled in order of precedence: it is built for every task
 	// and loop item, and merging step by step copied it four times
 	vars := make(map[string]interface{}, max(len(variables), len(e.variables), len(host.Vars), len(facts)))
@@ -2883,7 +2908,9 @@ func (e *ExecutionEngine) layerHostVariables(host *types.Host, variables map[str
 	}
 	// always defined, facts or not
 	vars["inventory_hostname"] = host.Name
-	e.addMagicVars(vars)
+	if view == nil {
+		e.addMagicVars(vars)
+	}
 	if _, ok := vars["onigirazu_hostname"]; withFacts && !ok {
 		vars["onigirazu_hostname"] = host.Name
 	}
@@ -3246,7 +3273,7 @@ func mergeMaps(a, b map[string]interface{}) map[string]interface{} {
 type loopDataKey struct{}
 
 // Magic variables and facts are data, including shared host lists.
-var notLazy = map[string]bool{"ansible_play_hosts": true, "ansible_play_hosts_all": true, "ansible_play_batch": true, "play_hosts": true, "ansible_limit": true, "inventory_hostname": true, "hostvars": true, "groups": true, "ansible_facts": true, "onigirazu_facts": true}
+var notLazy = map[string]bool{"ansible_check_mode": true, "ansible_diff_mode": true, "ansible_play_hosts": true, "ansible_play_hosts_all": true, "ansible_play_batch": true, "play_hosts": true, "ansible_limit": true, "inventory_hostname": true, "hostvars": true, "groups": true, "ansible_facts": true, "onigirazu_facts": true}
 
 // unrenderedVar is a variable whose template could not be rendered for a
 // host: its raw text and the error

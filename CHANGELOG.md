@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `hostvars` resolves each host's definitions on demand at task start, including the current host. Task variables can override `group_names` and `inventory_hostname`, while `groups` retains inventory membership.
+- `changed_when` and `failed_when` evaluate aliases after the action, so file lookups see its writes.
+- Self-referential task variables report a cycle even when inventory defines the same name.
+- Dynamic action mappings retain literal `assert.that` and `debug.var` expressions. Delegated template actions in string form see delegate variables.
+- Go template fallback resolves deferred variables in fields, `index` and conditions. `debug.var` recognizes existing hyphenated keys.
+- Configured serve connection overrides render like `apply -e`. Request and event values remain literal.
+
 - List, tuple and dictionary literals preserve failed entries until an operation reads them. `ternary` can select a valid argument alongside an undefined one. Missing attributes report their path.
 - `default(value, true)` now replaces empty and false inputs, including registered fields. Text filters such as `trim` and `replace` accept native numbers and booleans.
 

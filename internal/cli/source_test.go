@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,4 +56,21 @@ func TestSourceMCPApply(t *testing.T) {
 		return
 	}
 	t.Fatal("missing apply tool")
+}
+
+func TestSourceServeConnections(t *testing.T) {
+	dir := t.TempDir()
+	inv, pb, dest := filepath.Join(dir, "hosts.yml"), filepath.Join(dir, "site.yml"), filepath.Join(dir, "out")
+	require.NoError(t, os.WriteFile(inv, []byte("all:\n  hosts:\n    example.com:\n      ansible_connection: local\n      job_port: 22\n"), 0600))
+	require.NoError(t, os.WriteFile(pb, []byte("- hosts: all\n  gather_facts: false\n  tasks:\n    - copy:\n        dest: "+dest+"\n        content: '{{ onigirazu_host }}'\n"), 0600))
+	j := ServeJob{Name: "sample", Kind: "apply", Playbook: pb, Inventory: inv, ExtraVars: map[string]string{"ansible_port": "{{ job_port }}", "ansible_host": "{{ job_port }}"}}
+	s, err := newServer(&ServeConfig{DataDir: dir, Jobs: []ServeJob{j}}, io.Discard)
+	require.NoError(t, err)
+	effective, err := s.effectiveJob(&s.cfg.Jobs[0], &RunParams{ExtraVars: map[string]string{"ansible_host": "{{ job_port }}"}}, "sample")
+	require.NoError(t, err)
+	_, err = s.execute(t.Context(), effective, "apply")
+	require.NoError(t, err)
+	got, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	require.Equal(t, "{{ job_port }}", string(got))
 }

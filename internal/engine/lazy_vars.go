@@ -52,6 +52,11 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 	// Refresh only the inventory layer. Historical values identify data
 	// in flattened snapshots and are never assigned to a variable.
 	e.mutex.RLock()
+	// Run metadata wins over task definitions. inventory_hostname and
+	// group_names belong to the inventory layer and can be overridden.
+	if len(task) > 0 {
+		e.addMagicVars(vars)
+	}
 	for name, latest := range added.Latest {
 		if _, present := vars[name]; !present {
 			vars[name] = latest
@@ -59,12 +64,13 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 	}
 	for name, value := range vars {
 		_, extra := e.extraVars[name]
-		if extra || notLazy[name] || loopData[name] {
+		_, local := task[name]
+		if extra || (notLazy[name] && !(local && name == "inventory_hostname")) || loopData[name] {
 			continue
 		}
 		stored, runtime := e.hostVars[host][name]
 		_, included := stored.(includedDefinition)
-		if _, local := task[name]; !local && !included {
+		if !local && !included {
 			if runtime || reflect.DeepEqual(previous[name], value) || reflect.DeepEqual(facts[name], value) {
 				continue
 			}
@@ -94,52 +100,28 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 		}
 	}
 	e.mutex.RUnlock()
+	needsBinding := len(pending) > 0
 	ctx = expression.WithDefinitions(expression.WithScope(ctx, pending), sources)
-	// Inventory is shared by the task. Overlay this host only on demand.
-	view, _ := ctx.Value(inventoryKey{}).(*taskInventory)
-	var magic func() map[string]any
-	if view != nil {
-		magic = view.read
-		if names, ok := vars["group_names"]; ok || host != "" {
+	if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok {
+		delete(vars, "hostvars")
+		delete(vars, "groups")
+		pending["hostvars"] = e.hostMap(ctx, view)
+		pending["groups"] = expression.Deferred("groups", func() (any, error) { view.capture(); return view.groups, nil })
+		if _, local := task["group_names"]; !local {
+			names := vars["group_names"]
 			delete(vars, "group_names")
 			pending["group_names"] = expression.Deferred("group_names", func() (any, error) {
-				hosts, _ := magic()["hostvars"].(map[string]any)
-				current, _ := hosts[host].(map[string]any)
-				if fresh, ok := current["group_names"]; ok {
-					return fresh, nil
+				view.capture()
+				if h := view.hosts[host]; h != nil {
+					return h.Vars["group_names"], nil
 				}
 				return names, nil
 			})
 		}
 	}
-	hosts, _ := vars["hostvars"].(map[string]any)
-	if hosts != nil || magic != nil {
-		delete(vars, "hostvars")
-		pending["hostvars"] = expression.Deferred("hostvars", func() (any, error) {
-			if hosts == nil {
-				hosts, _ = magic()["hostvars"].(map[string]any)
-			}
-			current, _ := hosts[host].(map[string]any)
-			if current == nil {
-				return hosts, nil
-			}
-			all := maps.Clone(hosts)
-			local := maps.Clone(current)
-			for k := range local {
-				if x, ok := pending[k]; ok {
-					local[k] = x
-				} else if x, ok := vars[k]; ok {
-					local[k] = x
-				}
-			}
-			all[host] = local
-			return all, nil
-		})
+	if needsBinding {
+		e.bindDefinitions(ctx, expression.EvaluationVars(ctx, e.expressionVariables(vars)), pending)
 	}
-	if _, ok := vars["groups"]; !ok && magic != nil {
-		pending["groups"] = expression.Deferred("groups", func() (any, error) { return magic()["groups"], nil })
-	}
-	e.bindDefinitions(ctx, expression.EvaluationVars(ctx, e.expressionVariables(vars)), pending)
 	return ctx
 }
 
@@ -206,7 +188,26 @@ func fieldPath(parent, key string) string {
 
 // Snapshot callers need a plain map, while tasks retain the lazy scope.
 func (e *ExecutionEngine) lazyEvaluationContext(ctx context.Context, host string, vars map[string]any) context.Context {
+	// Plain snapshots can already contain the current inventory entry.
+	// Give its definitions their own scope before evaluating the outer map.
+	if hosts, ok := vars["hostvars"].(map[string]any); ok {
+		if current, ok := hosts[host].(map[string]any); ok {
+			local := maps.Clone(current)
+			local["inventory_hostname"] = host
+			all := maps.Clone(hosts)
+			all[host] = local
+			local["hostvars"] = all
+			inner := e.lazyHostContext(ctx, &types.Host{Name: host}, local)
+			maps.Copy(local, expression.Scope(inner))
+			delete(local, "hostvars")
+			vars["hostvars"] = all
+		}
+	}
 	ctx = e.lazyHostContext(ctx, &types.Host{Name: host}, vars)
+	if hosts, ok := vars["hostvars"].(map[string]any); ok {
+		delete(vars, "hostvars")
+		expression.Scope(ctx)["hostvars"] = hosts
+	}
 	bad := map[string]unrenderedVar{}
 	previous, _ := ctx.Value(renderedKey(host)).(map[string]any)
 	rendered := e.mergeVariables(previous)

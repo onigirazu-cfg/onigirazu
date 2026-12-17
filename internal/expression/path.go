@@ -3,6 +3,7 @@ package expression
 import (
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 var (
@@ -29,6 +30,19 @@ func LookupPath(path string, variables map[string]interface{}) (value interface{
 // name, map key or list element prints null. Attribute access on a
 // non-mapping parent used the diagnostic string instead.
 func DebugValue(code string, vars map[string]any) (any, error) {
+	if strings.Contains(code, "-") {
+		// Prefer an existing dotted key over interpreting a dash as subtraction.
+		parts := strings.Split(code, ".")
+		if len(parts) > 1 {
+			keys := make([]any, 0, len(parts)-1)
+			for _, key := range parts[1:] {
+				keys = append(keys, key)
+			}
+			if x, ok := readVariable(vars, parts[0], keys...); ok {
+				return Finalize(x)
+			}
+		}
+	}
 	value, found, known := LookupPath(code, vars)
 	var err error
 	if !known {
@@ -75,6 +89,11 @@ func literalKeys(path string) []any {
 
 // IndexPath walks already evaluated values, preserving explicit None.
 func IndexPath(value interface{}, keys []interface{}, found bool) (interface{}, bool) {
+	if m, ok := value.(*IndexedMap); ok && len(keys) > 0 {
+		key, _ := keys[0].(string)
+		value, found = m.Lookup(key)
+		keys = keys[1:]
+	}
 	value = force(value)
 	for _, key := range keys {
 		if _, failed := value.(*EntryError); failed {

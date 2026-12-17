@@ -301,9 +301,28 @@ operator. For example, `{{ (missing | length) | default('dd') }}` returns
 
 Like `vars_files`, `include_vars` supplies definitions. A later `set_fact`
 can change what a definition reads. The fact itself stays literal.
-For other hosts, `hostvars` uses one shared view of the values at the
-start of the task. After `group_by`, the next task sees the new group
-in both `group_names` and `hostvars[inventory_hostname].group_names`.
+
+`hostvars[h]` reads host `h` at the start of the task, even for the current
+host. It includes play variables. Inventory definitions resolve on demand
+using that host's variables. Facts, registered output and values supplied
+by `add_host` stay literal. Task variables, loop items and writes by the
+running task are absent. After `group_by`, the next task sees the updated
+groups and their variables.
+
+Task variables can override `inventory_hostname` and `group_names`. The
+inventory supplies `groups` and `hostvars`. A task definition such as
+`color: "{{ color }}-green"` is cyclic. To extend an inventory value,
+use `color: "{{ hostvars[inventory_hostname].color }}-green"`.
+
+`changed_when` and `failed_when` evaluate aliases after the action, so
+a file lookup sees the content the action just wrote. Use a separate
+earlier task to save the previous content.
+
+Connection overrides in `apply -e` and configured `serve` jobs can use
+templates such as `ansible_port: "{{ job_port }}"`. Request overrides,
+MCP parameters and rendered event or webhook values stay literal.
+Go template fallback also resolves deferred names in field access,
+`index` calls and control blocks.
 
 ```yaml
 plays:

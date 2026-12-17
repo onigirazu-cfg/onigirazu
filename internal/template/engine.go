@@ -45,8 +45,6 @@ func init() {
 func NewEngine() *Engine {
 	engine := &Engine{
 		funcMap: template.FuncMap{
-			"deferredField": deferredField,
-
 			"default":   defaultFunc,
 			"upper":     strings.ToUpper,
 			"lower":     strings.ToLower,
@@ -252,7 +250,7 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	buf := bufferpool.GetBytesBuffer()
 	defer bufferpool.PutBytesBuffer(buf)
 
-	if err := tmpl.Execute(buf, variables); err != nil {
+	if err := tmpl.Execute(buf, fallbackVars(ctx, converted, variables)); err != nil {
 		if exprErr != nil {
 			return "", exprErr
 		}
@@ -415,15 +413,27 @@ func exprBlockEnd(text string, from int) int {
 	return -1
 }
 
-// Skip quoted strings and match complete Go field chains.
-var goField = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60|[\s{(]\.[a-zA-Z_]\w*(?:\.\w+)*`)
+// text/template reads plain maps, including through index and control
+// tags. Expose only names present in the remaining Go template.
+var goName = regexp.MustCompile(`[a-zA-Z_]\w*`)
 
-func deferredField(vars map[string]any, path string) (any, error) {
-	value, found, _ := expression.LookupPath(path, vars)
-	if !found {
-		return nil, fmt.Errorf("%w: %s", expression.ErrUndefined, path)
+func fallbackVars(ctx context.Context, source string, vars map[string]any) map[string]any {
+	pending := expression.Scope(ctx)
+	if len(pending) == 0 {
+		return vars
 	}
-	return expression.Finalize(value)
+	out := maps.Clone(vars)
+	for _, name := range goName.FindAllString(source, -1) {
+		if _, plain := out[name]; plain {
+			continue
+		}
+		if entry, ok := pending[name]; ok {
+			if v, err := expression.Finalize(entry); err == nil {
+				out[name] = v
+			}
+		}
+	}
+	return out
 }
 
 // evalBlocks evaluates {{ }} blocks as Jinja expressions (comparisons,
@@ -439,25 +449,7 @@ func evalBlocks(text string, variables map[string]interface{}) (string, []string
 	var values []string
 	out := replaceExprBlocks(text, func(block string) string {
 		inner := strings.TrimSpace(block[2 : len(block)-2])
-		if expression.HasResolver(variables) && strings.Contains(inner, ".") {
-			// Resolve Go fields at execution time, so a skipped branch never
-			// forces a definition. Keep the field path literal in the cache.
-			rewritten := goField.ReplaceAllStringFunc(block, func(token string) string {
-				if token[0] == '"' || token[0] == '\'' || token[0] == '`' {
-					return token
-				}
-				path := token[2:]
-				root, _, _ := strings.Cut(path, ".")
-				if _, plain := variables[root]; plain || !expression.HasVariable(variables, root) {
-					return token
-				}
-				return token[:1] + "(deferredField . " + strconv.Quote(path) + ")"
-			})
-			if rewritten != block {
-				return rewritten
-			}
-		}
-		if inner == "" || strings.HasPrefix(inner, ".") {
+		if inner == "" || expression.GoSyntax(inner) {
 			return block
 		}
 		// A top-level inline if is decided here, once, so a None branch can

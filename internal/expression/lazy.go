@@ -80,7 +80,18 @@ func Deferred(path string, eval func() (any, error)) any { return &cell{path: pa
 func (c *cell) cycle() *EntryError {
 	return &EntryError{c.path, fmt.Errorf("cyclic variable reference to %q", c.path)}
 }
+
+// IndexedMap lets a path read a single entry without enumerating the map.
+// Whole-map operations get a normal dictionary with deferred entries.
+type IndexedMap struct {
+	Lookup  func(string) (any, bool)
+	Entries func() map[string]any
+}
+
 func force(v any) any {
+	if m, ok := v.(*IndexedMap); ok {
+		return m.Entries()
+	}
 	c, ok := v.(*cell)
 	if !ok {
 		return v
@@ -109,6 +120,8 @@ func force(v any) any {
 // which consume entries. Preserve the original containers for later reads.
 func Finalize(value any) (any, error) {
 	switch v := value.(type) {
+	case *IndexedMap:
+		return Finalize(v.Entries())
 	case *cell:
 		if v.expanding {
 			return nil, v.cycle()

@@ -39,7 +39,7 @@ type Manager struct {
 	runtimeVars  map[string]RuntimeValues
 	// connection variables given with -e: they win over the inventory
 	connOverrides    map[string]interface{}
-	literalOverrides bool
+	literalOverrides map[string]bool
 	extraVars        map[string]interface{}
 }
 
@@ -650,8 +650,14 @@ func (m *Manager) processGroupVariables(inventory *types.Inventory) {
 
 // getAllHosts returns all hosts from all groups
 func (m *Manager) getAllHosts() []types.Host {
-	hosts := make([]types.Host, 0)
-	seen := make(map[string]bool)
+	// The play and hostvars both need this inventory. Avoid repeatedly
+	// reallocating the full host slice as the snapshot grows.
+	n := len(m.inventory.Hosts)
+	if all := m.inventory.Groups["all"]; all != nil {
+		n = len(all.Hosts)
+	}
+	hosts := make([]types.Host, 0, n)
+	seen := make(map[string]bool, n)
 
 	for _, group := range m.inventory.Groups {
 		for _, host := range group.Hosts {
@@ -722,10 +728,14 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 		}
 	}
 	data := m.runtimeVars[host.Name].Latest
-	if m.literalOverrides {
+	if len(m.literalOverrides) > 0 {
 		data = make(map[string]interface{})
 		maps.Copy(data, m.runtimeVars[host.Name].Latest)
-		maps.Copy(data, m.connOverrides)
+		for k, v := range m.connOverrides {
+			if m.literalOverrides[k] {
+				data[k] = v
+			}
+		}
 	}
 	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))
 	if len(overrides) > 0 {
@@ -1219,15 +1229,11 @@ func IsConnectionVar(name string) bool { return slices.Contains(connectionVarNam
 // SetConnectionOverrides takes the connection variables of the extra vars
 // (-e ansible_user=deploy): as in Ansible they win over the inventory
 func (m *Manager) SetConnectionOverrides(extraVars map[string]interface{}) {
-	m.setConnectionOverrides(extraVars, false)
+	m.SetConnectionSources(extraVars, nil)
 }
 
-// SetConnectionData applies already evaluated job parameters as literal values.
-func (m *Manager) SetConnectionData(extraVars map[string]interface{}) {
-	m.setConnectionOverrides(extraVars, true)
-}
-
-func (m *Manager) setConnectionOverrides(extraVars map[string]interface{}, literal bool) {
+// SetConnectionSources records which connection overrides came from callers.
+func (m *Manager) SetConnectionSources(extraVars map[string]interface{}, literal map[string]bool) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	m.literalOverrides = literal

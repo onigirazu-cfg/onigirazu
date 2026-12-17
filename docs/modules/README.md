@@ -2240,6 +2240,9 @@ Print a message or a variable.
 
 Supply at least one argument. `msg` wins when both are given. A missing name, map key or list index in `var` prints `null`. Accessing an attribute on a missing or scalar parent prints "VARIABLE IS NOT DEFINED!". Both succeed. A cycle or type error still fails the task.
 
+An existing hyphenated key such as `labels.display-name` is read literally.
+Bracket notation such as `labels['display-name']` is portable to Ansible.
+
 Write `var` as a bare expression, such as `var: a + 1` or `var: result.stdout`.
 If a playbook defines `field: port`, then `var: "{{ field }}"` prints the value
 of `port` under the key `port`. A literal path such as `"{{ fm.f }}"` also
@@ -2326,6 +2329,12 @@ Fail unless every expression holds.
 | `success_msg` | string | `All assertions passed` | Message on success |
 
 On failure the result has `assertion` (the failed expression) and `evaluated_to: false`.
+
+A dynamic action mapping can select `assert` or `debug` with
+`module: "{{ selector }}"`. Write `that` or `var` directly in the mapping.
+A rendered action string cannot supply expression source. A string that
+selects `template` with `delegate_to` can use delegate-only variables in
+the template file.
 
 Write each condition as a bare expression such as `a == 1`. A single complete
 template expression such as `"{{ a == 1 }}"` also works. Drop the braces from

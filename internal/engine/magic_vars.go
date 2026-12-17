@@ -9,7 +9,9 @@ import (
 	"sync"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -58,34 +60,129 @@ func localFacts(local map[string]interface{}) map[string]interface{} {
 	return local
 }
 
-// Save only hosts written by this task before the first read. The engine
-// mutex protects before, including reads while constructing the snapshot.
+// The task shares only immutable inventory definitions. Writes save the
+// previous runtime layer under the engine lock, even after the first read.
 type taskInventory struct {
-	before  map[string]map[string]any
-	facts   map[string]map[string]any
-	capture func()
-	read    func() map[string]any
+	before, facts map[string]map[string]any
+	capture       func()
+	hosts         map[string]*types.Host
+	groups        map[string]any
+	added         map[string]inventory.RuntimeValues
+	play          map[string]any
+	magic         map[string]any
 }
 
 func (e *ExecutionEngine) taskInventory(ctx context.Context, vars map[string]any) context.Context {
-	view := &taskInventory{before: map[string]map[string]any{}}
-	// Inventory writes pin the old inventory, without building hostvars.
-	var hosts []types.Host
-	var groups map[string]any
-	var ok bool
-	view.capture = sync.OnceFunc(func() { hosts, groups, ok = e.inventoryView.get(e.inventoryMgr) })
-	view.read = sync.OnceValue(func() map[string]any {
-		view.capture()
+	view := &taskInventory{before: map[string]map[string]any{}, play: vars}
+	e.mutex.RLock()
+	view.magic = make(map[string]any)
+	e.addMagicVars(view.magic)
+	e.mutex.RUnlock()
+	view.capture = sync.OnceFunc(func() {
+		hosts, groups, ok := e.inventoryView.get(e.inventoryMgr)
 		if !ok {
-			return vars
+			return
 		}
-		snapshot := e.magicSnapshot(vars, view, hosts, groups)
-		e.mutex.Lock()
-		view.before, view.facts = nil, nil
-		e.mutex.Unlock()
-		return snapshot
+		view.groups = groups
+		view.hosts = make(map[string]*types.Host, len(hosts))
+		inv, _ := e.inventoryMgr.(interface {
+			RuntimeVars(string) inventory.RuntimeValues
+		})
+		for i := range hosts {
+			name := hosts[i].Name
+			view.hosts[name] = &hosts[i]
+			if inv != nil {
+				if added := inv.RuntimeVars(name); len(added.Latest) > 0 {
+					if view.added == nil {
+						view.added = map[string]inventory.RuntimeValues{}
+					}
+					view.added[name] = added
+				}
+			}
+		}
 	})
 	return context.WithValue(ctx, inventoryKey{}, view)
+}
+
+// Each reader owns its cache, including references between host scopes.
+func (e *ExecutionEngine) hostMap(ctx context.Context, view *taskInventory) *expression.IndexedMap {
+	cache := map[string]any{}
+	m := &expression.IndexedMap{}
+	m.Lookup = func(name string) (any, bool) {
+		if v, ok := cache[name]; ok {
+			return v, true
+		}
+		view.capture()
+		h, ok := view.hosts[name]
+		if !ok {
+			return nil, false
+		}
+		vars := e.snapshotHost(ctx, view, h, m)
+		cache[name] = vars
+		return vars, true
+	}
+	var entries map[string]any
+	m.Entries = func() map[string]any {
+		if entries != nil {
+			return entries
+		}
+		view.capture()
+		entries = make(map[string]any, len(view.hosts))
+		for name := range view.hosts {
+			entries[name] = expression.Deferred(name, func() (any, error) { v, _ := m.Lookup(name); return v, nil })
+		}
+		return entries
+	}
+	return m
+}
+
+// Bind only source definitions. Runtime layers are already values, even
+// when their text looks identical to a playbook expression.
+func (e *ExecutionEngine) snapshotHost(ctx context.Context, view *taskInventory, h *types.Host, m *expression.IndexedMap) map[string]any {
+	vars := e.layerHostVariables(h, view.play, true, view)
+	delete(vars, "hostvars")
+	delete(vars, "groups")
+	maps.Copy(vars, view.magic)
+	pending := map[string]any{}
+	e.mutex.RLock()
+	facts, stored := e.snapshotLayers(h.Name, view)
+	for k, v := range vars {
+		if notLazy[k] || k == "group_names" {
+			continue
+		}
+		if _, extra := e.extraVars[k]; extra {
+			continue
+		}
+		if x, ok := stored[k]; ok {
+			if _, included := x.(includedDefinition); !included {
+				continue
+			}
+		} else {
+			if _, fact := facts[k]; fact {
+				continue
+			}
+			if _, data := view.added[h.Name].Latest[k]; data {
+				continue
+			}
+			if (k == "onigirazu_host" && v == h.Address) || (k == "onigirazu_hostname" && v == h.Name) {
+				continue
+			}
+		}
+		if hasTemplate(v) {
+			pending[k] = v
+			delete(vars, k)
+		}
+	}
+	e.mutex.RUnlock()
+	if len(pending) > 0 {
+		local := expression.WithScope(ctx, pending)
+		env := expression.EvaluationVars(local, e.expressionVariables(vars))
+		env["hostvars"], env["groups"] = m, view.groups
+		e.bindDefinitions(local, env, pending)
+		maps.Copy(vars, pending)
+	}
+
+	return vars
 }
 
 func (e *ExecutionEngine) withMagicVariables(variables map[string]any) map[string]any {
@@ -93,10 +190,7 @@ func (e *ExecutionEngine) withMagicVariables(variables map[string]any) map[strin
 	if !ok {
 		return variables
 	}
-	return e.magicSnapshot(variables, nil, hosts, groups)
-}
 
-func (e *ExecutionEngine) magicSnapshot(variables map[string]any, view *taskInventory, hosts []types.Host, groups map[string]any) map[string]any {
 	// nested task lists (blocks, run_once) come here again: start from the
 	// variables without an earlier snapshot, or hostvars would nest
 	base := make(map[string]any, len(variables)+2)
@@ -105,7 +199,7 @@ func (e *ExecutionEngine) magicSnapshot(variables map[string]any, view *taskInve
 	delete(base, "groups")
 	hostvars := make(map[string]interface{}, len(hosts))
 	for i := range hosts {
-		hostvars[hosts[i].Name] = e.layerHostVariables(&hosts[i], base, true, view)
+		hostvars[hosts[i].Name] = e.hostVariables(&hosts[i], base)
 	}
 	base["hostvars"], base["groups"] = hostvars, groups
 	return base
@@ -115,15 +209,17 @@ func (e *ExecutionEngine) magicSnapshot(variables map[string]any, view *taskInve
 // a run: building them for every task (a host view per host, every group's
 // members) cost a share of the run that grew with the inventory
 type inventorySnapshot struct {
-	mu     sync.Mutex
-	valid  bool
-	hosts  []types.Host
-	groups map[string]interface{}
+	mu      sync.Mutex
+	valid   bool
+	changed bool
+	hosts   []types.Host
+	groups  map[string]interface{}
 }
 
-func (s *inventorySnapshot) reset() {
+func (s *inventorySnapshot) reset(hosts []types.Host, changed bool) {
 	s.mu.Lock()
-	s.valid, s.hosts, s.groups = false, nil, nil
+	s.valid, s.hosts, s.groups = false, hosts, nil
+	s.changed = changed
 	s.mu.Unlock()
 }
 
@@ -135,9 +231,13 @@ func (s *inventorySnapshot) get(inv interfaces.InventoryManager) (hosts []types.
 	if s.valid {
 		return s.hosts, s.groups, true
 	}
-	all, err := inv.GetHosts("all")
-	if err != nil {
-		return nil, nil, false
+	all := s.hosts
+	if all == nil {
+		var err error
+		all, err = inv.GetHosts("all")
+		if err != nil {
+			return nil, nil, false
+		}
 	}
 	groups = map[string]interface{}{}
 	names := make([]interface{}, 0, len(all))
@@ -148,6 +248,9 @@ func (s *inventorySnapshot) get(inv interfaces.InventoryManager) (hosts []types.
 	groupNames := inv.ListGroups()
 	sort.Strings(groupNames)
 	for _, name := range groupNames {
+		if name == "all" {
+			continue
+		}
 		members, err := inv.GetHosts(name)
 		if err != nil {
 			continue

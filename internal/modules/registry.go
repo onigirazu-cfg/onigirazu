@@ -485,6 +485,9 @@ func resolveDynamicAction(task *types.Task) (*types.Task, error) {
 		}
 		resolved.Module, resolved.Args = types.ShortModuleName(name), args
 		types.CanonicalArgs(resolved.Module, resolved.Args)
+		if key := expressionArgument(resolved.Module); key != "" && args[key] != nil {
+			return nil, fmt.Errorf("dynamic action cannot supply an expression argument")
+		}
 		return &resolved, nil
 	}
 	name, _ := task.Args["_module"].(string)
