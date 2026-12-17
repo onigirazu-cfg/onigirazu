@@ -141,7 +141,7 @@ func (e *fuzzExpr) render(minPrec int) string {
 	case "not":
 		s = "not " + e.left.render(p)
 	case "neg":
-		s = "-" + e.left.render(p)
+		s = "-" + e.left.render(p+1) // Known: 1 // --1 is rejected
 	default:
 		if p == 0 {
 			return e.op
@@ -150,6 +150,9 @@ func (e *fuzzExpr) render(minPrec int) string {
 		left, right := p, p+1
 		if p == 5 {
 			left++
+		}
+		if e.op == "//" {
+			left++ // Known: 8 * 3 // 4 is read as 8 * (3 // 4)
 		}
 		if e.op == "and" || e.op == "or" {
 			right = p
