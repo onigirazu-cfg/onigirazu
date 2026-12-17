@@ -97,7 +97,7 @@ func DefinitionValue(text string, vars map[string]any) (any, error) {
 	if !whole || strings.Contains(text, "{{-") || strings.Contains(text, "-}}") || GoSyntax(code) {
 		return nil, nil
 	}
-	v, err := Reference(code, vars)
+	v, err := Reference(KeepBackslashes(code), vars)
 	if err == nil && v != nil && strings.TrimSpace(text) != text {
 		switch v.(type) {
 		case []any, map[string]any:
@@ -122,7 +122,7 @@ func Eval(expression string, variables map[string]interface{}) (interface{}, err
 func Reference(expression string, variables map[string]interface{}) (interface{}, error) {
 	expression = strings.TrimSpace(expression)
 	if inner, ok := Unwrap(expression); ok {
-		expression = inner
+		expression = KeepBackslashes(inner)
 	}
 	lazy := HasResolver(variables)
 	program, err := compileWithFilters(expression, evaluationFilters(variables), lazy)
@@ -233,21 +233,7 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			return Dict2Items(params[0])
 		}),
 		expr.Function("items2dict", func(params ...interface{}) (interface{}, error) {
-			pos, kw := splitKwargs(params)
-			keyName, valueName := "key", "value"
-			if len(pos) > 1 {
-				keyName = fmt.Sprint(pos[1])
-			}
-			if len(pos) > 2 {
-				valueName = fmt.Sprint(pos[2])
-			}
-			if v, ok := kw["key_name"]; ok {
-				keyName = fmt.Sprint(v)
-			}
-			if v, ok := kw["value_name"]; ok {
-				valueName = fmt.Sprint(v)
-			}
-			return items2dict(pos[0], keyName, valueName)
+			return (*mapOrder)(nil).fromItems(params...)
 		}),
 		expr.Function("bool", func(params ...interface{}) (interface{}, error) {
 			switch params[0].(type) {
@@ -307,11 +293,15 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			}),
 			expr.Function("jinja_equal", func(p ...any) (any, error) { return compareEntries(p[0], p[1]) }, new(func(any, any) bool)),
 			expr.Function("jinja_operand", runOperand),
-			expr.Function("jinja_finalize", func(p ...any) (any, error) { return Finalize(p[0]) }),
+			expr.Function("jinja_finalize", finalizeOrdered),
 			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
-	code := translate(nestedConcat(markFloorDiv(keepUnknownEscapes(expression))))
-	code, err := powersToCalls(testsToCalls(pipesToCalls(code)))
+	code, err := decodeLiterals(expression)
+	if err != nil {
+		return nil, err
+	}
+	code = translate(nestedConcat(markFloorDiv(code)))
+	code, err = powersToCalls(testsToCalls(pipesToCalls(code)))
 	if err != nil {
 		return nil, err
 	}
@@ -680,12 +670,13 @@ func dictPairs(value interface{}) ([]map[string]interface{}, error) {
 	return pairs, nil
 }
 
-func items2dict(value interface{}, keyName, valueName string) (map[string]interface{}, error) {
+func (o *mapOrder) items2dict(value interface{}, keyName, valueName string) (map[string]interface{}, error) {
 	items, err := Items(value)
 	if err != nil {
 		return nil, fmt.Errorf("items2dict: %w", err)
 	}
 	out := make(map[string]interface{}, len(items))
+	var keys []string
 	for _, item := range items {
 		item, err = readEntry(item)
 		if err != nil {
@@ -703,8 +694,13 @@ func items2dict(value interface{}, keyName, valueName string) (map[string]interf
 		if err != nil {
 			return nil, err
 		}
-		out[fmt.Sprint(key)] = value
+		k := fmt.Sprint(key)
+		if _, exists := out[k]; !exists {
+			keys = append(keys, k)
+		}
+		out[k] = value
 	}
+	o.remember(out, keys)
 	return out, nil
 }
 

@@ -89,13 +89,7 @@ func pyFloat(f float64) string {
 	return s
 }
 
-// pyJSON is Python's json.dumps as Ansible's to_json/to_nice_json call it:
-// ", " and ": " separators, non-ASCII as \uXXXX, no HTML escaping. indent > 0
-// is to_nice_json. Keys follow evaluation-local literal/combine order, with sorted fallback.
-func pyJSON(v interface{}, indent int) (string, error) {
-	return pyJSONOrdered(v, indent, nil)
-}
-
+// pyJSONOrdered uses Python separators. Negative indent adds only newlines.
 func pyJSONOrdered(v interface{}, indent int, order *mapOrder) (string, error) {
 	var b strings.Builder
 	if err := writePyJSON(&b, v, indent, 0, order); err != nil {
@@ -106,13 +100,13 @@ func pyJSONOrdered(v interface{}, indent int, order *mapOrder) (string, error) {
 
 func writePyJSON(b *strings.Builder, v interface{}, indent, level int, order *mapOrder) error {
 	newline := func(l int) {
-		if indent > 0 {
+		if indent != 0 {
 			b.WriteByte('\n')
-			b.WriteString(strings.Repeat(" ", indent*l))
+			b.WriteString(strings.Repeat(" ", max(indent, 0)*l))
 		}
 	}
 	sep := ", "
-	if indent > 0 {
+	if indent != 0 {
 		sep = ","
 	}
 	switch x := v.(type) {

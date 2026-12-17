@@ -158,11 +158,11 @@ func filterFunctions() []expr.Option {
 			}
 			return strings.Join(parts, sep), nil
 		}),
-		fn("to_json", func(p ...interface{}) (interface{}, error) { return pyJSON(p[0], 0) }),
-		fn("to_nice_json", func(p ...interface{}) (interface{}, error) { return pyJSON(p[0], 4) }),
+		fn("to_json", serializationFilter("to_json")),
+		fn("to_nice_json", serializationFilter("to_nice_json")),
 		fn("random", jinjaRandom),
 		fn("shuffle", jinjaShuffle),
-		fn("to_yaml", toYAML),
+		fn("to_yaml", serializationFilter("to_yaml")),
 		// the ansible-core 2.21 filters beyond the core set
 		fn("checksum", extraFilter("checksum")), fn("md5", extraFilter("md5")), fn("sha1", extraFilter("sha1")), fn("sha256", extraFilter("sha256")),
 		fn("combinations", extraFilter("combinations")), fn("permutations", extraFilter("permutations")), fn("product", extraFilter("product")),
@@ -175,7 +175,7 @@ func filterFunctions() []expr.Option {
 		fn("to_uuid", extraFilter("to_uuid")), fn("type_debug", extraFilter("type_debug")), fn("unvault", extraFilter("unvault")),
 		fn("urldecode", extraFilter("urldecode")), fn("urlsplit", extraFilter("urlsplit")), fn("win_basename", extraFilter("win_basename")),
 		fn("win_dirname", extraFilter("win_dirname")), fn("win_splitdrive", extraFilter("win_splitdrive")), fn("subelements", extraFilter("subelements")),
-		fn("to_nice_yaml", toYAML),
+		fn("to_nice_yaml", serializationFilter("to_nice_yaml")),
 		fn("from_json", func(p ...interface{}) (interface{}, error) { return fromJSON(str(p[0])) }),
 		fn("from_yaml", func(p ...interface{}) (interface{}, error) {
 			var out interface{}
@@ -192,8 +192,10 @@ func filterFunctions() []expr.Option {
 			}
 			repl := ""
 			if len(p) > 2 {
-				// Python's \1 back references are $1 in Go
-				repl = regexp.MustCompile(`\\(\d+)`).ReplaceAllString(str(p[2]), "$${$1}")
+				// Python's \1 back references are ${1} in Go
+				if repl, err = pyReplacement(str(p[2]), re); err != nil {
+					return nil, err
+				}
 			}
 			return re.ReplaceAllString(str(p[0]), repl), nil
 		}),
@@ -587,26 +589,6 @@ func filterFunctions() []expr.Option {
 			return b.String(), nil
 		}),
 	}
-}
-
-// toYAML is to_yaml / to_nice_yaml; indent= sets the indentation,
-// vault_behavior=, default_flow_style=, width= and sort_keys= are accepted
-// and ignored (ansible-core 2.21 options)
-func toYAML(p ...interface{}) (interface{}, error) {
-	pos, kw := splitKwargs(p)
-	if len(pos) == 0 {
-		return "", fmt.Errorf("to_yaml needs a value")
-	}
-	var b strings.Builder
-	enc := yaml.NewEncoder(&b)
-	if n, ok := toFloat(kw["indent"]); ok && n >= 1 {
-		enc.SetIndent(int(n))
-	}
-	if err := enc.Encode(pos[0]); err != nil {
-		return "", err
-	}
-	_ = enc.Close()
-	return b.String(), nil
 }
 
 // attribute reads item.name, or item.a.b for a dotted name

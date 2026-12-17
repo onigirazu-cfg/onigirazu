@@ -38,3 +38,60 @@
     - debug:
         msg: "c {{ 1 + 2 ~ 3 }}"
       ignore_errors: true
+    - name: literal backslashes in playbook text
+      vars:
+        multi: "l1\nl2"
+        path: 'a.b\c'
+        v2: '{{ ''\\'' | length }}'
+      debug:
+        msg: >-
+          lengths {{ '\\' | length }} {{ '\n' | length }} {{ v2 }} {{ multi.split('\n') | length }}
+          {{ 'a.b' | regex_replace('\\.', '-') }} {{ 'ab' | regex_replace('(a)(b)', '\2\1') }}
+          {{ path | replace('\\', '/') }} {{ ['a','b'] | join('\n') }} {{ 'it\'s' }} {{ "q\"q" }}
+          {{ '\x41' }} {{ '\t' }} {{ '\101' }} {{ '\u00e9' }} {{ '\U0001F600' }} {{ '\N{BULLET}' }}
+          {{ '\\u00e9' | length }} {{ {'k\\': 1} | to_json }}
+    - debug:
+        msg: "YAML {{ '\n' | length }} {{ 'x' if '\\\\' | length == 2 else 'y' }}"
+    - set_fact:
+        sf: '{{ ''\\'' | length }}'
+    - debug:
+        msg: "fact {{ sf }} item {{ item | length }}"
+      loop: '{{ [''a\\b''] }}'
+    - debug:
+        msg: >-
+          {% set s = 'p\\q' %}length {{ s | length }}
+          {% set u = '\u00e9' %}unicode {{ u | length }}
+    - debug: msg=bare
+      when: '''\\'' | length == 1'
+    - debug: msg=wrapped
+      when: "{{ '\\\\' | length == 2 }}"
+    - assert:
+        that:
+          - '''\\'' | length == 1'
+          - "'\\u00e9' | length == 1"
+          - "'\\x41' == 'A' and '\\101' == 'A'"
+    - debug:
+        var: "'\\\\' | length"
+    - debug:
+        msg: '{{ ''a\'' }}'
+      ignore_errors: true
+    - debug:
+        msg: >-
+          json {{ {'k': 'a', 'j': 1} | to_json }}
+          {{ {'k': 'a', 'j': 1} | to_json(sort_keys=true) }}
+          {{ {'k': 'a', 'j': {'z': 1, 'b': 2}} | to_nice_json }}
+          {{ {'k': 'a', 'j': {'z': 1, 'b': 2}} | to_nice_json(sort_keys=False) }}
+          {{ {'b': 1, 'a': 2} | to_nice_json(indent=2, sort_keys=false) }}
+          {{ {'k': 'a', 'j': [1, {'z': 0, 'a': 1}]} | to_json(indent=2) }}
+    - debug:
+        msg: >-
+          yaml {{ {'k': 'a', 'j': {'z': 1, 'b': 2}} | to_nice_yaml }}
+          {{ {'k': 'a', 'j': {'z': 1, 'b': 2}} | to_nice_yaml(sort_keys=false) }}
+          {{ ({'k': 'a', 'j': {'z': 1, 'b': 2}} | to_yaml(sort_keys=false)).splitlines() | first }}
+    - debug:
+        msg: >-
+          order {{ {'k': 1} | combine({'b': 2, 'a': {'z': 1, 'c': 2}}) | to_json }}
+          {{ [{'k': 'a', 'j': 1}] | to_json }}
+          {{ {'k': 'a', 'j': 1} | dict2items | items2dict | to_json }}
+          {{ dict(k='a', j=1) | to_json }}
+          {{ {'k': 'a', 'j': 1}.keys() | list }}
