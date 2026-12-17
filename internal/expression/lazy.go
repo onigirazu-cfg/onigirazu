@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/expr-lang/expr/ast"
 )
@@ -58,7 +59,12 @@ type EntryError struct {
 	Cause error
 }
 
-func (e *EntryError) Error() string { return fmt.Sprintf("variable %q: %v", e.Path, e.Cause) }
+func (e *EntryError) Error() string {
+	if e.Path == "" {
+		return e.Cause.Error()
+	}
+	return fmt.Sprintf("variable %q: %v", e.Path, e.Cause)
+}
 func (e *EntryError) Unwrap() error { return e.Cause }
 
 // A cell belongs to one task. Reading a container stops at its immediate
@@ -160,9 +166,16 @@ func readVariable(vars map[string]any, name string, keys ...any) (any, bool) {
 
 func variableValue(args ...any) (any, error) {
 	vars, _ := args[0].(map[string]any)
-	v, found := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
+	path, _ := args[1].(string)
+	name := path
+	if len(args) > 2 {
+		if i := strings.IndexAny(path, ".["); i >= 0 {
+			name = path[:i]
+		}
+	}
+	v, found := readVariable(vars, name, args[2:]...)
 	if !found {
-		return nil, &EntryError{fmt.Sprint(args[1]), ErrUndefined}
+		return nil, &EntryError{path, ErrUndefined}
 	}
 	return readEntry(v)
 }
@@ -195,7 +208,7 @@ func (p variablePatch) Visit(node *ast.Node) {
 	case *ast.IdentifierNode:
 		// Short-circuit expressions can share subtrees already patched below.
 		switch n.Value {
-		case lookupVars, orderKey, "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_optional", "jinja_equal", "jinja_index":
+		case lookupVars, orderKey, "jinja_variable", "jinja_finalize", "jinja_operand", "jinja_edge", "jinja_equal", "jinja_index":
 			return
 		case "none":
 			ast.Patch(node, &ast.NilNode{})
@@ -203,6 +216,11 @@ func (p variablePatch) Visit(node *ast.Node) {
 		}
 		if !p.calls[n] {
 			ast.Patch(node, callNode("jinja_variable", &ast.IdentifierNode{Value: lookupVars}, &ast.StringNode{Value: n.Value}))
+		}
+		return
+	case *ast.ArrayNode:
+		for i, arg := range n.Nodes {
+			n.Nodes[i] = operand(arg)
 		}
 		return
 	case *ast.BinaryNode:
@@ -226,7 +244,7 @@ func (p variablePatch) Visit(node *ast.Node) {
 				i = -1
 			}
 			if len(n.Arguments) == 1 {
-				ast.Patch(node, callNode("jinja_index", n.Arguments[0], &ast.IntegerNode{Value: i}))
+				ast.Patch(node, callNode("jinja_edge", n.Arguments[0], &ast.IntegerNode{Value: i}))
 			}
 			return
 		case "len", "keys":
@@ -243,33 +261,69 @@ func (p variablePatch) Visit(node *ast.Node) {
 		case "jinja_index":
 			if base, ok := args[0].(*ast.CallNode); ok {
 				if fn, ok := base.Callee.(*ast.IdentifierNode); ok && fn.Value == "jinja_variable" {
-					ast.Patch(node, callNode(fn.Value, append(base.Arguments, args[1])...))
+					// Describe the path from source. A computed key may contain host data.
+					path := literalArg(base.Arguments, 1)
+					switch key := args[1].(type) {
+					case *ast.StringNode:
+						path += "." + key.Value
+					case *ast.IntegerNode:
+						path += fmt.Sprintf("[%d]", key.Value)
+					default:
+						path += "[...]"
+					}
+					steps := append(slices.Clone(base.Arguments), args[1])
+					steps[1] = &ast.StringNode{Value: path}
+					ast.Patch(node, callNode(fn.Value, steps...))
 				}
 			}
 			return
-		case "jinja_add", "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_optional", "jinja_truthy", "jinja_dict", "jinja_in", "jinja_equal":
+		case "jinja_add", "jinja_variable", "jinja_finalize", "jinja_operand", "jinja_edge", "jinja_truthy", "jinja_in", "jinja_equal":
 			return
-		case "jinja_lookup", "jinja_query":
-			// The playbook directory is optional.
-			args[0] = probe(args[0])
-		case "jinja_is":
-			if len(args) > 1 {
-				if test, ok := args[1].(*ast.StringNode); ok {
-					switch test.Value {
-					case "sequence", "mapping":
-						return
-					case "defined", "undefined", "success", "succeeded", "successful":
-						args[0] = probe(args[0])
-						return
-					}
+		case "jinja_dict":
+			for i := 2; i < len(args); i += 2 {
+				args[i] = operand(args[i])
+			}
+			return
+		case "jinja_ordered":
+			switch literalArg(args, 1) {
+			case "dict2items":
+				return
+			case "jinja_method":
+				if literalArg(args, 3) == "get" {
+					args = args[4:]
 				}
+			}
+		case "jinja_lookup", "jinja_query":
+			// The playbook directory is optional. A vars lookup can
+			// return a container without traversing its default.
+			args[0] = operand(args[0])
+			if literalArg(args, 2) == "vars" {
+				return
+			}
+			args = args[1:]
+		case "jinja_is":
+			switch literalArg(args, 1) {
+			case "sequence", "mapping", "iterable", "string", "number", "none", "sameas", "boolean", "integer", "float":
+				return
+			case "defined", "undefined", "success", "succeeded", "successful":
+				args[0] = operand(args[0])
+				return
 			}
 		case "jinja_defined":
-			args[len(args)-1] = probe(args[len(args)-1])
+			args[len(args)-1] = operand(args[len(args)-1])
 			return
-		case "default":
+		case "default", "type_debug":
 			if len(args) > 0 {
-				args[0] = probe(args[0])
+				args[0] = operand(args[0])
+			}
+		case "select", "reject":
+			switch literalArg(args, 1) {
+			case "equalto", "eq", "==":
+				return
+			}
+		case "ternary":
+			for i := 1; i < len(args); i++ {
+				args[i] = operand(args[i])
 			}
 			return
 		}
@@ -282,34 +336,37 @@ func (p variablePatch) Visit(node *ast.Node) {
 	}
 }
 
+func literalArg(args []ast.Node, i int) string {
+	if i < len(args) {
+		if s, ok := args[i].(*ast.StringNode); ok {
+			return s.Value
+		}
+	}
+	return ""
+}
+
 // These operations decide for themselves which entries to read.
 func shallowInput(name string) bool {
 	switch name {
-	case "len", "keys", "bool", "first", "last", "list", "default", "map", "map_attribute", "select", "reject", "selectattr", "rejectattr":
+	case "len", "keys", "items2dict", "unique", "type_debug", "bool", "first", "last", "list", "default", "map", "map_attribute", "select", "reject", "selectattr", "rejectattr":
 		return true
 	}
 	return false
 }
 
-// A probe catches undefined at the boundary of its entire operand. A
-// plain name or literal path needs only a single optional variable read.
-func probe(arg ast.Node) ast.Node {
-	if _, nilValue := arg.(*ast.NilNode); nilValue {
+// A literal entry or a selectively read argument can fail before the
+// operation sees it. Catch the whole operand, including nested VM operators.
+// Strict arguments can raise directly, without a separate program.
+func operand(arg ast.Node) ast.Node {
+	switch n := arg.(type) {
+	case *ast.NilNode, *ast.StringNode, *ast.IntegerNode, *ast.FloatNode, *ast.BoolNode:
 		return arg
-	}
-	if read, ok := arg.(*ast.CallNode); ok {
-		if fn, ok := read.Callee.(*ast.IdentifierNode); ok {
-			switch fn.Value {
-			case "jinja_probe", "jinja_optional":
-				return arg
-			case "jinja_variable":
-				if len(read.Arguments) == 2 {
-					return callNode("jinja_probe", read.Arguments...)
-				}
-			}
+	case *ast.CallNode:
+		if id, ok := n.Callee.(*ast.IdentifierNode); ok && id.Value == "jinja_operand" {
+			return arg
 		}
 	}
-	return callNode("jinja_optional", &ast.IdentifierNode{Value: lookupVars}, &ast.IdentifierNode{Value: orderKey}, arg)
+	return callNode("jinja_operand", &ast.IdentifierNode{Value: lookupVars}, &ast.IdentifierNode{Value: orderKey}, arg)
 }
 
 func readEntry(v any) (any, error) {

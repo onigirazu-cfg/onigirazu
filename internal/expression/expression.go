@@ -61,7 +61,7 @@ func Unwrap(s string) (string, bool) {
 
 // Condition evaluates an expression as a condition
 func Condition(expression string, variables map[string]interface{}) (bool, error) {
-	out, err := Reference(expression, variables)
+	out, err := Eval(expression, variables)
 	if err != nil {
 		return false, fmt.Errorf("condition %q: %w", expression, err)
 	}
@@ -207,7 +207,11 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			}
 			if lazy {
 				switch reflect.ValueOf(params[1]).Kind() {
-				case reflect.String, reflect.Map, reflect.Slice, reflect.Array:
+				case reflect.String:
+					if _, ok := params[0].(string); !ok {
+						return nil, fmt.Errorf("string membership needs a string, got %T", params[0])
+					}
+				case reflect.Map, reflect.Slice, reflect.Array:
 				default:
 					return nil, fmt.Errorf("%T is not iterable", params[1])
 				}
@@ -235,7 +239,15 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			return items2dict(pos[0], keyName, valueName)
 		}),
 		expr.Function("bool", func(params ...interface{}) (interface{}, error) {
-			return Truthy(params[0]), nil
+			switch params[0].(type) {
+			case []any, map[string]any:
+				return false, nil
+			}
+			switch strings.ToLower(PyStr(params[0])) {
+			case "true", "1", "on", "yes":
+				return true, nil
+			}
+			return false, nil
 		}),
 		// + as in Jinja: numbers add, strings and lists concatenate, also
 		// when a side comes out of a filter (untyped for the checker)
@@ -260,7 +272,7 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 		expr.Function("jinja_index", func(params ...interface{}) (interface{}, error) {
 			v, ok := indexValue(params[0], params[1])
 			if lazy && !ok {
-				return nil, &EntryError{fmt.Sprint(params[1]), ErrUndefined}
+				return nil, &EntryError{Cause: ErrUndefined}
 			}
 			return readEntry(v)
 		}),
@@ -269,17 +281,26 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 		calls := callTargets{}
 		options = append(options,
 			expr.Function("jinja_variable", variableValue),
+			expr.Function("jinja_edge", func(p ...any) (any, error) {
+				items, err := filterItems(p[0])
+				if err != nil {
+					return nil, err
+				}
+				if len(items) == 0 {
+					return nil, ErrUndefined
+				}
+				return readEntry(jinjaIndex(items, p[1]))
+			}),
 			expr.Function("jinja_equal", func(p ...any) (any, error) { return compareEntries(p[0], p[1]) }, new(func(any, any) bool)),
-			expr.Function("jinja_optional", runOptional),
+			expr.Function("jinja_operand", runOperand),
 			expr.Function("jinja_finalize", func(p ...any) (any, error) { return Finalize(p[0]) }),
-			expr.Function("jinja_probe", func(p ...any) (any, error) { return optional(variableValue(p...)) }),
 			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
 	code := notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression)))))))
 	var program *vm.Program
 	var err error
 	if lazy {
-		program, err = compileOptional(code, options)
+		program, err = compileOperands(code, options)
 	} else {
 		program, err = expr.Compile(code, options...)
 	}
@@ -292,19 +313,19 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 
 // Compile guarded operands separately after all operator and variable
 // patches. Only bytecode is cached. Runtime values never become source.
-type optionalCompiler struct {
+type operandCompiler struct {
 	tree   *parser.Tree
 	config *conf.Config
 	err    error
 }
 
-func (c *optionalCompiler) Visit(node *ast.Node) {
+func (c *operandCompiler) Visit(node *ast.Node) {
 	call, ok := (*node).(*ast.CallNode)
 	if !ok || c.err != nil {
 		return
 	}
 	id, ok := call.Callee.(*ast.IdentifierNode)
-	if !ok || id.Value != "jinja_optional" || len(call.Arguments) != 3 {
+	if !ok || id.Value != "jinja_operand" || len(call.Arguments) != 3 {
 		return
 	}
 	if _, compiled := call.Arguments[2].(*ast.ConstantNode); compiled {
@@ -320,7 +341,7 @@ func (c *optionalCompiler) Visit(node *ast.Node) {
 	call.Arguments[2] = &ast.ConstantNode{Value: program}
 }
 
-func compileOptional(code string, options []expr.Option) (*vm.Program, error) {
+func compileOperands(code string, options []expr.Option) (*vm.Program, error) {
 	config := conf.CreateNew()
 	for _, opt := range options {
 		opt(config)
@@ -330,7 +351,7 @@ func compileOptional(code string, options []expr.Option) (*vm.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := optionalCompiler{tree: tree, config: config}
+	c := operandCompiler{tree: tree, config: config}
 	ast.Walk(&tree.Node, &c)
 	if c.err != nil {
 		return nil, c.err
@@ -338,15 +359,19 @@ func compileOptional(code string, options []expr.Option) (*vm.Program, error) {
 	return compiler.Compile(tree, config)
 }
 
-func runOptional(p ...any) (any, error) {
+func runOperand(p ...any) (any, error) {
 	if len(p) != 3 {
-		return nil, fmt.Errorf("invalid optional operand")
+		return nil, fmt.Errorf("invalid operand")
 	}
 	program, ok := p[2].(*vm.Program)
 	if !ok {
 		return nil, fmt.Errorf("expected compiled operand")
 	}
-	return optional(expr.Run(program, map[string]any{lookupVars: p[0], orderKey: p[1]}))
+	v, err := expr.Run(program, map[string]any{lookupVars: p[0], orderKey: p[1]})
+	if err != nil {
+		return &EntryError{Cause: err}, nil
+	}
+	return v, nil
 }
 
 // Items turns the value of a loop expression into loop items
@@ -373,7 +398,7 @@ func Items(value interface{}) ([]interface{}, error) {
 func translate(condition string) string {
 	// inline if has the lowest precedence, then ~ (string concatenation)
 	if value, cond, otherwise, ok := inlineIf(condition); ok {
-		return "bool(" + translate(cond) + ") ? (" + translate(value) + ") : (" + translate(otherwise) + ")"
+		return "jinja_truthy(" + translate(cond) + ") ? (" + translate(value) + ") : (" + translate(otherwise) + ")"
 	}
 	if parts := splitTop(condition, "~"); len(parts) > 1 {
 		for i, part := range parts {
@@ -492,7 +517,9 @@ func (truthPatch) Visit(node *ast.Node) {
 	case *ast.CallNode:
 		// Coalescing evaluates the fallback only when the first argument is empty.
 		if id, ok := n.Callee.(*ast.IdentifierNode); ok && id.Value == "default" && len(n.Arguments) >= 2 {
-			ast.Patch(node, &ast.BinaryNode{Operator: "??", Left: callNode("default", n.Arguments[0], &ast.NilNode{}), Right: n.Arguments[1]})
+			fallback := n.Arguments[1]
+			n.Arguments[1] = &ast.NilNode{}
+			ast.Patch(node, &ast.BinaryNode{Operator: "??", Left: n, Right: fallback})
 		}
 	case *ast.BinaryNode:
 		switch n.Operator {
@@ -604,11 +631,23 @@ func items2dict(value interface{}, keyName, valueName string) (map[string]interf
 	}
 	out := make(map[string]interface{}, len(items))
 	for _, item := range items {
+		item, err = readEntry(item)
+		if err != nil {
+			return nil, err
+		}
 		m, ok := item.(map[string]interface{})
 		if !ok {
 			return nil, fmt.Errorf("items2dict needs a list of {key, value}, got %T", item)
 		}
-		out[fmt.Sprint(m[keyName])] = m[valueName]
+		key, err := readEntry(m[keyName])
+		if err != nil {
+			return nil, err
+		}
+		value, err := readEntry(m[valueName])
+		if err != nil {
+			return nil, err
+		}
+		out[fmt.Sprint(key)] = value
 	}
 	return out, nil
 }
@@ -634,7 +673,7 @@ func inlineIf(code string) (string, string, string, bool) {
 // brackets into jinja_concat calls and ?:, as translate does for the top
 // level: "('v ' ~ x) in y" becomes "(jinja_concat('v ', x)) in y"
 func nestedConcat(code string) string {
-	if !strings.Contains(code, "~") && !strings.Contains(code, " if ") {
+	if !strings.Contains(code, "~") && !strings.Contains(code, " if ") && !strings.Contains(code, ",") {
 		return code
 	}
 	var b strings.Builder
@@ -662,9 +701,18 @@ func nestedConcat(code string) string {
 			for k, piece := range pieces {
 				pieces[k] = bracketPiece(piece)
 			}
-			b.WriteByte(c)
+			// A tuple uses list indexing and iteration. Keep argument lists
+			// intact, including calls with a space before the parenthesis.
+			open, closeBracket := c, code[end]
+			if c == '(' && len(pieces) > 1 {
+				prefix := strings.TrimSpace(code[:i])
+				if prefix == "" || !isIdentByte(prefix[len(prefix)-1]) || prefix == "in" || strings.HasSuffix(prefix, " in") {
+					open, closeBracket = '[', ']'
+				}
+			}
+			b.WriteByte(open)
 			b.WriteString(strings.Join(pieces, ","))
-			b.WriteByte(code[end])
+			b.WriteByte(closeBracket)
 			i = end
 			continue
 		}
@@ -677,7 +725,7 @@ func nestedConcat(code string) string {
 // brackets, as translate does for the whole expression
 func bracketPiece(piece string) string {
 	if value, cond, otherwise, ok := inlineIf(piece); ok {
-		return "bool(" + bracketPiece(cond) + ") ? (" + bracketPiece(value) + ") : (" + bracketPiece(otherwise) + ")"
+		return "jinja_truthy(" + bracketPiece(cond) + ") ? (" + bracketPiece(value) + ") : (" + bracketPiece(otherwise) + ")"
 	}
 	if parts := splitTop(piece, "~"); len(parts) > 1 {
 		return "jinja_concat(" + strings.Join(parts, ", ") + ")"

@@ -98,5 +98,6 @@ func jinjaDefined(variables map[string]interface{}, path string, fallback interf
 		}
 		return found, nil
 	}
-	return fallback != nil, nil
+	fallback, err := optional(readEntry(fallback))
+	return fallback != nil, err
 }

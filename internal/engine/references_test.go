@@ -323,3 +323,58 @@ func TestMutualReferenceBound(t *testing.T) {
 		t.Fatal("mutual references did not terminate within a second")
 	}
 }
+
+func TestExpressionOperands(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	h := types.Host{Name: "example.com"}
+	defs := map[string]any{
+		"empty": "", "zero": "{{ 0 }}", "d": map[string]any{"x": "{{ false }}"},
+		"bad": "{{ missing }}", "n": 5,
+	}
+	result := types.TaskResult{Output: map[string]any{"stdout": "", "text": "{{ 6 * 7 }}"}}
+	ctx, v := e.resultScope(t.Context(), &h, &types.Task{Register: "r"}, defs, result)
+	for code, want := range map[string]string{
+		"'' | default('yes', true)":                         "yes",
+		"empty | default('yes', true)":                      "yes",
+		"zero | default('yes', true)":                       "yes",
+		"d.x | default('yes', true)":                        "yes",
+		"r.stdout | default('yes', true)":                   "yes",
+		"zero | default('yes', false)":                      "0",
+		"'no' | default('yes', true)":                       "no",
+		"true | ternary(r.text, missing)":                   "{{ 6 * 7 }}",
+		"none | ternary(bad, missing, 'other')":             "other",
+		"[missing, [bad, n]] | last | last":                 "5",
+		"(n, missing)[0]":                                   "5",
+		"n in (n, bad)":                                     "True",
+		"{'x': missing, 'y': n}.keys() | length":            "2",
+		"[bad | upper] | map('default','md') | first":       "md",
+		"[missing, n][:1] == {}":                            "False",
+		"[{'x': bad}] | selectattr('x','defined') | length": "0",
+		"5 | trim":                       "5",
+		"n | upper":                      "5",
+		"true | replace('T','t')":        "true",
+		"false | int":                    "0",
+		"bad | type_debug":               "UndefinedMarker",
+		"(n | list) | type_debug":        "CapturedExceptionMarker",
+		"[n | list, true] | last":        "True",
+		"[bad] is iterable":              "True",
+		"{'x': bad, 'y': n}.get('y', 0)": "5",
+	} {
+		t.Run(code, func(t *testing.T) {
+			got, err := e.renderEvaluation(ctx, "{{ "+code+" }}", v)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		})
+	}
+	_, err := e.renderEvaluation(ctx, "{{ d.nokey }}", v)
+	require.ErrorContains(t, err, `variable "d.nokey"`)
+	_, err = e.renderEvaluation(ctx, "{{ d[r.text] }}", v)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "{{ 6 * 7 }}")
+	_, err = e.conditionHolds(ctx, "[r.stdout_lines[1]]", v)
+	require.Error(t, err)
+	for _, code := range []string{"[bad] | first", "true | ternary(bad, n)", "['', d.x] | map(attribute='k1') | list", "d.get('x', missing)", "[missing] | join"} {
+		_, err := e.renderEvaluation(ctx, "{{ "+code+" }}", v)
+		require.Error(t, err, code)
+	}
+}

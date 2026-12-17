@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- List, tuple and dictionary literals preserve failed entries until an operation reads them. `ternary` can select a valid argument alongside an undefined one. Missing attributes report their path.
+- `default(value, true)` now replaces empty and false inputs, including registered fields. Text filters such as `trim` and `replace` accept native numbers and booleans.
+
 - `include_vars` evaluates entries on use with current variables. Other hosts in `hostvars` retain their task-start values, and `group_names` reflects the preceding `group_by`.
 - Template files and lookups honor a custom `ansible_managed`. Dynamic template actions see delegate variables. Go template fields can read deferred values, and quoted, raw and commented tags no longer change control flow.
 - `debug.var` reports missing paths without failing. Defaults and defined tests handle missing inputs through filters and operators while preserving type errors and cycles.

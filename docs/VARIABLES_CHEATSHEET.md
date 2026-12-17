@@ -256,6 +256,20 @@ Maps and lists share their entries through aliases. For example, given
 A conditional such as `{{ app if enabled else fallback }}` also keeps the
 selected container. Unused branches and default values stay unevaluated.
 
+Literal entries follow the same rules as variable entries. For example,
+`{{ [missing, 'ready'] | last }}` returns `ready`, while `first` reports
+the missing variable. This also applies to nested lists, tuples and
+dictionaries. A final task argument must resolve every entry it returns.
+
+`{{ true | ternary('ready', missing) }}` returns `ready`. A dictionary
+method such as `settings.get('port', missing)` requires a valid fallback
+even when the key exists. Use `settings.port | default(8080)` to supply
+a fallback for an undefined field. Add the boolean argument, as in
+`settings.port | default(8080, true)`, to replace zero, false, empty
+strings and empty containers too. A nonempty string such as `'0'` is
+preserved. Text filters accept native values, so `{{ 5 | trim }}` yields
+the text `5`.
+
 Length, truth tests, map membership and keys leave entries alone.
 Equality checks the container type, length and identity before comparing
 entries in order. List membership stops at the first match. For example,
