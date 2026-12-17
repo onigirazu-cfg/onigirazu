@@ -799,7 +799,7 @@ func nestedConcat(code string) string {
 					if name, value, ok := keywordValue(piece); ok {
 						key := name + "="
 						if open == '{' {
-							key = "'" + name + "': "
+							key = strconv.Quote(name) + ": "
 						}
 						pieces[k] = key + bracketPiece(value, true)
 						continue
