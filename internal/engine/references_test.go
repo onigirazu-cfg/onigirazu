@@ -378,3 +378,31 @@ func TestExpressionOperands(t *testing.T) {
 		require.Error(t, err, code)
 	}
 }
+
+func TestFallbackReadOrder(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	for _, order := range []string{"012", "021", "102", "120", "201", "210"} {
+		v := map[string]any{
+			"name": "example.com", "banner": "{{ upper .name }}",
+			"alias": "{{ banner }}", "other": "{{ alias }}",
+			"nested": []any{map[string]any{"copy": "{{ other }}"}},
+		}
+		ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+		for _, i := range order + "3" {
+			name := []string{"banner", "alias", "other", "nested[0].copy"}[i-'0']
+			got, err := e.renderEvaluation(ctx, "{{ "+name+" }}", v)
+			if err != nil || got != "EXAMPLE.COM" {
+				t.Errorf("order %s reading %s: got %q, %v", order, name, got, err)
+			}
+		}
+	}
+}
+
+func TestOperatorNameReferences(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]any{"contains": "example.com", "banner": "Contains: {{ contains }}", "matches": "{{ banner }}"}
+	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+	got, err := e.renderEvaluation(ctx, "{{ matches }}", v)
+	require.NoError(t, err)
+	require.Equal(t, "Contains: example.com", got)
+}

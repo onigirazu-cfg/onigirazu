@@ -17,7 +17,9 @@ import (
 	"github.com/expr-lang/expr/checker"
 	"github.com/expr-lang/expr/compiler"
 	"github.com/expr-lang/expr/conf"
+	"github.com/expr-lang/expr/file"
 	"github.com/expr-lang/expr/parser"
+	"github.com/expr-lang/expr/parser/lexer"
 	"github.com/expr-lang/expr/vm"
 )
 
@@ -38,15 +40,15 @@ var (
 	randomKeyword = regexp.MustCompile(`\b(seed|start|step|default|field|secret|rstrip|engine_mount_point|project_path|state_file|binary|file|key|delimiter|col|section|re|type|chars|length|split_lines|validate_certs|timeout|headers|username|password|on_missing|encoding|allow_no_value|ident|encrypt)\s*=([^=]|$)`)
 	// keyword arguments of sort, combine and items2dict become a marked
 	// name followed by the value (splitKwargs takes them apart)
-	filterKeyword = regexp.MustCompile(`\b(attribute|reverse|case_sensitive|recursive|list_merge|key_name|value_name|wantlist|errors|indent|vault_behavior|default_flow_style|width|sort_keys|utc|fillvalue|duplicates|namespace|isbits|unit|decoration|prefix|postfix)\s*=([^=]|$)`)
+	filterKeyword = regexp.MustCompile(`\b(attribute|reverse|case_sensitive|recursive|list_merge|key_name|value_name|wantlist|errors|indent|vault_behavior|default_flow_style|width|sort_keys|utc|fillvalue|duplicates|namespace|isbits|unit|decoration|prefix|postfix|contains|matches|startsWith|endsWith|let|nil)\s*=([^=]|$)`)
 	// d.keys() and d.values() are Python methods
 	dictMethod = regexp.MustCompile(`\.(keys|values)\(\)`)
 	// Secret functions receive the evaluation variables before their arguments.
 	secretCall = regexp.MustCompile(`\b(bitwarden|vault|secret)\s*\(`)
 	// lookup() and query() get the playbook directory as their first argument
 	lookupCall = regexp.MustCompile(`\b(lookup|query|q)\(`)
-	jinjaWord  = regexp.MustCompile(`\b(True|False|None)\b`)
-	jinjaWords = strings.NewReplacer("True", "true", "False", "false", "None", "nil")
+	jinjaWord  = regexp.MustCompile(`\b(True|False)\b`)
+	jinjaWords = strings.NewReplacer("True", "true", "False", "false")
 	omitWord   = regexp.MustCompile(`(^|[^.\w])omit\b`)
 	quoted     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
 )
@@ -302,6 +304,7 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
 	code := notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression)))))))
+	code = operatorNames(code, lazy)
 	var program *vm.Program
 	var err error
 	if lazy {
@@ -314,6 +317,47 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 	}
 	programs.Store(key, program)
 	return program, nil
+}
+
+// After filters and tests become calls, only a completed operand can
+// precede an infix operator. Expr already accepts these words after a dot.
+// Emit the nil literal here so it stays distinct from a variable named nil.
+func operatorNames(code string, lazy bool) string {
+	tokens, err := lexer.Lex(file.NewSource(code))
+	if err != nil {
+		return code // let the compiler report the syntax error
+	}
+	src := []rune(code)
+	var b strings.Builder
+	last := 0
+	afterValue, attribute := false, false
+	for _, t := range tokens {
+		binary := t.Is(lexer.Operator, "contains", "matches", "startsWith", "endsWith")
+		switch {
+		case attribute:
+			afterValue = true
+		case t.Is(lexer.Identifier, "None"):
+			b.WriteString(string(src[last:t.From]))
+			b.WriteString("nil")
+			last, afterValue = t.To, true
+		case t.Is(lexer.Identifier, "nil"), t.Is(lexer.Operator, "let"), binary && !afterValue:
+			b.WriteString(string(src[last:t.From]))
+			if lazy {
+				b.WriteString("jinja_variable(" + lookupVars + ", " + strconv.Quote(t.Value) + ")")
+			} else {
+				b.WriteString(lookupVars + "[" + strconv.Quote(t.Value) + "]")
+			}
+			last, afterValue = t.To, true
+		case afterValue && t.Is(lexer.Operator, "not"):
+			// A negated infix operator, as in x not contains y.
+		default:
+			afterValue = t.Is(lexer.Identifier) || t.Is(lexer.String) || t.Is(lexer.Number) ||
+				t.Is(lexer.Bytes) || t.Is(lexer.Bracket, ")", "]", "}")
+		}
+		attribute = t.Is(lexer.Operator, ".", "?.")
+	}
+	b.WriteString(string(src[last:]))
+	return b.String()
 }
 
 // Compile guarded operands separately after all operator and variable
@@ -436,7 +480,7 @@ func translateCode(code string) string {
 		// a variable that holds None is defined; the subject itself is the
 		// answer for paths LookupPath cannot walk
 		if staticPath.MatchString(parts[1]) {
-			subject = "nil" // walked by name, not evaluated: a[5] past the end is undefined
+			subject = "None" // walked by name, not evaluated: a[5] past the end is undefined
 		}
 		test := "jinja_defined(" + lookupVars + ", " + strconv.Quote(parts[1]) + ", " + subject + ")"
 		if parts[2] == "defined" {
@@ -474,7 +518,7 @@ func translateCode(code string) string {
 // is left out
 const Omit = "__omit_place_holder__onigirazu"
 
-// jinjaWordsIn replaces True/False/None only as whole words, and omit with
+// jinjaWordsIn replaces True/False only as whole words, and omit with
 // its placeholder
 func jinjaWordsIn(code string) string {
 	code = omitWord.ReplaceAllString(code, `${1}"`+Omit+`"`)

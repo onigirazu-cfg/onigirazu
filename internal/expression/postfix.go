@@ -213,7 +213,7 @@ func bareTestArgument(s string, pos int) (string, int) {
 	}
 	arg := s[begin:pos]
 	if arg == "none" {
-		arg = "nil"
+		arg = "None"
 	}
 	return arg, pos
 }

@@ -45,6 +45,7 @@ func EvaluationVars(ctx context.Context, vars map[string]any) map[string]any {
 	return env
 }
 
+var errCycle = errors.New("cyclic variable reference")
 var ErrUndefined = errors.New("undefined variable")
 
 func optional(value any, err error) (any, error) {
@@ -78,7 +79,7 @@ type cell struct {
 
 func Deferred(path string, eval func() (any, error)) any { return &cell{path: path, eval: eval} }
 func (c *cell) cycle() *EntryError {
-	return &EntryError{c.path, fmt.Errorf("cyclic variable reference to %q", c.path)}
+	return &EntryError{c.path, fmt.Errorf("%w to %q", errCycle, c.path)}
 }
 
 // IndexedMap lets a path read a single entry without enumerating the map.
@@ -133,7 +134,33 @@ func FallbackVars(vars map[string]any, failed func(any, any, error)) map[string]
 	maps.Copy(all, pending)
 	maps.Copy(all, vars)
 	delete(all, lazyKey)
+	// A speculative read can reach a definition still being rendered by the
+	// caller. Retry only newly cached cycles, never an active definition.
+	saved := make(map[*cell]func() (any, error))
+	var collect func(any)
+	collect = func(v any) {
+		switch x := v.(type) {
+		case *cell:
+			if x.eval != nil {
+				saved[x] = x.eval
+			}
+		case map[string]any:
+			for _, child := range x {
+				collect(child)
+			}
+		case []any:
+			for _, child := range x {
+				collect(child)
+			}
+		}
+	}
+	collect(all)
 	value, _ := finalize(all, failed)
+	for c, eval := range saved {
+		if err, ok := c.value.(*EntryError); ok && errors.Is(err, errCycle) {
+			c.eval, c.value = eval, nil
+		}
+	}
 	out, _ := value.(map[string]any)
 	return out
 }
