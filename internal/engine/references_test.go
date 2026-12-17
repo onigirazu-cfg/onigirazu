@@ -406,3 +406,18 @@ func TestOperatorNameReferences(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Contains: example.com", got)
 }
+
+func TestFallbackKeepsContainers(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	for _, read := range []string{"items[0]", "map.k[0]", "alias[0]", "items | first", "joined"} {
+		v := map[string]any{
+			"name": "example.com", "banner": "{{ upper .name }}",
+			"items": "{{ [banner] }}", "map": "{{ {'k': [banner]} }}",
+			"alias": "{{ items }}", "joined": "{{ [banner] | join('') }}",
+		}
+		ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+		got, err := e.renderEvaluation(ctx, "{{ banner }} {{ "+read+" }}", v)
+		require.NoError(t, err, read)
+		require.Equal(t, "EXAMPLE.COM EXAMPLE.COM", got, read)
+	}
+}

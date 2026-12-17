@@ -157,12 +157,40 @@ func FallbackVars(vars map[string]any, failed func(any, any, error)) map[string]
 	collect(all)
 	value, _ := finalize(all, failed)
 	for c, eval := range saved {
-		if err, ok := c.value.(*EntryError); ok && errors.Is(err, errCycle) {
+		if holdsCycle(c.value, map[*cell]bool{}) {
 			c.eval, c.value = eval, nil
 		}
 	}
 	out, _ := value.(map[string]any)
 	return out
+}
+
+// holdsCycle looks for a stored cycle error without evaluating anything: a
+// list or map built during the speculative read keeps it in an entry.
+func holdsCycle(value any, seen map[*cell]bool) bool {
+	switch v := value.(type) {
+	case *EntryError:
+		return errors.Is(v, errCycle)
+	case *cell:
+		if v.eval != nil || seen[v] {
+			return false
+		}
+		seen[v] = true
+		return holdsCycle(v.value, seen)
+	case map[string]any:
+		for _, x := range v {
+			if holdsCycle(x, seen) {
+				return true
+			}
+		}
+	case []any:
+		for _, x := range v {
+			if holdsCycle(x, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func finalize(value any, failed func(any, any, error)) (any, error) {
