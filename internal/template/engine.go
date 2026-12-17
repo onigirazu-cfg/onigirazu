@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -48,6 +47,7 @@ func NewEngine() *Engine {
 	engine := &Engine{
 		funcMap: template.FuncMap{
 			"default":   defaultFunc,
+			"index":     expression.TemplateIndex,
 			"upper":     strings.ToUpper,
 			"lower":     strings.ToLower,
 			"title":     toTitle,
@@ -238,33 +238,28 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	}
 
 	// Get or parse template from cache
-	tmpl, err := e.templateCache.GetOrParse(ctx, converted, e.funcMap)
-	if err != nil {
-		// the expression's own error says more (a locked vault, a
-		// missing file) than the fallback's
-		if exprErr != nil {
-			return "", exprErr
+	tmpl, cached := e.templateCache.Get(ctx, converted)
+	if !cached {
+		tmpl, err = template.New("template").Funcs(e.funcMap).Parse(converted)
+		if err != nil {
+			if exprErr != nil {
+				return "", exprErr
+			}
+			return "", fmt.Errorf("failed to parse template: %w", err)
 		}
-		return "", fmt.Errorf("failed to parse template: %w", err)
+		// Publish only fully rewritten trees. Each execution supplies its own root.
+		for _, t := range tmpl.Templates() {
+			t.Tree = t.Tree.Copy()
+			indexFields(t.Root)
+		}
+		_ = e.templateCache.Set(ctx, converted, tmpl)
 	}
 
 	// Execute template using pooled buffer
 	buf := bufferpool.GetBytesBuffer()
 	defer bufferpool.PutBytesBuffer(buf)
 
-	failures := fallbackErrors{}
-	fallback := expression.FallbackVars(variables, failures.record)
-	if len(failures) > 0 {
-		// Keep the cached template independent of this evaluation.
-		tmpl, err = tmpl.Clone()
-		if err != nil {
-			return "", err
-		}
-		tmpl.Funcs(template.FuncMap{"index": failures.index})
-		tmpl.Tree = tmpl.Tree.Copy()
-		indexFields(tmpl.Root)
-	}
-	if err := tmpl.Execute(buf, fallback); err != nil {
+	if err := tmpl.Execute(buf, expression.TemplateRoot{Vars: variables}); err != nil {
 		if errors.As(err, &failure) {
 			return "", err
 		}
@@ -452,51 +447,46 @@ func indexFields(node parse.Node) {
 		indexFields(n.ElseList)
 	case *parse.ActionNode:
 		indexFields(n.Pipe)
+	case *parse.ChainNode:
+		indexFields(n.Node)
+	case *parse.TemplateNode:
+		if n.Pipe != nil {
+			indexFields(n.Pipe)
+		}
 	case *parse.PipeNode:
 		for _, cmd := range n.Cmds {
-			for i, arg := range cmd.Args {
-				field, ok := arg.(*parse.FieldNode)
-				if !ok {
+			id, _ := cmd.Args[0].(*parse.IdentifierNode)
+			for i := len(cmd.Args) - 1; i >= 0; i-- {
+				arg := cmd.Args[i]
+				base := arg
+				var fields []string
+				switch x := arg.(type) {
+				case *parse.FieldNode:
+					base, fields = &parse.DotNode{NodeType: parse.NodeDot}, x.Ident
+				case *parse.VariableNode:
+					if x.Ident[0] != "$" {
+						continue
+					}
+					fields, x.Ident = x.Ident[1:], x.Ident[:1]
+				case *parse.DotNode:
+				default:
 					indexFields(arg)
 					continue
 				}
-				args := []parse.Node{parse.NewIdentifier("index"), &parse.DotNode{NodeType: parse.NodeDot}}
-				for _, key := range field.Ident {
-					args = append(args, &parse.StringNode{NodeType: parse.NodeString, Text: key, Quoted: strconv.Quote(key)})
+				path := []parse.Node{base}
+				for _, key := range fields {
+					path = append(path, &parse.StringNode{NodeType: parse.NodeString, Text: key, Quoted: strconv.Quote(key)})
 				}
-				cmd.Args[i] = &parse.PipeNode{NodeType: parse.NodePipe, Pos: field.Pos, Cmds: []*parse.CommandNode{{NodeType: parse.NodeCommand, Args: args}}}
+				if i == 1 && id != nil && id.Ident == "index" {
+					cmd.Args = slices.Replace(cmd.Args, i, i+1, path...)
+					continue
+				}
+				// With no keys, index unwraps a bare dot or dollar.
+				args := append([]parse.Node{parse.NewIdentifier("index").SetPos(arg.Position())}, path...)
+				cmd.Args[i] = &parse.PipeNode{NodeType: parse.NodePipe, Pos: arg.Position(), Cmds: []*parse.CommandNode{{NodeType: parse.NodeCommand, Args: args}}}
 			}
 		}
 	}
-}
-
-type fallbackErrors map[uintptr]map[any]error
-
-func (f fallbackErrors) record(container, key any, err error) {
-	id := reflect.ValueOf(container).Pointer()
-	if f[id] == nil {
-		f[id] = map[any]error{}
-	}
-	f[id][key] = err
-}
-
-func (f fallbackErrors) index(v any, keys ...any) (any, error) {
-	for _, key := range keys {
-		switch v.(type) {
-		case map[string]any, []any:
-			if key != nil && reflect.TypeOf(key).Comparable() {
-				if err := f[reflect.ValueOf(v).Pointer()][key]; err != nil {
-					return nil, err
-				}
-			}
-		}
-		var ok bool
-		v, ok = expression.IndexPath(v, []any{key}, true)
-		if !ok {
-			return nil, nil
-		}
-	}
-	return v, nil
 }
 
 // evalBlocks evaluates {{ }} blocks as Jinja expressions (comparisons,
@@ -512,7 +502,7 @@ func evalBlocks(text string, variables map[string]interface{}) (string, []string
 	var values []string
 	out := replaceExprBlocks(text, func(block string) string {
 		inner := strings.TrimSpace(block[2 : len(block)-2])
-		if inner == "" || expression.GoSyntax(inner) {
+		if inner == "" || expression.GoSyntax(inner) || ((inner == "end" || inner == "else") && !expression.HasVariable(variables, inner)) {
 			return block
 		}
 		// A top-level inline if is decided here, once, so a None branch can
@@ -761,8 +751,8 @@ func (e *Engine) convertJinja2Syntax(input string) (string, error) {
 		// Extract variable name
 		varName := strings.Trim(match, "{} ")
 
-		// Don't modify if it already starts with a dot or contains function calls
-		if strings.HasPrefix(varName, ".") || strings.Contains(varName, "(") {
+		// Preserve Go control actions for the fallback parser.
+		if varName == "end" || varName == "else" {
 			return match
 		}
 

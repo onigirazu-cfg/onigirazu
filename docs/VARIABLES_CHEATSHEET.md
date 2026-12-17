@@ -334,8 +334,11 @@ earlier task to save the previous content.
 Connection overrides in `apply -e` and configured `serve` jobs can use
 templates such as `ansible_port: "{{ job_port }}"`. Request overrides,
 MCP parameters and rendered event or webhook values stay literal.
-Go template fallback also resolves deferred names in field access,
-`index` calls and control blocks.
+The Go template fallback reads only the requested path. For example,
+`{{ index .services .idx }}` leaves other services unevaluated. Inside a
+`range`, use `.` for the current item and `$.name` for a root variable.
+Using the whole root, as in `{{ len . }}`, includes only variables that
+resolve successfully.
 
 ```yaml
 plays:

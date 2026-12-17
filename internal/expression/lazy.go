@@ -120,99 +120,9 @@ func force(v any) any {
 // Finalize materializes values at output boundaries and for operations
 // which consume entries. Preserve the original containers for later reads.
 func Finalize(value any) (any, error) {
-	return finalize(value, nil)
-}
-
-// fallbackKey marks a scope whose fallback is being prepared.
-const fallbackKey = "\x00fallback"
-
-// FallbackVars exposes plain values to text/template. Record failures separately
-// so a bad entry does not prevent access to the rest of its container.
-func FallbackVars(vars map[string]any, failed func(any, any, error)) map[string]any {
-	pending, ok := vars[lazyKey].(scope)
-	if !ok {
-		return vars
-	}
-	all := make(map[string]any, len(vars)+len(pending))
-	maps.Copy(all, pending)
-	maps.Copy(all, vars)
-	delete(all, lazyKey)
-	if _, nested := pending[fallbackKey]; nested {
-		value, _ := finalize(all, failed)
-		out, _ := value.(map[string]any)
-		return out
-	}
-	pending[fallbackKey] = true
-	defer delete(pending, fallbackKey)
-	// A speculative read can reach a definition still being rendered by the
-	// caller. Forget the cycles it stores, never an active definition. Only
-	// the outermost fallback does this: nested ones would repeat the work.
-	saved := make(map[*cell]func() (any, error))
-	var collect func(any)
-	collect = func(v any) {
-		switch x := v.(type) {
-		case *cell:
-			if x.eval != nil {
-				saved[x] = x.eval
-			}
-		case map[string]any:
-			for _, child := range x {
-				collect(child)
-			}
-		case []any:
-			for _, child := range x {
-				collect(child)
-			}
-		}
-	}
-	collect(all)
-	forget := func() {
-		for c, eval := range saved {
-			if holdsCycle(c.value, map[*cell]bool{}) {
-				c.eval, c.value = eval, nil
-			}
-		}
-	}
-	_, _ = finalize(all, func(any, any, error) {})
-	forget() // entries spoiled by a nested fallback get a second chance
-	value, _ := finalize(all, failed)
-	forget()
-	out, _ := value.(map[string]any)
-	return out
-}
-
-// holdsCycle looks for a stored cycle error without evaluating anything: a
-// list or map built during the speculative read keeps it in an entry.
-func holdsCycle(value any, seen map[*cell]bool) bool {
-	switch v := value.(type) {
-	case *EntryError:
-		return errors.Is(v, errCycle)
-	case *cell:
-		if v.eval != nil || seen[v] {
-			return false
-		}
-		seen[v] = true
-		return holdsCycle(v.value, seen)
-	case map[string]any:
-		for _, x := range v {
-			if holdsCycle(x, seen) {
-				return true
-			}
-		}
-	case []any:
-		for _, x := range v {
-			if holdsCycle(x, seen) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func finalize(value any, failed func(any, any, error)) (any, error) {
 	switch v := value.(type) {
 	case *IndexedMap:
-		return finalize(v.Entries(), failed)
+		return Finalize(v.Entries())
 	case *cell:
 		if v.expanding {
 			return nil, v.cycle()
@@ -225,18 +135,14 @@ func finalize(value any, failed func(any, any, error)) (any, error) {
 		case bool, int, int64, float64:
 			return PyStr(x), nil
 		}
-		return finalize(x, failed)
+		return Finalize(x)
 	case *EntryError:
 		return nil, v
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for _, k := range slices.Sorted(maps.Keys(v)) {
-			x, err := finalize(v[k], failed)
+			x, err := Finalize(v[k])
 			if err != nil {
-				if failed != nil {
-					failed(out, k, err)
-					continue
-				}
 				return nil, err
 			}
 			if x != Omit {
@@ -246,14 +152,9 @@ func finalize(value any, failed func(any, any, error)) (any, error) {
 		return out, nil
 	case []any:
 		out := make([]any, 0, len(v))
-		for i, item := range v {
-			x, err := finalize(item, failed)
+		for _, item := range v {
+			x, err := Finalize(item)
 			if err != nil {
-				if failed != nil {
-					failed(out, i, err)
-					out = append(out, nil) // preserve subsequent indexes
-					continue
-				}
 				return nil, err
 			}
 			if x != Omit {
@@ -265,16 +166,116 @@ func finalize(value any, failed func(any, any, error)) (any, error) {
 	return value, nil
 }
 
+// TemplateRoot keeps the evaluation scope private until a Go template reads it.
+type TemplateRoot struct{ Vars map[string]any }
+
+func (root TemplateRoot) values() map[string]any {
+	pending, _ := root.Vars[lazyKey].(scope)
+	all := make(map[string]any, len(pending)+len(root.Vars))
+	maps.Copy(all, pending)
+	maps.Copy(all, root.Vars)
+	delete(all, lazyKey)
+	delete(all, secretLookupKey)
+	delete(all, scopedFiltersKey)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		v, err := Finalize(all[name])
+		if err != nil || v == Omit {
+			delete(all, name)
+		} else {
+			all[name] = v
+		}
+	}
+	return all
+}
+
+// TemplateIndex uses Go's byte and non-negative sequence indexes even on
+// paths rooted in deferred variables.
+func TemplateIndex(value any, keys ...any) (any, error) {
+	root, rooted := value.(TemplateRoot)
+	if len(keys) == 0 {
+		if rooted {
+			return root.values(), nil
+		}
+		return value, nil
+	}
+	if rooted {
+		name, ok := keys[0].(string)
+		if !ok || name == lazyKey || name == secretLookupKey || name == scopedFiltersKey {
+			return nil, nil
+		}
+		value, keys, ok = variablePath(root.Vars, name, keys[1:])
+		if !ok {
+			return nil, nil
+		}
+	}
+	for _, key := range keys {
+		switch value.(type) {
+		case *IndexedMap, map[string]any:
+			if _, ok := key.(string); !ok {
+				return nil, fmt.Errorf("cannot index %T with %T", value, key)
+			}
+			value, _ = IndexPath(value, []any{key}, true)
+			continue
+		}
+		v, err := readEntry(value)
+		if err != nil || v == nil {
+			return nil, err
+		}
+		rv, k := reflect.Indirect(reflect.ValueOf(v)), reflect.ValueOf(key)
+		switch rv.Kind() {
+		case reflect.Array, reflect.Slice, reflect.String:
+			if !k.CanInt() && !k.CanUint() {
+				return nil, fmt.Errorf("cannot index slice/array with type %T", key)
+			}
+			i := int(k.Convert(reflect.TypeFor[int]()).Int())
+			if i < 0 || i >= rv.Len() {
+				return nil, fmt.Errorf("index out of range: %d", i)
+			}
+			value = rv.Index(i).Interface()
+		case reflect.Map:
+			target := rv.Type().Key()
+			if (k.CanInt() || k.CanUint()) && target.Kind() >= reflect.Int && target.Kind() <= reflect.Uintptr {
+				k = k.Convert(target)
+			}
+			if !k.IsValid() || !k.Type().AssignableTo(target) {
+				return nil, fmt.Errorf("cannot index %T with %T", v, key)
+			}
+			entry := rv.MapIndex(k)
+			if !entry.IsValid() {
+				entry = reflect.Zero(rv.Type().Elem())
+			}
+			value = entry.Interface()
+		case reflect.Struct:
+			field := rv.FieldByName(fmt.Sprint(key))
+			if !field.IsValid() || !field.CanInterface() {
+				return nil, fmt.Errorf("can't evaluate field %v in type %T", key, v)
+			}
+			value = field.Interface()
+		default:
+			return nil, fmt.Errorf("can't index item of type %T", v)
+		}
+	}
+	if !rooted {
+		return value, nil
+	}
+	return Finalize(force(value))
+}
+
 func readVariable(vars map[string]any, name string, keys ...any) (any, bool) {
+	v, keys, ok := variablePath(vars, name, keys)
+	return IndexPath(v, keys, ok)
+}
+
+func variablePath(vars map[string]any, name string, keys []any) (any, []any, bool) {
 	v, ok := vars[name]
 	if !ok {
 		s, _ := vars[lazyKey].(scope)
 		v, ok = s[name]
 		if !ok && name == "vars" && len(keys) > 0 && s != nil {
-			return readVariable(vars, fmt.Sprint(keys[0]), keys[1:]...)
+			return variablePath(vars, fmt.Sprint(keys[0]), keys[1:])
 		}
 	}
-	return IndexPath(v, keys, ok)
+	return v, keys, ok
 }
 
 func variableValue(args ...any) (any, error) {

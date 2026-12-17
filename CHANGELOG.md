@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Go templates now read variables on demand, avoiding false cycles in chains of definitions and excluding internal keys from `len .`.
 - Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.
 - Connection settings follow chains of definitions from `apply -e` and configured serve variables. Extra variables override computed values such as `group_names` even with task variables.
 - Go template fields can read a valid map entry alongside a failing one, and `index . .target` resolves deferred values. A playbook definition can select a dotted or indexed path for `debug.var`.

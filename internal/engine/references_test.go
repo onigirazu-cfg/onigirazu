@@ -452,3 +452,49 @@ func TestFallbackReadsEntrySpoiledByNestedFallback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "example.com EXAMPLE.COM", got)
 }
+
+func TestFallbackChains(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	vars := map[string]any{
+		"base_name": "example.com", "a": "{{ upper .base_name }}",
+		"b": "{{ lower .a }}", "c": "{{ upper .b }}",
+	}
+	render := func(order string) {
+		v := maps.Clone(vars)
+		ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+		for _, k := range order {
+			got, err := e.renderEvaluation(ctx, fmt.Sprintf("{{ upper .%c }}", k), v)
+			require.NoError(t, err, order)
+			require.Equal(t, "EXAMPLE.COM", got, order)
+		}
+	}
+	render("c")
+	vars["d"], vars["e"] = "{{ lower .c }}", "{{ upper .d }}"
+	var visit func(string, string)
+	visit = func(prefix, rest string) {
+		if rest == "" {
+			render(prefix)
+		}
+		for i, k := range rest {
+			visit(prefix+string(k), rest[:i]+rest[i+1:])
+		}
+	}
+	visit("", "abcde")
+}
+
+func TestFallbackScopeSize(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]any{"count_format": "%d", "scope_size": "{{ printf .count_format (len .) }}"}
+	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+	got, err := e.renderEvaluation(ctx, "{{ .scope_size }}", v)
+	require.NoError(t, err)
+	require.Equal(t, "1", got)
+}
+
+func TestFallbackCycle(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]any{"a": "{{ upper .b }}", "b": "{{ lower .a }}"}
+	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+	_, err := e.renderEvaluation(ctx, "{{ .a }}", v)
+	require.ErrorContains(t, err, "cyclic variable reference")
+}
