@@ -205,7 +205,7 @@ func TestJinjaPowersAndNestedExpressions(t *testing.T) {
 				assert.Equal(t, want, got, "lazy=%t %s", HasResolver(env), in)
 			}
 		}
-		for _, in := range []string{"'x' ** 2", "0 ** -1", "-2 ** 0.5", "2 ** 1024", "1 + 2 ~ 3", "{nosuch: 1}", "** 1", "1 **", "1 ** ** 2", "(2 ** 3", "2 ** ["} {
+		for _, in := range []string{"'x' ** 2", "0 ** -1", "-2 ** 0.5", "2 ** 1024", "1 + 2 ~ 3", "{nosuch: 1}", "{s: 1}", "{[1]: 1}", "** 1", "1 **", "1 ** ** 2", "(2 ** 3", "2 ** ["} {
 			_, err := Eval(in, env)
 			require.Error(t, err, in)
 		}

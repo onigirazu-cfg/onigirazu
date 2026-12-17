@@ -33,6 +33,7 @@ the docker-test-lab VM. A case is a plain Ansible playbook for `hosts: all`; wri
   prints text (`True`); compared as equal.
 - Whole numbers beyond 64 bits (`2 ** 64`): Ansible prints every digit, onigirazu an approximate
   float (`1.8446744073709552e+19`), and a result too large for a float fails.
+- Dict keys are text: `{1: 'a', '1': 'b'}` has one entry (two in Ansible), and a null key fails.
 - Dicts print with sorted keys; Ansible keeps the playbook's order.
 - Presentation, normalized away: Ansible prefixes role tasks with `role : ` and reports
   include_tasks/include_role as tasks of their own.
