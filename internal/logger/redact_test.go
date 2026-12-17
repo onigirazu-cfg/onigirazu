@@ -193,3 +193,16 @@ func TestRedactKeepsPEMHeaders(t *testing.T) {
 	assert.Equal(t, "-----BEGIN CERTIFICATE-----\nanother-body\n", Scrub("-----BEGIN CERTIFICATE-----\nanother-body\n"))
 	assert.Equal(t, "key ***", Scrub("key fixture-body-of-the-file"))
 }
+
+func TestRedactPythonForms(t *testing.T) {
+	defer resetRedaction()
+	for _, tc := range []struct{ value, rendered string }{
+		{`m"int\leaf`, `m"int\\leaf`},
+		{"a'b\x01", `a\'b\x01`}, {"a'b\x01", `a'b\x01`}, {"pear\x7f", `pear\u007f`},
+		{"a'b: c", "a''b: c"}, {"pear\x7f", `pear\x7F`},
+	} {
+		resetRedaction()
+		Redact(tc.value)
+		require.Equal(t, "***", Scrub(tc.rendered))
+	}
+}

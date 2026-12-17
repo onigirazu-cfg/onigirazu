@@ -46,7 +46,8 @@ Onigirazu registers decrypted `!vault` scalars individually. A whole encrypted
 file is loaded as ordinary data, so its values are not automatically registered.
 Values shorter than four bytes are not registered. In a multi-line value each line
 of 16 bytes or more is also masked on its own; shorter lines are not once output is
-split into lines. Use `no_log: true` on tasks that could expose such values.
+split into lines. A value is also masked as JSON, quoted YAML and Python's repr (a dict in `debug`)
+write it; other transformations, such as `b64encode`, are not recognized. Use `no_log: true` on tasks that could expose such values.
 
 Registered values are masked in error messages, logs, apply and diff output and the execution cache,
 plan, drift, verify and comply reports, notifications, serve job results and

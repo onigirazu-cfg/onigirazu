@@ -110,10 +110,6 @@ func FuzzEvalNoPanic(f *testing.F) {
 				t.Skip()
 			}
 		}
-		// Known: readName panics on a call that is not closed
-		if strings.Count(text, "(") > strings.Count(text, ")") {
-			t.Skip()
-		}
 		timer := time.AfterFunc(10*time.Second, func() { panic("Eval exceeded 10 seconds") })
 		defer timer.Stop()
 		_, _ = Eval(text, map[string]any{"a": 3, "s": "abc", "ok": true, "n": nil, "f": 1.5, "xs": []any{1, "two"}, "m": map[string]any{"key": 42}})
@@ -137,11 +133,11 @@ func (e *fuzzExpr) render(minPrec int) string {
 	var s string
 	switch e.op {
 	case "if":
-		s = e.left.render(p+1) + " if " + e.cond.render(p+1) + " else " + e.right.render(p+1) // Known: a chained inline if needs parentheses
+		s = e.left.render(p+1) + " if " + e.cond.render(p+1) + " else " + e.right.render(p)
 	case "not":
 		s = "not " + e.left.render(p)
 	case "neg":
-		s = "-" + e.left.render(p+1) // Known: 1 // --1 is rejected
+		s = "-" + e.left.render(p)
 	default:
 		if p == 0 {
 			return e.op
@@ -150,9 +146,6 @@ func (e *fuzzExpr) render(minPrec int) string {
 		left, right := p, p+1
 		if p == 5 {
 			left++
-		}
-		if e.op == "//" {
-			left++ // Known: 8 * 3 // 4 is read as 8 * (3 // 4)
 		}
 		if e.op == "and" || e.op == "or" {
 			right = p

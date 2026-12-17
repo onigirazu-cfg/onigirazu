@@ -103,7 +103,7 @@ func blockDomain(t *testing.T, content string, blocks ...string) {
 
 // runBlock takes the file from the capture and the new text from the diff of
 // check mode: a real file costs several processes per input
-func runBlock(t *testing.T, content, block, state string) (string, bool) {
+func runBlock(t *testing.T, content string, block any, state string) (string, bool) {
 	t.Helper()
 	const path = "/fuzz/target"
 	result, err := NewBlockinfileModule().Execute(t.Context(), types.Host{Name: "h", Address: "localhost"}, map[string]any{
@@ -125,7 +125,7 @@ func runBlock(t *testing.T, content, block, state string) (string, bool) {
 func present(t *testing.T, content, block string) string {
 	t.Helper()
 	got, _ := runBlock(t, content, block, "present")
-	want := "\n" + beginMarker + "\n" + strings.TrimRight(block, "\n") + "\n" + endMarker + "\n"
+	want := "\n" + beginMarker + "\n" + strings.TrimSuffix(block, "\n") + "\n" + endMarker + "\n"
 	require.Equal(t, 1, strings.Count("\n"+got+"\n", want), "block %q, file %q", block, got)
 	again, changed := runBlock(t, got, block, "present")
 	require.False(t, changed, "second run gave %q", again)
@@ -143,10 +143,10 @@ func FuzzBlockinfile(f *testing.F) {
 		require.Equal(t, present(t, content, second), got)
 		restored, changed := runBlock(t, got, second, "absent")
 		require.True(t, changed)
-		// Known: absent leaves one more newline at the end
-		if strings.TrimRight(restored, "\n") != strings.TrimRight(content, "\n") {
-			t.Fatalf("absent returned %q, want %q with at most a missing final newline added", restored, content)
+		if content != "" && !strings.HasSuffix(content, "\n") {
+			content += "\n"
 		}
+		require.Equal(t, content, restored)
 	})
 }
 
@@ -159,8 +159,9 @@ func FuzzBlockinfileStrayMarker(f *testing.F) {
 		blockDomain(t, content, first, second)
 		lines := fileLines(content)
 		lines = slices.Insert(lines, int(at)%(len(lines)+1), endMarker)
-		present(t, strings.Join(lines, "\n")+"\n", first)
-		_ = second // Known: the block is not updated
+		content = strings.Join(lines, "\n") + "\n"
+		got := present(t, present(t, content, first), second)
+		require.Equal(t, present(t, content, second), got)
 	})
 }
 
@@ -175,10 +176,6 @@ func FuzzLineinfile(f *testing.F) {
 			t.Skip()
 		}
 		lines := fileLines(content)
-		// Known: lines are compared without their indentation
-		if slices.ContainsFunc(lines, func(l string) bool { return l != line && strings.TrimSpace(l) == strings.TrimSpace(line) }) {
-			t.Skip()
-		}
 		a, b := "EOF", ""
 		if !after {
 			a, b = "", "BOF"

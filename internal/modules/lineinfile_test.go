@@ -3,6 +3,8 @@ package modules
 import (
 	"context"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -772,5 +774,33 @@ func TestLineinfileAbsentWithRegexpOnly(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestLineinfileExactMatch(t *testing.T) {
+	m := NewLineinfileModule()
+	miss := regexp.MustCompile("^other$")
+	for _, tc := range []struct {
+		in       string
+		re       *regexp.Regexp
+		backrefs bool
+		want     []string
+	}{
+		{"  foo", nil, false, []string{"  foo", "foo"}},
+		{"foo ", nil, false, []string{"foo ", "foo"}},
+		{"foo\r", nil, false, []string{"foo\r"}},
+		{"  foo", regexp.MustCompile("foo"), false, []string{"foo"}},
+		{"foo", miss, false, []string{"foo"}},
+		{"foo", miss, true, []string{"foo"}},
+		{"bar", miss, true, []string{"bar"}},
+	} {
+		got, changed, err := m.ensureLine([]string{tc.in}, "foo", tc.re, "", "", false, tc.backrefs)
+		if err != nil || !slices.Equal(got, tc.want) || changed == slices.Equal([]string{tc.in}, tc.want) {
+			t.Errorf("%q %v: got %q changed=%t err=%v", tc.in, tc.re, got, changed, err)
+		}
+	}
+	got, changed := m.removeLines([]string{"  foo", "foo ", "foo\r", "foo"}, "foo\r\n", nil)
+	if !changed || !slices.Equal(got, []string{"  foo", "foo "}) {
+		t.Errorf("remaining %q", got)
 	}
 }

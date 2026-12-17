@@ -42,6 +42,12 @@ the docker-test-lab VM. A case is a plain Ansible playbook for `hosts: all`; wri
   in Ansible (the number 80, written as `80` without the newline); onigirazu keeps the text.
 - `file: state=touch` on an existing file: Ansible reports changed every run (times move); onigirazu
   reports ok, so a second run and drift checks stay clean. The case uses `preserve` for both times.
+- `blockinfile` accepts markers with a CRLF ending, or an `END` marker on a last line without a newline;
+  Ansible does not see them and adds a second block. Without a block to remove, onigirazu leaves a file
+  that does not end in a newline alone; Ansible adds the newline and reports changed.
+- `lineinfile` with a newline at the end of `line` (`line: |`): onigirazu finds the line on the next run;
+  Ansible never does and adds it every time. With `firstmatch` and `insertafter`, Ansible adds the line
+  after the match even if it stands further down; onigirazu leaves the file as it is.
 
 ## Real roles on real VMs
 

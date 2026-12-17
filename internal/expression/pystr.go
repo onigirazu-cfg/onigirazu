@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/onigirazu-cfg/onigirazu/pkg/utils"
 )
 
 // PyStr is Python's str() of a value: what Jinja prints for {{ x }} inside
@@ -29,7 +31,7 @@ func pyRepr(v interface{}) string {
 	case nil:
 		return "None"
 	case string:
-		return pyQuote(x)
+		return utils.PyQuote(x)
 	case bool:
 		if x {
 			return "True"
@@ -85,38 +87,6 @@ func pyFloat(f float64) string {
 		s += ".0"
 	}
 	return s
-}
-
-// pyQuote is repr() of a string: single quotes unless the string has a single
-// quote and no double quote
-func pyQuote(s string) string {
-	q := byte('\'')
-	if strings.Contains(s, "'") && !strings.Contains(s, `"`) {
-		q = '"'
-	}
-	var b strings.Builder
-	b.WriteByte(q)
-	for _, r := range s {
-		switch {
-		case r == '\\':
-			b.WriteString(`\\`)
-		case r == rune(q):
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, `\x%02x`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte(q)
-	return b.String()
 }
 
 // pyJSON is Python's json.dumps as Ansible's to_json/to_nice_json call it:

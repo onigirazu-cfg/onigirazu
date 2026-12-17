@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -69,8 +70,9 @@ func (m *BlockinfileModule) Execute(ctx context.Context, host types.Host, args m
 
 	block := ""
 	if blockVal, exists := args["block"]; exists {
-		if blockStr, ok := blockVal.(string); ok {
-			block = blockStr
+		// a number or a boolean is text, as in Ansible: an empty block removes the block
+		if blockVal != nil {
+			block = expression.PyStr(blockVal)
 		}
 	}
 
@@ -127,69 +129,14 @@ func (m *BlockinfileModule) Execute(ctx context.Context, host types.Host, args m
 		return result, nil
 	}
 	fileContent := string(data)
-	// A YAML "|" block ends with a newline; the markers add their own
-	block = strings.TrimRight(block, "\n")
-
-	// Create marker patterns
-	markerBegin := strings.ReplaceAll(marker, "{mark}", "BEGIN")
-	markerEnd := strings.ReplaceAll(marker, "{mark}", "END")
-
-	// Process content based on state
-	newContent := fileContent
-	blockBeginPattern := regexp.MustCompile("(?m)^.*" + regexp.QuoteMeta(markerBegin) + ".*$")
-	blockEndPattern := regexp.MustCompile("(?m)^.*" + regexp.QuoteMeta(markerEnd) + ".*$")
-
-	if state == "present" {
-		// Check if block already exists
-		if blockBeginPattern.MatchString(fileContent) {
-			// Replace existing block
-			// Find positions of markers
-			beginIdx := blockBeginPattern.FindStringIndex(fileContent)
-			endIdx := blockEndPattern.FindStringIndex(fileContent)
-
-			if beginIdx != nil && endIdx != nil && beginIdx[0] < endIdx[0] {
-				// Replace content between markers
-				newBlockContent := fmt.Sprintf("%s\n%s\n%s", markerBegin, block, markerEnd)
-				newContent = fileContent[:beginIdx[0]] + newBlockContent + fileContent[endIdx[1]:]
-
-				if newContent != fileContent {
-					result.Changed = true
-				}
-			}
-		} else {
-			// Add new block at the insertafter/insertbefore position
-			var lines []string
-			if fileContent != "" {
-				lines = strings.Split(strings.TrimSuffix(fileContent, "\n"), "\n")
-			}
-			at, err := anchorIndex(lines, insertAfter, insertBefore, getBoolArg(args, "firstmatch", false))
-			if err != nil {
-				result.Success = false
-				result.Error = err.Error()
-				result.Duration = time.Since(startTime)
-				return result, nil
-			}
-			blockLines := append([]string{markerBegin}, strings.Split(block, "\n")...)
-			blockLines = append(blockLines, markerEnd)
-			newLines := append(append(append([]string{}, lines[:at]...), blockLines...), lines[at:]...)
-			newContent = strings.Join(newLines, "\n") + "\n"
-		}
-	} else if state == "absent" {
-		// Remove block
-		if blockBeginPattern.MatchString(fileContent) {
-			beginIdx := blockBeginPattern.FindStringIndex(fileContent)
-			endIdx := blockEndPattern.FindStringIndex(fileContent)
-
-			if beginIdx != nil && endIdx != nil && beginIdx[0] < endIdx[0] {
-				newContent = fileContent[:beginIdx[0]] + fileContent[endIdx[1]:]
-				// Remove trailing newline if it's there
-				newContent = strings.TrimSuffix(newContent, "\n") + "\n"
-				result.Changed = true
-			}
-		}
+	newContent, err := editBlock(fileContent, block, marker, state, insertAfter, insertBefore, getBoolArg(args, "firstmatch", false))
+	if err != nil {
+		result.Success = false
+		result.Error = err.Error()
+		result.Duration = time.Since(startTime)
+		return result, nil
 	}
-
-	result.Changed = newContent != fileContent
+	result.Changed = newContent != fileContent || !fileExists && state == "present"
 	addDiff(args, &result, filePath, fileContent, newContent)
 
 	// Write on the target host only if something changed; check mode stops here
@@ -239,4 +186,67 @@ func (m *BlockinfileModule) Validate(args map[string]interface{}) error {
 	}
 
 	return nil
+}
+
+// editBlock returns the text of the file with the block put in or taken out, as
+// ansible-core does: the last marker of each kind counts, and a block without
+// both markers is not a block
+func editBlock(text, block, marker, state, after, before string, first bool) (string, error) {
+	if state != "present" && state != "absent" {
+		return "", fmt.Errorf("state must be 'present' or 'absent', got %q", state)
+	}
+	begin := strings.ReplaceAll(marker, "{mark}", "BEGIN")
+	end := strings.ReplaceAll(marker, "{mark}", "END")
+	lines := slices.Collect(strings.Lines(text))
+	find := func(isMarker func(line, marker string) bool) (int, int) {
+		n0, n1 := -1, -1
+		for i, line := range lines {
+			if isMarker(line, begin) {
+				n0 = i
+			}
+			if isMarker(line, end) {
+				n1 = i
+			}
+		}
+		return n0, n1
+	}
+	n0, n1 := find(func(line, marker string) bool { return line == marker+"\n" })
+	if n0 < 0 || n1 < 0 {
+		// Ansible does not see markers with CRLF or at the end of a file without
+		// a newline, and adds a second block; they count here, but only in order
+		n0, n1 = find(func(line, marker string) bool { return line == marker || line == marker+"\r\n" || line == marker+"\n" })
+		if n1 < n0 {
+			n0 = -1
+		}
+	}
+	insert := state == "present" && block != ""
+	if n0 >= 0 && n1 >= 0 {
+		if n1 < n0 {
+			n0, n1 = n1, n0
+		}
+		lines = slices.Delete(lines, n0, n1+1)
+	} else {
+		if !insert {
+			return text, nil
+		}
+		plain := make([]string, len(lines))
+		for i, line := range lines {
+			plain[i] = strings.TrimSuffix(line, "\n")
+		}
+		var err error
+		n0, err = anchorIndex(plain, after, before, first)
+		if err != nil {
+			return "", err
+		}
+	}
+	if insert {
+		if n0 > 0 && !strings.HasSuffix(lines[n0-1], "\n") {
+			lines[n0-1] += "\n"
+		}
+		if !strings.HasSuffix(block, "\n") {
+			block += "\n"
+		}
+		lines = slices.Insert(lines, n0, begin+"\n", block, end+"\n")
+	}
+	return strings.Join(lines, ""), nil
 }

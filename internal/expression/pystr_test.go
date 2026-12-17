@@ -63,3 +63,15 @@ func TestPyJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestPyStrEscapes(t *testing.T) {
+	for in, want := range map[string]string{
+		`m"int\leaf`:                            `['m"int\\leaf']`,
+		"a'b":                                   `["a'b"]`,
+		" \n\r\t\x00\x7f\u00a0\u200b\U000e0001": `[' \n\r\t\x00\x7f\xa0\u200b\U000e0001']`,
+	} {
+		if got := PyStr([]any{in}); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/expr-lang/expr/ast"
 )
 
 // jinjaMul is Jinja's *: a string or list times a number repeats it,
@@ -64,39 +66,41 @@ func jinjaFloorDiv(a, b interface{}) (interface{}, error) {
 	return math.Floor(af / bf), nil
 }
 
-// floorDivToCalls turns a // b into jinja_floordiv(a, b): expr reads // as a
-// comment and would drop the rest of the expression. Operands are names with
-// attributes, indexes and calls, numbers, or parenthesized expressions.
-func floorDivToCalls(s string) string {
+// Give // the parser's multiplication precedence without starting a comment.
+func markFloorDiv(s string) string {
+	var b strings.Builder
 	for {
 		i := indexOutsideQuotes(s, "//")
 		if i < 0 {
-			return s
-		}
-		end := i
-		for end > 0 && s[end-1] == ' ' {
-			end--
-		}
-		start := fdOperandStart(s, end)
-		// a unary minus belongs to the operand: -7 // 2 is (-7) // 2
-		if start > 0 && s[start-1] == '-' {
-			k := start - 1
-			for k > 0 && s[k-1] == ' ' {
-				k--
+			if b.Len() == 0 {
+				return s
 			}
-			if k == 0 || strings.ContainsRune("(,[+-*/%=<>!", rune(s[k-1])) {
-				start--
-			}
+			b.WriteString(s)
+			return b.String()
 		}
-		r := i + 2
-		for r < len(s) && s[r] == ' ' {
-			r++
+		b.WriteString(s[:i])
+		b.WriteString(" * jinja_fd * ")
+		s = s[i+2:]
+	}
+}
+
+type floorDivPatch struct{ pending int }
+
+func (p *floorDivPatch) Visit(node *ast.Node) {
+	switch n := (*node).(type) {
+	case *ast.IdentifierNode:
+		if n.Value == "jinja_fd" {
+			p.pending++
 		}
-		rend := fdOperandEnd(s, r)
-		if start == end || r == rend {
-			return s // not an operator we understand; leave it to fail
+	case *ast.BinaryNode:
+		left, ok := n.Left.(*ast.BinaryNode)
+		if n.Operator != "*" || !ok || left.Operator != "*" {
+			return
 		}
-		s = s[:start] + "jinja_floordiv(" + s[start:end] + ", " + s[r:rend] + ")" + s[rend:]
+		if id, ok := left.Right.(*ast.IdentifierNode); ok && id.Value == "jinja_fd" {
+			p.pending--
+			ast.Patch(node, callNode("jinja_floordiv", left.Left, n.Right))
+		}
 	}
 }
 
@@ -118,79 +122,6 @@ func indexOutsideQuotes(s, sub string) int {
 		}
 	}
 	return -1
-}
-
-func isOperandChar(c byte) bool {
-	return c == '_' || c == '.' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
-}
-
-// fdOperandStart scans back from end over one operand
-func fdOperandStart(s string, end int) int {
-	j := end
-	for j > 0 {
-		switch c := s[j-1]; {
-		case c == ')' || c == ']':
-			j = matchBack(s, j-1)
-		case isOperandChar(c):
-			j--
-		default:
-			return j
-		}
-	}
-	return j
-}
-
-// fdOperandEnd scans forward from start over one operand
-func fdOperandEnd(s string, start int) int {
-	j := start
-	if j < len(s) && s[j] == '-' {
-		j++
-	}
-	for j < len(s) {
-		switch c := s[j]; {
-		case c == '(' || c == '[':
-			j = matchForward(s, j) + 1
-		case isOperandChar(c):
-			j++
-		default:
-			return j
-		}
-	}
-	return j
-}
-
-func matchBack(s string, close int) int {
-	open := map[byte]byte{')': '(', ']': '['}[s[close]]
-	depth := 0
-	for k := close; k >= 0; k-- {
-		switch s[k] {
-		case s[close]:
-			depth++
-		case open:
-			depth--
-			if depth == 0 {
-				return k
-			}
-		}
-	}
-	return 0
-}
-
-func matchForward(s string, open int) int {
-	closeCh := map[byte]byte{'(': ')', '[': ']'}[s[open]]
-	depth := 0
-	for k := open; k < len(s); k++ {
-		switch s[k] {
-		case s[open]:
-			depth++
-		case closeCh:
-			depth--
-			if depth == 0 {
-				return k
-			}
-		}
-	}
-	return len(s) - 1
 }
 
 // keepUnknownEscapes doubles a backslash inside a string literal unless it

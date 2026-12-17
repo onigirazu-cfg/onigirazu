@@ -21,8 +21,7 @@ func seedSecrets(f *testing.F) {
 
 func redactText(t *testing.T, secret string) string {
 	// Nonblank UTF-8 of 4–4096 bytes, excluding the delimiters and mask.
-	// Known: DEL is \u007f in to_json, a form that is not registered.
-	if len(secret) < 4 || len(secret) > 4096 || !utf8.ValidString(secret) || strings.TrimSpace(secret) == "" || strings.ContainsAny(secret, "()*\x7f") {
+	if len(secret) < 4 || len(secret) > 4096 || !utf8.ValidString(secret) || strings.TrimSpace(secret) == "" || strings.ContainsAny(secret, "()*") {
 		t.Skip()
 	}
 	logger.Redact(secret)
@@ -50,14 +49,17 @@ func FuzzRedactRendered(f *testing.F) {
 		check("JSON without HTML escaping", buf.String())
 		check("fmt %q", fmt.Sprintf("%q", text))
 		v := map[string]any{"k": text}
-		// Known: the repr form of a secret is not registered
-		if repr := expression.PyStr(v); !strings.Contains(repr, `\`) {
-			check("PyStr", repr)
-		}
+		check("PyStr", expression.PyStr(v))
 		for _, expr := range []string{"v | to_json", "v | to_nice_json"} {
 			got, err := expression.Eval(expr, map[string]any{"v": v})
 			require.NoError(t, err, expr)
 			check(expr, got.(string))
+		}
+		// YAML writes a value with line breaks as an indented block
+		if !strings.ContainsAny(secret, "\r\n\u0085\u2028\u2029") {
+			got, err := expression.Eval("v | to_nice_yaml", map[string]any{"v": v})
+			require.NoError(t, err)
+			check("to_nice_yaml", got.(string))
 		}
 	})
 }

@@ -64,25 +64,13 @@ func operandStart(s string, end int) int {
 	return 0
 }
 
-// callEnd returns the index after the ")" matching the "(" at s[open]
+// callEnd returns the index after the matching ")" or -1 for an unclosed call.
 func callEnd(s string, open int) int {
-	depth := 0
-	for i := open; i < len(s); i++ {
-		switch s[i] {
-		case '\'', '"':
-			q := s[i]
-			for i++; i < len(s) && (s[i] != q || s[i-1] == '\\'); i++ {
-			}
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				return i + 1
-			}
-		}
+	end := closingBracket(s, open)
+	if end < 0 || s[end] != ')' {
+		return -1
 	}
-	return len(s)
+	return end + 1
 }
 
 // nextOutsideQuotes finds the first occurrence of sep outside quotes at or
@@ -124,6 +112,9 @@ func readName(s string, pos int) (string, string, int) {
 	args := ""
 	if pos < len(s) && s[pos] == '(' {
 		end := callEnd(s, pos)
+		if end < 0 {
+			return "", "", pos
+		}
 		args = strings.TrimSpace(s[pos+1 : end-1])
 		pos = end
 	}
@@ -170,7 +161,7 @@ func bareTestArgument(s string, pos int) (string, int) {
 	case c == '\'' || c == '"':
 		pos++
 		for pos < len(s) && s[pos] != c {
-			if s[pos] == '\\' {
+			if s[pos] == '\\' && pos+1 < len(s) {
 				pos++
 			}
 			pos++
