@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Static and dynamic `setup` and `gather_facts` honor `delegate_to` and `delegate_facts`. Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.
+- Connection settings follow chains of definitions from `apply -e` and configured serve variables. Extra variables override computed values such as `group_names` even with task variables.
+- Go template fields can read a valid map entry alongside a failing one, and `index . .target` resolves deferred values. A playbook definition can select a dotted or indexed path for `debug.var`.
+
 - `hostvars` resolves each host's definitions on demand at task start, including the current host. Task variables can override `group_names` and `inventory_hostname`, while `groups` retains inventory membership.
 - `changed_when` and `failed_when` evaluate aliases after the action, so file lookups see its writes.
 - Self-referential task variables report a cycle even when inventory defines the same name.

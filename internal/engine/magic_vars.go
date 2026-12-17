@@ -63,6 +63,8 @@ func localFacts(local map[string]interface{}) map[string]interface{} {
 // The task shares only immutable inventory definitions. Writes save the
 // previous runtime layer under the engine lock, even after the first read.
 type taskInventory struct {
+	firstHost     string
+	addHost       bool
 	before, facts map[string]map[string]any
 	capture       func()
 	hosts         map[string]*types.Host
@@ -293,6 +295,11 @@ func (e *ExecutionEngine) addMagicVars(vars map[string]interface{}) {
 	vars["ansible_play_batch"] = batch
 	vars["ansible_play_hosts"] = batch
 	vars["play_hosts"] = batch // the old name, still set by Ansible
+	for name, value := range e.extraVars {
+		if notLazy[name] {
+			vars[name] = value
+		}
+	}
 }
 
 // magicLists caches the play host lists of the magic variables: built for

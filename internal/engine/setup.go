@@ -12,29 +12,33 @@ import (
 
 // runSetup gathers the facts of a host again (setup, gather_facts): the
 // host's variables get them, and the result holds the ones filter selects
-func (e *ExecutionEngine) runSetup(ctx context.Context, task *types.Task, host *types.Host,
+func (e *ExecutionEngine) runSetup(ctx context.Context, task *types.Task, host *types.Host, target types.Host,
 	args map[string]interface{}, playResult *types.PlayResult) error {
 	start := time.Now()
 	result := types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module,
 		Success: true, Timestamp: start, Output: map[string]interface{}{}}
 	factPath, _ := args["fact_path"].(string)
-	sf, err := e.factsGatherer.Regather(ctx, *host, factPath)
+	sf, err := e.factsGatherer.Regather(ctx, target, factPath)
 	if err != nil {
 		result.Success, result.Failed = false, true
 		result.Error = fmt.Sprintf("failed to gather facts: %v", err)
 	} else {
-		facts := hostFacts(*host, sf)
+		facts := hostFacts(target, sf)
+		owner := host.Name
+		if task.DelegateFacts {
+			owner = target.Name
+		}
 		if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok {
 			e.mutex.Lock()
-			if _, saved := view.facts[host.Name]; !saved && view.before != nil {
+			if _, saved := view.facts[owner]; !saved && view.before != nil {
 				if view.facts == nil {
 					view.facts = map[string]map[string]any{}
 				}
-				view.facts[host.Name], _ = e.hostFactsOf(host.Name)
+				view.facts[owner], _ = e.hostFactsOf(owner)
 			}
 			e.mutex.Unlock()
 		}
-		e.setFacts(host.Name, facts)
+		e.setFacts(owner, facts)
 		result.Output["ansible_facts"] = filterFacts(facts, factFilters(args["filter"]))
 	}
 	result.Duration = time.Since(start)

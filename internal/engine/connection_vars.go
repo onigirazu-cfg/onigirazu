@@ -17,7 +17,7 @@ import (
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
-	ctx = e.lazyHostContext(ctx, &host, vars, playVars)
+	ctx = e.lazyVariables(ctx, &host, vars, true, playVars)
 	if pending := expression.Scope(ctx); len(pending) > 0 {
 		vars = e.mergeVariables(vars, pending)
 	}
@@ -28,7 +28,7 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 			for _, layer := range []map[string]interface{}{e.extraVars, vars} {
 				for _, name := range names {
 					if v, ok := layer[name]; ok && v != nil {
-						return name, v
+						return name, vars[name]
 					}
 				}
 			}
@@ -42,12 +42,8 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 				}
 				return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, err)
 			}
-			if _, cli := e.extraVars[name]; cli && !e.jobData[name] && hasTemplate(v) {
-				value, err := e.renderEvaluation(ctx, fmt.Sprint(v), vars)
-				if err != nil && secret {
-					err = fmt.Errorf("host %s: %s: template rendering failed", host.Name, name)
-				}
-				return strings.TrimSpace(value), name, true, err
+			if raw, cli := e.extraVars[name]; cli && !e.jobData[name] && hasTemplate(raw) {
+				return strings.TrimSpace(fmt.Sprint(value)), name, true, nil
 			}
 			return fmt.Sprint(value), name, true, nil
 		}

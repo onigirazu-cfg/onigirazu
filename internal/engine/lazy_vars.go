@@ -29,6 +29,10 @@ func AdhocVariables(ctx context.Context, templates interfaces.TemplateEngine, in
 // Keep original definitions separate from data. A task may override
 // inventory, including a value supplied by add_host.
 func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, vars map[string]any, definitions ...map[string]any) context.Context {
+	return e.lazyVariables(ctx, h, vars, false, definitions...)
+}
+
+func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars map[string]any, connection bool, definitions ...map[string]any) context.Context {
 	host := h.Name
 	var play, task map[string]any
 	if len(definitions) > 0 {
@@ -65,7 +69,15 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 	for name, value := range vars {
 		_, extra := e.extraVars[name]
 		_, local := task[name]
-		if extra || (notLazy[name] && !(local && name == "inventory_hostname")) || loopData[name] {
+		if extra {
+			// Only connection resolution treats controller overrides as definitions.
+			if connection && !e.jobData[name] && hasTemplate(value) {
+				pending[name] = value
+				delete(vars, name)
+			}
+			continue
+		}
+		if (notLazy[name] && !(local && name == "inventory_hostname")) || loopData[name] {
 			continue
 		}
 		stored, runtime := e.hostVars[host][name]
@@ -103,11 +115,16 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 	needsBinding := len(pending) > 0
 	ctx = expression.WithDefinitions(expression.WithScope(ctx, pending), sources)
 	if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok {
-		delete(vars, "hostvars")
-		delete(vars, "groups")
-		pending["hostvars"] = e.hostMap(ctx, view)
-		pending["groups"] = expression.Deferred("groups", func() (any, error) { view.capture(); return view.groups, nil })
-		if _, local := task["group_names"]; !local {
+		if _, extra := e.extraVars["hostvars"]; !extra {
+			delete(vars, "hostvars")
+			pending["hostvars"] = e.hostMap(ctx, view)
+		}
+		if _, extra := e.extraVars["groups"]; !extra {
+			delete(vars, "groups")
+			pending["groups"] = expression.Deferred("groups", func() (any, error) { view.capture(); return view.groups, nil })
+		}
+		_, extra := e.extraVars["group_names"]
+		if _, local := task["group_names"]; !local && !extra {
 			names := vars["group_names"]
 			delete(vars, "group_names")
 			pending["group_names"] = expression.Deferred("group_names", func() (any, error) {

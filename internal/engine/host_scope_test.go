@@ -10,6 +10,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestHostScope(t *testing.T) {
@@ -180,4 +181,133 @@ func TestHostScopeActionLine(t *testing.T) {
 	require.Equal(t, "present example.com", string(got))
 	e.setHostVar(h.Name, "aa", "var=color")
 	require.Error(t, e.executeTaskOnHost(t.Context(), &task, &h, map[string]any{"an": "debug", "color": "blue"}, &types.PlayResult{}))
+}
+
+func TestDelegatedFactActions(t *testing.T) {
+	for _, tc := range []struct {
+		source, module string
+		delegate       bool
+	}{
+		{"setup: {}", "setup", false},
+		{"gather_facts: {}", "gather_facts", true},
+		{"action: {module: '{{ selector }}'}", "setup", true},
+		{"action: '{{ selector }}'", "gather_facts", false},
+		{"action: '{{ selector }} {{ options }}'", "setup", true},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			e, _ := becomeExprEngine(t)
+			inv := inventory.NewManager(nil, e.logger, nil)
+			e.inventoryMgr = inv
+			const a, b = "a.example.com", "b.example.com"
+			require.NoError(t, inv.AddHost(b, map[string]any{"ansible_connection": "local"}, nil))
+			h := types.Host{Name: a, Vars: map[string]any{"ansible_connection": "local"}}
+			var task types.Task
+			require.NoError(t, yaml.Unmarshal([]byte(fmt.Sprintf("%s\ndelegate_to: %s\ndelegate_facts: %t\nregister: result", tc.source, b, tc.delegate)), &task))
+			require.NoError(t, e.executeTask(t.Context(), &task, []types.Host{h}, map[string]any{"selector": tc.module, "options": "filter=ansible_kernel"}, &types.PlayResult{}))
+			owner, other := a, b
+			if tc.delegate {
+				owner, other = b, a
+			}
+			facts, _ := e.hostFactsOf(owner)
+			require.Equal(t, b, facts["onigirazu_hostname"])
+			_, ok := e.hostFactsOf(other)
+			require.False(t, ok)
+			require.Nil(t, e.getHostVar(other, "ansible_facts"))
+			require.NotNil(t, e.getHostVar(a, "result"))
+		})
+	}
+}
+
+func TestExtraMagicPrecedence(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	inv := inventory.NewManager(nil, e.logger, nil)
+	e.inventoryMgr = inv
+	require.NoError(t, inv.AddHost("example.com", nil, nil))
+	hosts, err := inv.GetHosts("all")
+	require.NoError(t, err)
+	e.limit = "all"
+	e.extraVars = map[string]any{"group_names": "extra"}
+	for name := range notLazy {
+		e.extraVars[name] = "extra"
+	}
+	for _, local := range []map[string]any{nil, {"group_names": "task", "other": 1}} {
+		for name := range e.extraVars {
+			task := types.Task{Module: "set_fact", Vars: local, Args: map[string]any{"seen": "{{ " + name + " }}"}}
+			require.NoError(t, e.executeTask(t.Context(), &task, hosts, nil, &types.PlayResult{}))
+			if got := e.getHostVar("example.com", "seen"); got != "extra" {
+				t.Errorf("%s with %v = %v", name, local, got)
+			}
+		}
+	}
+}
+
+func TestFallbackLazyEntries(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]any{"settings": map[string]any{"good": "ok", "bad": "{{ missing_sibling }}"}, "target": "greeting", "greeting": "{{ suffix }}", "suffix": "hello"}
+	ctx := e.lazyHostContext(t.Context(), &types.Host{Name: "example.com"}, v)
+	for code, want := range map[string]string{"{{ .settings.good }}": "ok", "{{ index . .target }}": "hello", "{{ upper .settings.good }}": "OK", `{{ index .settings "good" }}`: "ok"} {
+		got, err := e.renderEvaluation(ctx, code, v)
+		if err != nil || got != want {
+			t.Errorf("%s = %q, %v", code, got, err)
+		}
+	}
+	_, err := e.renderEvaluation(ctx, "{{ .settings.bad }}", v)
+	require.ErrorContains(t, err, "missing_sibling")
+}
+
+func TestIndirectDebugPaths(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	h := types.Host{Name: "example.com"}
+	task := types.Task{Module: "debug", Args: map[string]any{"var": "{{ debug_key }}"}}
+	vars := map[string]any{"settings": map[string]any{"foo": []any{"ok"}}}
+	for _, path := range []string{"settings.foo", "settings['foo'][0]"} {
+		vars["debug_key"] = path
+		r := &types.PlayResult{}
+		require.NoError(t, e.executeTaskOnHost(t.Context(), &task, &h, vars, r))
+		want := any("ok")
+		if path == "settings.foo" {
+			want = []any{"ok"}
+		}
+		require.Equal(t, want, r.Hosts[0].Tasks[0].Output[path])
+	}
+	e.setHostVar(h.Name, "debug_key", "settings.foo")
+	require.Error(t, e.executeTaskOnHost(t.Context(), &task, &h, vars, &types.PlayResult{}))
+}
+
+func TestDynamicBatchActions(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	inv := inventory.NewManager(nil, e.logger, nil)
+	e.inventoryMgr = inv
+	hosts := []types.Host{{Name: "a.example.com"}, {Name: "b.example.com"}}
+	task := types.Task{Module: types.DynamicAction, Args: map[string]any{"_module": "{{ selector }}", "name": "new-{{ inventory_hostname }}"}, Register: "created", Serial: true}
+	require.NoError(t, e.executeTask(t.Context(), &task, hosts, map[string]any{"selector": "add_host"}, &types.PlayResult{}))
+	all, err := inv.GetHosts("all")
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, "new-a.example.com", all[0].Name)
+	require.Equal(t, e.getHostVar(hosts[0].Name, "created"), e.getHostVar(hosts[1].Name, "created"))
+
+	// A different action on the second host must keep its own result.
+	hosts[1].Vars = map[string]any{"selector": "set_fact"}
+	require.NoError(t, e.executeTask(t.Context(), &task, hosts, map[string]any{"selector": "add_host"}, &types.PlayResult{}))
+	require.Contains(t, e.getHostVar(hosts[1].Name, "created"), "onigirazu_facts")
+	task.Loop = &types.Loop{Items: []any{"one", "two"}}
+	require.NoError(t, e.executeTask(t.Context(), &task, hosts, map[string]any{"selector": "add_host"}, &types.PlayResult{}))
+	got := e.getHostVar(hosts[1].Name, "created").(map[string]any)["results"].([]any)
+	require.Len(t, got, 2)
+	require.Contains(t, got[0], "onigirazu_facts")
+	hosts[1].Vars = nil
+	require.NoError(t, e.executeTask(t.Context(), &task, hosts, map[string]any{"selector": "add_host"}, &types.PlayResult{}))
+	require.Equal(t, e.getHostVar(hosts[0].Name, "created"), e.getHostVar(hosts[1].Name, "created"))
+}
+
+func TestDynamicMetaFlush(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	hosts := []types.Host{{Name: "example.com"}}
+	handler := types.Task{Name: "save", Module: types.DynamicAction, Args: map[string]any{"_module": "{{ selector }}", "ran": true}}
+	e.startPlayHandlers(hosts, []types.Task{handler}, map[string]any{"selector": "set_fact"})
+	e.notifyHandlers([]string{"save"}, hosts[0].Name)
+	task := types.Task{Module: types.DynamicAction, Args: map[string]any{"_action": "{{ selector }} flush_handlers"}}
+	require.NoError(t, e.executeTask(t.Context(), &task, hosts, map[string]any{"selector": "meta"}, &types.PlayResult{}))
+	require.Equal(t, true, e.getHostVar(hosts[0].Name, "ran"))
 }

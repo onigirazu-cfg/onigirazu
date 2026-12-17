@@ -1154,7 +1154,10 @@ func (e *ExecutionEngine) executeTaskList(ctx context.Context, tasks []types.Tas
 // executeTask executes a single task on multiple hosts
 func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hosts []types.Host,
 	variables map[string]interface{}, playResult *types.PlayResult) error {
-	if task.Module == "meta" && metaAction(task) == "flush_handlers" {
+	// Static batch shortcuts. Dynamic actions make these decisions after
+	// rendering the selector in the host or loop item's scope.
+	dynamic := task.Module == types.DynamicAction
+	if !dynamic && task.Module == "meta" && metaAction(task) == "flush_handlers" {
 		return e.flushHandlers(ctx, hosts, playResult)
 	}
 	// import_role passes run_once on to each task of the role, like any
@@ -1196,7 +1199,7 @@ func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hos
 	// run_once: the first host runs it, the others get its registered result;
 	// add_host runs once per task (per loop item) whatever the hosts, as in
 	// Ansible
-	if (task.RunOnce || types.ShortModuleName(task.Module) == "add_host") && len(hosts) > 1 {
+	if (task.RunOnce || (!dynamic && types.ShortModuleName(task.Module) == "add_host")) && len(hosts) > 1 {
 		if err := e.executeTask(ctx, runOnceTask(task), hosts[:1], variables, playResult); err != nil {
 			return err
 		}
@@ -1214,13 +1217,13 @@ func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hos
 	}
 
 	ctx = e.taskInventory(ctx, variables)
+	view, _ := ctx.Value(inventoryKey{}).(*taskInventory)
 	// group_by and add_host can change inventory precedence mid-play.
 	// Retain the connection settings frozen at play start.
 	e.inventoryView.mu.Lock()
 	changed := e.inventoryView.changed
 	e.inventoryView.mu.Unlock()
 	if changed {
-		view, _ := ctx.Value(inventoryKey{}).(*taskInventory)
 		view.capture()
 		hosts = slices.Clone(hosts)
 		for i := range hosts {
@@ -1230,17 +1233,30 @@ func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hos
 		}
 	}
 
-	// Handle loops
-	if task.Loop != nil {
-		return e.executeTaskWithLoop(ctx, task, hosts, variables, playResult)
+	if dynamic && len(hosts) > 1 {
+		view.firstHost = hosts[0].Name
 	}
 
-	// Execute on hosts (serial or parallel based on configuration)
-	if task.Serial || len(hosts) == 1 {
-		return e.executeTaskSerial(ctx, task, hosts, variables, playResult)
-	} else {
-		return e.executeTaskParallel(ctx, task, hosts, variables, playResult)
+	var err error
+	switch {
+	case task.Loop != nil:
+		err = e.executeTaskWithLoop(ctx, task, hosts, variables, playResult)
+	case task.Serial || len(hosts) == 1:
+		err = e.executeTaskSerial(ctx, task, hosts, variables, playResult)
+	default:
+		err = e.executeTaskParallel(ctx, task, hosts, variables, playResult)
 	}
+	// Only the first host writes addHost. Wait for all workers and the
+	// complete loop result before sharing it with hosts that skipped it.
+	if err == nil && view.addHost && task.Register != "" {
+		value := e.getHostVar(hosts[0].Name, task.Register)
+		for _, h := range hosts[1:] {
+			if _, wrote := view.before[h.Name]; !wrote {
+				e.setHostVar(h.Name, task.Register, value)
+			}
+		}
+	}
+	return err
 }
 
 // executeTaskSerial executes a task on hosts serially
@@ -1363,10 +1379,6 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 	}
 
-	if task.Module == "meta" {
-		return e.runMeta(ctx, task, host, playResult)
-	}
-
 	become, err := e.resolveBecome(ctx, task, taskVars)
 	if err != nil {
 		return failed(err)
@@ -1379,11 +1391,39 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 	task = renderedTask
 	renderedArgs := task.Args
+	if task.Module == "add_host" {
+		if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok && view.firstHost != "" {
+			if host.Name != view.firstHost {
+				return nil
+			}
+			view.addHost = true
+		}
+	}
+	if task.Module == "meta" {
+		if metaAction(task) == "flush_handlers" {
+			return e.flushHandlers(ctx, []types.Host{*host}, playResult)
+		}
+		return e.runMeta(ctx, task, host, playResult)
+	}
+
 	resolveRoleSource(task.Module, renderedArgs)
+	// delegate_to: the module runs on another host with this host's variables;
+	// the result stays recorded for this host
+	target := *host
+	if task.DelegateTo != "" {
+		delegate, err := e.renderEvaluation(ctx, task.DelegateTo, taskVars)
+		if err != nil {
+			return failed(fmt.Errorf("delegate_to: %w", err))
+		}
+		target, err = e.delegateHost(ctx, strings.TrimSpace(delegate), variables)
+		if err != nil {
+			return failed(fmt.Errorf("delegate_to: %w", err))
+		}
+	}
+
 	if task.Module == "setup" || task.Module == "gather_facts" {
-		target := *host
 		target.Become, target.BecomeUser, target.BecomeMethod = become.Become, become.User, become.Method
-		return e.runSetup(ctx, task, &target, renderedArgs, playResult)
+		return e.runSetup(ctx, task, host, target, renderedArgs, playResult)
 	}
 
 	// Perform security validation
@@ -1472,20 +1512,6 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	e.metricsManager.IncrementTasksExecuted()
 	e.metricsManager.IncrementModuleUsage(task.Module)
 	taskStartTime := time.Now()
-
-	// delegate_to: the module runs on another host with this host's variables;
-	// the result stays recorded for this host
-	target := *host
-	if task.DelegateTo != "" {
-		delegate, err := e.renderEvaluation(ctx, task.DelegateTo, taskVars)
-		if err != nil {
-			return failed(fmt.Errorf("delegate_to: %w", err))
-		}
-		target, err = e.delegateHost(ctx, strings.TrimSpace(delegate), variables)
-		if err != nil {
-			return failed(fmt.Errorf("delegate_to: %w", err))
-		}
-	}
 
 	moduleCtx := ctx
 	module := types.ShortModuleName(strings.TrimSpace(task.Module))
@@ -1810,7 +1836,8 @@ func (e *ExecutionEngine) finishTask(ctx context.Context, task *types.Task, host
 	}
 	// facts a module returns (win_disk_facts, bridged *_facts modules)
 	// become host variables, as in Ansible
-	if !real.Failed {
+	// Delegated setup already stored the complete facts on the delegate.
+	if !real.Failed && !(task.DelegateFacts && (task.Module == "setup" || task.Module == "gather_facts")) {
 		if facts, ok := real.Output["ansible_facts"].(map[string]interface{}); ok {
 			// under ansible_facts.<key> too (ansible_facts.packages)
 			all := map[string]interface{}{}
@@ -1911,7 +1938,10 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 		indexVar = "item_index"
 	}
 
-	ctx = modules.WithLoopProbes(ctx, e.prefetchLoop(ctx, task, host, variables, items, itemVar, indexVar))
+	// Dynamic selectors can vary per item, so there is no batch to prefetch.
+	if task.Module != types.DynamicAction {
+		ctx = modules.WithLoopProbes(ctx, e.prefetchLoop(ctx, task, host, variables, items, itemVar, indexVar))
+	}
 
 	results := make([]interface{}, 0, len(items))
 	changed, failed := false, false
@@ -1963,6 +1993,18 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 			taskCopy.Register = "_onigirazu_break_when"
 		}
 		err := e.executeTaskOnHost(ctx, &taskCopy, host, loopVars, playResult)
+		// A secondary host that skipped dynamic add_host has no item result.
+		// Never reuse a previous task's register while waiting for the batch.
+		if task.Module == types.DynamicAction && taskCopy.Register != "" && err == nil {
+			if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok && view.firstHost != "" && host.Name != view.firstHost {
+				e.mutex.RLock()
+				_, wrote := view.before[host.Name]
+				e.mutex.RUnlock()
+				if !wrote {
+					continue
+				}
+			}
+		}
 		var itemResult map[string]interface{}
 		if taskCopy.Register != "" {
 			itemResult, _ = e.getHostVar(host.Name, taskCopy.Register).(map[string]interface{})
@@ -2000,7 +2042,9 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 			break
 		}
 	}
-	register()
+	if len(items) == 0 || len(results) > 0 {
+		register()
+	}
 	return nil
 }
 

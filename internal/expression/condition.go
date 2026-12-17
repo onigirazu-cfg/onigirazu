@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -18,8 +17,6 @@ func WithDefinitions(ctx context.Context, sources map[string]interface{}) contex
 
 // ErrConditionSource distinguishes unsafe syntax from an ordinary evaluation failure.
 var ErrConditionSource = errors.New("drop the braces and use a bare expression")
-
-var variableName = regexp.MustCompile(`^[a-zA-Z_]\w*$`)
 
 // HasControlBlock ignores Jinja delimiters inside expression literals.
 func HasControlBlock(code string) bool { return indexOutsideQuotes(code, "{%") >= 0 }
@@ -50,10 +47,10 @@ func definition(ctx context.Context, path string) interface{} {
 	return follow(path)
 }
 
-// DebugName allows indirection only through a plain name in a definition.
+// DebugName allows indirection only through a literal path in a definition.
 func DebugName(ctx context.Context, code string) (string, error) {
 	if path, whole := Unwrap(code); whole {
-		if name, ok := definition(ctx, path).(string); ok && variableName.MatchString(name) {
+		if name, ok := definition(ctx, path).(string); ok && len(literalKeys(name)) != 0 {
 			return name, nil
 		}
 		return "", ErrConditionSource

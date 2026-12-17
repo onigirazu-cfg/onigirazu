@@ -250,7 +250,11 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	buf := bufferpool.GetBytesBuffer()
 	defer bufferpool.PutBytesBuffer(buf)
 
-	if err := tmpl.Execute(buf, fallbackVars(ctx, converted, variables)); err != nil {
+	fallback, lookupErr := fallbackVars(ctx, converted, variables)
+	if err := tmpl.Execute(buf, fallback); err != nil {
+		if lookupErr != nil {
+			return "", lookupErr
+		}
 		if exprErr != nil {
 			return "", exprErr
 		}
@@ -261,6 +265,9 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	// error, as Jinja does. default(...) and "is defined" still work.
 	out := buf.String()
 	if strings.Contains(out, noValue) && !strings.Contains(templateStr, noValue) {
+		if lookupErr != nil {
+			return "", lookupErr
+		}
 		return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
 	}
 	return restoreLoops(restoreBlocks(out, values), loops), nil
@@ -415,25 +422,71 @@ func exprBlockEnd(text string, from int) int {
 
 // text/template reads plain maps, including through index and control
 // tags. Expose only names present in the remaining Go template.
-var goName = regexp.MustCompile(`[a-zA-Z_]\w*`)
+var goRead = regexp.MustCompile(`\bindex\s+\.([\w.]*)\s+(?:"([^"]+)"|\.([\w.]+))|\.([a-zA-Z_]\w*(?:\.\w+)*)`)
 
-func fallbackVars(ctx context.Context, source string, vars map[string]any) map[string]any {
+func fallbackVars(ctx context.Context, source string, vars map[string]any) (map[string]any, error) {
 	pending := expression.Scope(ctx)
 	if len(pending) == 0 {
-		return vars
+		return vars, nil
 	}
 	out := maps.Clone(vars)
-	for _, name := range goName.FindAllString(source, -1) {
-		if _, plain := out[name]; plain {
-			continue
+	var firstErr error
+	// Project only requested fields. Finalizing their parent would also
+	// evaluate unrelated siblings that may fail or perform lookups.
+	expose := func(keys []string) {
+		entry, ok := pending[keys[0]]
+		if _, plain := vars[keys[0]]; plain || !ok {
+			return
 		}
-		if entry, ok := pending[name]; ok {
-			if v, err := expression.Finalize(entry); err == nil {
-				out[name] = v
+		dst := out
+		for i, key := range keys {
+			if i > 0 {
+				entry, ok = expression.IndexPath(entry, []any{key}, true)
+				if !ok {
+					return
+				}
 			}
+			if i == len(keys)-1 {
+				v, err := expression.Finalize(entry)
+				if err == nil {
+					dst[key] = v
+				} else if firstErr == nil {
+					firstErr = err
+				}
+				return
+			}
+			child, ok := dst[key].(map[string]any)
+			if !ok {
+				child = map[string]any{}
+				dst[key] = child
+			}
+			dst = child
 		}
 	}
-	return out
+	for _, m := range goRead.FindAllStringSubmatch(source, -1) {
+		if m[4] != "" {
+			expose(strings.Split(m[4], "."))
+			continue
+		}
+		// index .settings "key" or index . .target. A computed key is
+		// always one literal step, even when it contains dots or braces.
+		key := m[2]
+		if m[3] != "" {
+			expose(strings.Split(m[3], "."))
+			value, _, _ := expression.LookupPath(m[3], out)
+			var ok bool
+			key, ok = value.(string)
+			if !ok {
+				continue
+			}
+		}
+		var path []string
+		if m[1] != "" {
+			path = strings.Split(m[1], ".")
+		}
+		expose(append(path, key))
+	}
+	return out, firstErr
 }
 
 // evalBlocks evaluates {{ }} blocks as Jinja expressions (comparisons,
