@@ -29,7 +29,7 @@ const (
 const (
 	// TagAlways - tasks with this tag always run
 	TagAlways = "always"
-	// TagNever - tasks with this tag never run
+	// TagNever - tasks with this tag run only when --tags names one of their tags
 	TagNever = "never"
 )
 
@@ -77,22 +77,32 @@ func New(tagsStr, skipTagsStr string) (*Filter, error) {
 
 // ShouldRun determines if a task with given tags should be executed
 func (f *Filter) ShouldRun(taskTags []string) bool {
-	// Tasks with 'always' tag always run
-	if hasTag(taskTags, TagAlways) {
-		// Unless explicitly skipped
-		return !hasTag(f.SkipTags, TagAlways)
-	}
-
-	// Tasks with 'never' tag never run
-	if hasTag(taskTags, TagNever) {
-		return false
-	}
-
-	// Check skip tags (highest priority after never/always)
-	for _, skipTag := range f.SkipTags {
-		if hasTag(taskTags, skipTag) {
+	// Explicit skips also apply to tags inherited by always tasks.
+	for _, tag := range f.SkipTags {
+		switch tag {
+		case "all": // everything but always
+			if !hasTag(taskTags, TagAlways) {
+				return false
+			}
+		case "tagged":
+			if len(taskTags) > 0 {
+				return false
+			}
+		case "untagged":
+			if len(taskTags) == 0 {
+				return false
+			}
+		}
+		if hasTag(taskTags, tag) {
 			return false
 		}
+	}
+	if hasTag(taskTags, TagAlways) {
+		return true
+	}
+	// never yields only to an explicit --tags naming one of the task's tags.
+	if f.Mode != ModeSpecific && hasTag(taskTags, TagNever) {
+		return false
 	}
 
 	// Apply filter mode

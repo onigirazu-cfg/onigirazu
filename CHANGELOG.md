@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rendered text ends with the newlines Ansible gives it: the one after a final `{% endif %}` is no longer lost, and `"{{ value }}\n"` adds no empty line when the value already ends in a newline. Empty top-level expressions retain the final newline. Files rendered by earlier versions can change once.
 - `file` with `state: directory` applies mode, owner and group to newly created parents and leaves existing parents alone. Explicit modes clear inherited setgid unless requested.
 - New parent directories for `file`, `copy` and `template` honor ownership and SELinux settings. `copy` supports `directory_mode`. `unarchive` applies attributes to archive members and top-level folders without changing unrelated files.
+- `--skip-tags` understands `all`, `tagged` and `untagged`. Earlier versions ignored these words and ran every task.
+- A task tagged `never` runs when `--tags` names another of its tags, as in Ansible.
 - `ufw` check mode compares only the address families rewritten in the dry run and reports no change when deleting an absent rule.
 - Go templates now read variables on demand, avoiding false cycles in chains of definitions and excluding internal keys from `len .`.
 - Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.
