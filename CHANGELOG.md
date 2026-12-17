@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Conditions, `assert.that` and `debug.var` keep host output separate from expression source. Use bare expressions for mixed conditions. Dynamic filters and tests require known names.
+- MCP and listen pass job variables as JSON. Package verification quotes version prefixes for the shell.
+
+- Variable aliases, connection settings and inline templates now preserve template syntax in command output, facts and lookup results as literal data. Previously a managed host could cause a second rendering pass to run a lookup on the controller.
+
 - Registered secrets are masked in planning, drift, verification and compliance reports, notifications, the serve API and progress stream, MCP replies, audit records, and the interactive dashboard. The execution state file masks task errors and output while preserving play and task names used by `diff` and `state`. Long lines of a multi-line secret are masked on their own. Inline `!vault` scalars are registered automatically. Unix execution cache permissions are 0700 for the directory and 0600 for result files.
 - On Unix, state backups, state archives, compressed state files and a new SQLite state database are owner-only (0600, archive directory 0750), like the state files themselves; they were world-readable. Backups, archives and databases created by earlier versions keep their mode
 - Registered secrets are now masked in what `apply` prints and caches: the result (text, JSON and YAML), `debug` messages, `pause` prompts, diffs, orphan and rollout reports. Host names and playbook paths stay as they are.
@@ -16,6 +21,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Go 1.26.10 closes govulncheck GO-2026-6809 (crypto/x509 distrusts compromised intermediate certificates)
 
 ### Fixed
+
+- Go templates now read variables on demand, avoiding false cycles in chains of definitions and excluding internal keys from `len .`.
+- Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.
+- Connection settings follow chains of definitions from `apply -e` and configured serve variables. Extra variables override computed values such as `group_names` even with task variables.
+- Go template fields can read a valid map entry alongside a failing one, and `index . .target` resolves deferred values. A playbook definition can select a dotted or indexed path for `debug.var`.
+
+- `hostvars` resolves each host's definitions on demand at task start, including the current host. Task variables can override `group_names` and `inventory_hostname`, while `groups` retains inventory membership.
+- `changed_when` and `failed_when` evaluate aliases after the action, so file lookups see its writes.
+- Self-referential task variables report a cycle even when inventory defines the same name.
+- Dynamic action mappings retain literal `assert.that` and `debug.var` expressions. Delegated template actions in string form see delegate variables.
+- Go template fallback resolves deferred variables in fields, `index` and conditions. `debug.var` recognizes existing hyphenated keys.
+- Configured serve connection overrides render like `apply -e`. Request and event values remain literal.
+
+- List, tuple and dictionary literals preserve failed entries until an operation reads them. `ternary` can select a valid argument alongside an undefined one. Missing attributes report their path.
+- `default(value, true)` now replaces empty and false inputs, including registered fields. Text filters such as `trim` and `replace` accept native numbers and booleans.
+
+- `include_vars` evaluates entries on use with current variables. Other hosts in `hostvars` retain their task-start values, and `group_names` reflects the preceding `group_by`.
+- Template files and lookups honor a custom `ansible_managed`. Dynamic template actions see delegate variables. Go template fields can read deferred values, and quoted, raw and commented tags no longer change control flow.
+- `debug.var` reports missing paths without failing. Defaults and defined tests handle missing inputs through filters and operators while preserving type errors and cycles.
+- Play host patterns, serial batch sizes and notification names resolve aliases. Result conditions see the current attempt through aliases. File loops defer speculative path checks when definitions might trigger lookups.
+
+- List and mapping comparisons stop at the first difference. Membership, slicing, concatenation and filters such as `first` can use valid entries alongside failed ones. The `list` filter accepts strings and mappings.
+- Wrapped conditions reject mappings and undefined indirect names. Assertions accept computed lists of booleans.
+
+- Map and list aliases share lazy entries. Sibling references and shape checks avoid false cycles, and unused template branches skip lookups.
+- Tasks defer inventory snapshots until needed and see the latest `add_host` update even when it restores a previous value.
+
+- Reading a list or map with a failed entry now reports the original error. Other entries remain accessible at their original keys and indices.
+- Conditions reject Jinja control blocks outside quotes. Variable tests and indirect lookups resolve definitions consistently, including sibling references in maps and lists.
+
+- `assert.that` checks each entry of a playbook-defined list. Conditions and `debug.var` can follow literal paths into definitions. Quoted Jinja delimiters in bare conditions stay literal.
+- Variable resolution follows indirect references before applying defaults, skips unused branches and evaluates loop definitions per item. Higher-precedence definitions can override `add_host` data. Delegate-only template variables stay local to the module.
+- `select`, `reject`, `selectattr` and `rejectattr` accept `==`, `!=`, `<`, `<=`, `>` and `>=`.
+- CLI connection templates and ad-hoc inventory variables work again.
 
 - Release no longer skips both the gate check and the tests (and so publishes nothing): the unused workflow_run job is gone and job conditions check `validate` explicitly. v1.212.4 was tagged without assets because of this.
 

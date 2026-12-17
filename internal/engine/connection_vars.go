@@ -8,15 +8,19 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 // resolveConnection freezes a host's connection settings before the play connects.
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
-	vars := e.layerHostVariables(&host, playVars, false)
+	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
-	e.renderLazyVars(ctx, host.Name, vars)
+	ctx = e.lazyVariables(ctx, &host, vars, true, playVars)
+	if pending := expression.Scope(ctx); len(pending) > 0 {
+		vars = e.mergeVariables(vars, pending)
+	}
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
 		// -e wins whichever alias it is given under: -e ansible_user=x over
 		// an inventory onigirazu_user
@@ -24,25 +28,24 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 			for _, layer := range []map[string]interface{}{e.extraVars, vars} {
 				for _, name := range names {
 					if v, ok := layer[name]; ok && v != nil {
-						return name, v
+						return name, vars[name]
 					}
 				}
 			}
 			return "", nil
 		}
 		if name, v := pick(); name != "" {
-			value := fmt.Sprint(v)
-			if strings.Contains(value, "{{") || strings.Contains(value, "{%") {
-				rendered, err := e.templateEngine.Render(ctx, value, vars)
-				if err != nil {
-					if secret {
-						return "", name, true, fmt.Errorf("host %s: %s: template rendering failed", host.Name, name)
-					}
-					return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, err)
+			value, err := expression.Finalize(v)
+			if err != nil {
+				if secret {
+					return "", name, true, fmt.Errorf("host %s: %s: template rendering failed", host.Name, name)
 				}
-				value = strings.TrimSpace(rendered)
+				return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, err)
 			}
-			return value, name, true, nil
+			if raw, cli := e.extraVars[name]; cli && !e.jobData[name] && hasTemplate(raw) {
+				return strings.TrimSpace(fmt.Sprint(value)), name, true, nil
+			}
+			return fmt.Sprint(value), name, true, nil
 		}
 		return "", "", false, nil
 	}

@@ -350,6 +350,8 @@ type ServeJob struct {
 	Notify          []NotifyTarget    `yaml:"notify"`
 	NotifyOK        bool              `yaml:"notify_always"`
 	FailOn          string            `yaml:"fail_on"` // comply
+
+	configuredVars map[string]bool
 }
 
 const (
@@ -760,6 +762,11 @@ func newServer(cfg *ServeConfig, out io.Writer) (*server, error) {
 	}
 	for i := range cfg.Jobs {
 		j := &cfg.Jobs[i]
+		// Only the server configuration supplies controller definitions.
+		j.configuredVars = make(map[string]bool, len(j.ExtraVars))
+		for k := range j.ExtraVars {
+			j.configuredVars[k] = true
+		}
 		if err := j.prepareSchedule(cfg.Missed); err != nil {
 			return nil, err
 		}
@@ -1575,8 +1582,15 @@ func (s *server) effectiveJob(j *ServeJob, p *RunParams, runID string) (*ServeJo
 	}
 	jj.ExtraVars = make(map[string]string, len(j.ExtraVars)+len(p.ExtraVars))
 	maps.Copy(jj.ExtraVars, j.ExtraVars)
+	jj.configuredVars = maps.Clone(j.configuredVars)
+	for k := range p.ExtraVars {
+		delete(jj.configuredVars, k)
+	}
 	maps.Copy(jj.ExtraVars, p.ExtraVars)
 	s.mu.Lock()
+	for k := range s.secrets[runID] {
+		delete(jj.configuredVars, k)
+	}
 	maps.Copy(jj.ExtraVars, s.secrets[runID])
 	s.mu.Unlock()
 	return &jj, nil
@@ -1950,6 +1964,7 @@ func (s *server) jobOptions(j *ServeJob) driftCheckOptions {
 
 // execute runs a job in this process and summarizes it
 func (s *server) execute(ctx context.Context, j *ServeJob, mode string) (*JobResult, error) {
+	ctx = context.WithValue(ctx, jobSourceKey{}, j.configuredVars)
 	started := time.Now().UTC()
 	r := &JobResult{Job: j.Name, Kind: j.Kind, Mode: mode, Started: started, Hosts: map[string]string{}}
 	if j.Kind == "drift" || j.Kind == "apply" || j.Kind == "verify" {

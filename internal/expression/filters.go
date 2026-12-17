@@ -7,10 +7,12 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -34,15 +36,14 @@ var filterNames = []string{
 }
 
 func filterFunctions() []expr.Option {
+	filters := map[string]filterFunc{}
 	fn := func(name string, f func(params ...interface{}) (interface{}, error)) expr.Option {
+		if !strings.HasPrefix(name, "jinja_") {
+			filters[name] = f
+		}
 		return expr.Function(name, f)
 	}
-	str := func(v interface{}) string {
-		if s, ok := v.(string); ok {
-			return s
-		}
-		return fmt.Sprint(v)
-	}
+	str := PyStr
 	return []expr.Option{
 		expr.DisableBuiltin("map"),
 		expr.DisableBuiltin("sort"),
@@ -88,6 +89,51 @@ func filterFunctions() []expr.Option {
 				out[i] = v
 			}
 			return out, nil
+		}),
+		expr.DisableBuiltin("int"),
+		fn("int", func(p ...any) (any, error) {
+			v := comparisonScalar(p[0])
+			if i, ok := asInt(v); ok {
+				return i, nil
+			}
+			if n, ok := toFloat(v); ok {
+				return int(n), nil
+			}
+			if text, ok := v.(string); ok {
+				text = strings.TrimSpace(text)
+				if i, err := strconv.Atoi(text); err == nil {
+					return i, nil
+				}
+				if f, err := strconv.ParseFloat(text, 64); err == nil {
+					return int(f), nil
+				}
+			}
+			if len(p) > 1 {
+				return p[1], nil
+			}
+			return 0, nil
+		}),
+		expr.DisableBuiltin("trim"),
+		expr.DisableBuiltin("replace"),
+		fn("trim", func(p ...any) (any, error) {
+			if len(p) > 1 {
+				return strings.Trim(PyStr(p[0]), PyStr(p[1])), nil
+			}
+			return strings.TrimSpace(PyStr(p[0])), nil
+		}),
+		fn("replace", func(p ...any) (any, error) {
+			if len(p) < 3 {
+				return nil, fmt.Errorf("replace needs two arguments")
+			}
+			count := -1
+			if len(p) > 3 {
+				var ok bool
+				count, ok = asInt(p[3])
+				if !ok {
+					return nil, fmt.Errorf("replace needs an integer count")
+				}
+			}
+			return strings.Replace(PyStr(p[0]), PyStr(p[1]), PyStr(p[2]), count), nil
 		}),
 		expr.DisableBuiltin("lower"),
 		expr.DisableBuiltin("upper"),
@@ -179,19 +225,47 @@ func filterFunctions() []expr.Option {
 			return out, nil
 		}),
 		fn("unique", func(p ...interface{}) (interface{}, error) {
-			items, err := Items(p[0])
+			items, err := filterItems(p[0])
 			if err != nil {
 				return nil, err
 			}
 			out := []interface{}{}
 			for _, item := range items {
+				item, err = Finalize(item)
+				if err != nil {
+					return nil, err
+				}
 				if !contains(out, item) {
 					out = append(out, item)
 				}
 			}
 			return out, nil
 		}),
-		fn("list", func(p ...interface{}) (interface{}, error) { return Items(p[0]) }),
+		fn("default", func(p ...any) (any, error) {
+			if len(p) < 2 {
+				return nil, fmt.Errorf("default needs a value")
+			}
+			v, err := optional(readEntry(p[0]))
+			if err != nil {
+				return nil, err
+			}
+			if v == nil || len(p) > 2 && Truthy(p[2]) && emptyValue(v) {
+				return p[1], nil
+			}
+			return v, nil
+		}),
+		fn("list", func(p ...any) (any, error) {
+			items, err := filterItems(p[0])
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range items {
+				if _, err := readEntry(item); err != nil {
+					return nil, err
+				}
+			}
+			return items, nil
+		}),
 		// Jinja's wordcount: runs of word characters
 		fn("wordcount", func(p ...interface{}) (interface{}, error) {
 			return len(wordRe.FindAllString(PyStr(p[0]), -1)), nil
@@ -284,10 +358,13 @@ func filterFunctions() []expr.Option {
 			if len(p) < 3 {
 				return nil, fmt.Errorf("ternary needs two values")
 			}
-			if Truthy(p[0]) {
-				return p[1], nil
+			if p[0] == nil && len(p) > 3 {
+				return readEntry(p[3])
 			}
-			return p[2], nil
+			if Truthy(p[0]) {
+				return readEntry(p[1])
+			}
+			return readEntry(p[2])
 		}),
 		fn("range", func(p ...interface{}) (interface{}, error) {
 			n := make([]int, len(p))
@@ -334,7 +411,7 @@ func filterFunctions() []expr.Option {
 		fn("jinja_lookup", jinjaLookup),
 		fn("jinja_defined", func(p ...interface{}) (interface{}, error) {
 			vars, _ := p[0].(map[string]interface{})
-			return jinjaDefined(vars, str(p[1]), p[2]), nil
+			return jinjaDefined(vars, str(p[1]), p[2])
 		}),
 		fn("jinja_query", jinjaQuery),
 		fn("combine", jinjaCombine),
@@ -351,13 +428,33 @@ func filterFunctions() []expr.Option {
 			if len(p) < 2 {
 				return nil, fmt.Errorf("map needs a filter name")
 			}
-			items, err := Items(p[0])
+			name, err := dynamicName(p[1])
 			if err != nil {
 				return nil, err
 			}
-			out := make([]interface{}, 0, len(items))
+			filter, err := mappedFilter(name, filters)
+			if err != nil {
+				return nil, err
+			}
+			if emptyValue(p[0]) {
+				return []any{}, nil
+			}
+			items, err := filterItems(p[0])
+			if err != nil {
+				return nil, err
+			}
+			out := make([]any, 0, len(items))
 			for _, item := range items {
-				v, err := applyFilter(str(p[1]), item, p[2:])
+				value := force(item)
+				if !shallowInput(name) {
+					value, err = Finalize(value)
+					if err != nil {
+						return nil, err
+					}
+				} else if failure, failed := value.(*EntryError); failed && name != "default" && name != "type_debug" {
+					return nil, failure
+				}
+				v, err := filter(append([]interface{}{value}, p[2:]...)...)
 				if err != nil {
 					return nil, err
 				}
@@ -366,7 +463,7 @@ func filterFunctions() []expr.Option {
 			return out, nil
 		}),
 		fn("map_attribute", func(p ...interface{}) (interface{}, error) {
-			items, err := Items(p[0])
+			items, err := filterItems(p[0])
 			if err != nil {
 				return nil, err
 			}
@@ -377,10 +474,17 @@ func filterFunctions() []expr.Option {
 				def = p[3]
 			}
 			out := make([]interface{}, 0, len(items))
+			keys := stringsToList(strings.Split(str(p[1]), "."))
 			for _, item := range items {
-				v := attribute(item, str(p[1]))
-				if v == nil && hasDef {
+				v, found := IndexPath(item, keys, true)
+				if !found {
+					if !hasDef {
+						return nil, &EntryError{Cause: ErrUndefined}
+					}
 					v = def
+				}
+				if err, failed := v.(*EntryError); failed {
+					return nil, err
 				}
 				out = append(out, v)
 			}
@@ -446,6 +550,9 @@ func filterFunctions() []expr.Option {
 		fn("rejectattr", func(p ...interface{}) (interface{}, error) { return selectItems(p, true, true) }),
 		// sorted, so rendered files do not change from run to run
 		fn("keys", func(p ...interface{}) (interface{}, error) {
+			if _, ok := p[0].(map[string]any); !ok {
+				return nil, &EntryError{"keys", ErrUndefined}
+			}
 			items, err := dictPairs(p[0])
 			out := make([]interface{}, len(items))
 			for i, item := range items {
@@ -454,6 +561,9 @@ func filterFunctions() []expr.Option {
 			return out, err
 		}),
 		fn("values", func(p ...interface{}) (interface{}, error) {
+			if _, ok := p[0].(map[string]any); !ok {
+				return nil, &EntryError{"values", ErrUndefined}
+			}
 			items, err := dictPairs(p[0])
 			out := make([]interface{}, len(items))
 			for i, item := range items {
@@ -502,31 +612,93 @@ func toYAML(p ...interface{}) (interface{}, error) {
 // attribute reads item.name, or item.a.b for a dotted name
 func attribute(item interface{}, name string) interface{} {
 	for _, part := range strings.Split(name, ".") {
-		m, ok := item.(map[string]interface{})
-		if !ok {
-			return nil
+		item = force(item)
+		if _, failed := item.(*EntryError); failed {
+			return item
 		}
-		item = m[part]
+		item = force(jinjaIndex(item, part))
 	}
 	return item
 }
 
-// applyFilter runs a filter by name, for map('name')
-func applyFilter(name string, value interface{}, args []interface{}) (interface{}, error) {
-	env := map[string]interface{}{"v": value}
-	call := name + "(v"
-	for i, a := range args {
-		key := fmt.Sprintf("a%d", i)
-		env[key] = a
-		call += ", " + key
+var plainName = regexp.MustCompile(`^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*$`)
+
+func dynamicName(v interface{}) (string, error) {
+	name, ok := v.(string)
+	if !ok || !plainName.MatchString(name) {
+		return "", fmt.Errorf("expected a plain filter or test name")
 	}
-	return Eval(call+")", env)
+	return strings.TrimPrefix(strings.TrimPrefix(name, "ansible.builtin."), "ansible.legacy."), nil
+}
+
+// Use the registered function directly. Only evaluator builtins need a call
+// expression, whose tokens all come from this fixed list and argument indexes.
+func mappedFilter(name string, filters map[string]filterFunc) (filterFunc, error) {
+	if f := filters[name]; f != nil {
+		return f, nil
+	}
+	extraMu.RLock()
+	f := extraFilters[name]
+	extraMu.RUnlock()
+	if f != nil {
+		return f, nil
+	}
+	if name == "length" || name == "count" {
+		name = "len"
+	}
+	for _, builtin := range []string{"len", "int", "float", "trim", "first", "last", "sum", "min", "max", "reverse", "flatten", "abs", "round", "bool", "dict2items", "items2dict", "replace", "trimPrefix", "trimSuffix", "splitAfter", "repeat", "indexOf", "lastIndexOf", "hasPrefix", "hasSuffix", "ceil", "floor"} {
+		if name == builtin {
+			return func(args ...interface{}) (interface{}, error) {
+				env := map[string]interface{}{}
+				keys := make([]string, len(args))
+				for i, arg := range args {
+					keys[i] = fmt.Sprintf("a%d", i)
+					env[keys[i]] = arg
+				}
+				return Eval(builtin+"("+strings.Join(keys, ",")+")", env)
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("unknown filter %q", name)
+}
+
+var selectionOperators = map[string]string{
+	"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge",
+}
+
+func selectionTest(value interface{}) (string, error) {
+	if name, ok := value.(string); ok {
+		if test, found := selectionOperators[name]; found {
+			return test, nil
+		}
+	}
+	return dynamicName(value)
+}
+
+// default(value, true) tests emptiness. A nonempty string such as "no"
+// remains a string even when the bool filter would convert it to false.
+func emptyValue(v any) bool {
+	if s, ok := v.(string); ok {
+		return s == ""
+	}
+	return !Truthy(v)
+}
+
+// Jinja iterates over characters and mapping keys without reading values.
+func filterItems(value any) ([]any, error) {
+	switch v := value.(type) {
+	case string:
+		return stringsToList(strings.Split(v, "")), nil
+	case map[string]any:
+		return stringsToList((*mapOrder)(nil).names(v)), nil
+	}
+	return Items(value)
 }
 
 // selectItems is select/reject(test, arg) and selectattr/rejectattr(attr,
 // test, arg); without a test an item is kept when it is truthy
 func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
-	items, err := Items(p[0])
+	items, err := filterItems(p[0])
 	if err != nil {
 		return nil, err
 	}
@@ -538,11 +710,21 @@ func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
 		}
 		attr, rest = fmt.Sprint(rest[0]), rest[1:]
 	}
+	if len(rest) > 0 {
+		name, err := selectionTest(rest[0])
+		if err != nil {
+			return nil, err
+		}
+		rest = append([]interface{}{name}, rest[1:]...)
+		if len(items) == 0 && !knownSelectionTest(name) {
+			return nil, fmt.Errorf("unknown test %q", name)
+		}
+	}
 	out := []interface{}{}
 	for _, item := range items {
-		v := item
+		v := force(item)
 		if byAttr {
-			v = attribute(item, attr)
+			v = attribute(v, attr)
 		}
 		ok, err := jinjaTest(v, rest)
 		if err != nil {
@@ -556,6 +738,15 @@ func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
 }
 
 func jinjaTest(v interface{}, args []interface{}) (bool, error) {
+	if err, failed := v.(*EntryError); failed {
+		if errors.Is(err, ErrUndefined) && len(args) > 0 {
+			switch args[0] {
+			case "defined", "undefined", "success", "succeeded", "successful":
+				return args[0] == "undefined", nil
+			}
+		}
+		return false, err
+	}
 	if len(args) == 0 {
 		return Truthy(v), nil
 	}
@@ -577,7 +768,7 @@ func jinjaTest(v interface{}, args []interface{}) (bool, error) {
 	case "falsy":
 		return !Truthy(v), nil
 	case "equalto", "==", "eq", "sameas":
-		return equal(v, arg), nil
+		return compareEntries(v, arg)
 	case "!=", "ne":
 		return !equal(v, arg), nil
 	case "in":
@@ -686,3 +877,30 @@ func setOp(p []interface{}, op string) (interface{}, error) {
 }
 
 var wordRe = regexp.MustCompile(`\w+`)
+
+// Empty inputs must reject unknown tests without executing a filesystem test.
+func knownSelectionTest(name string) bool {
+	switch name {
+	case "success", "succeeded", "successful", "reachable", "finished", "started", "timedout", "all":
+		return true
+	case "any", "nan", "isnan", "uri", "url", "urn", "vault_encrypted", "vaulted_file":
+		return true
+	case "same_file", "is_same_file", "mount", "is_mount", "failed", "failure", "changed", "change":
+		return true
+	case "skipped", "skip", "unreachable", "version", "version_compare", "mapping", "sequence", "iterable":
+		return true
+	case "boolean", "integer", "float", "lower", "upper", "even", "odd", "divisibleby":
+		return true
+	case "subset", "superset", "issubset", "issuperset", "exists", "file", "directory", "link":
+		return true
+	case "abs", "is_file", "is_dir", "is_link", "is_abs", "link_exists", "defined", "undefined":
+		return true
+	case "none", "truthy", "falsy", "equalto", "eq", "sameas", "ne", "in":
+		return true
+	case "contains", "match", "search", "regex", "string", "number", "gt", "lt":
+		return true
+	case "ge", "le":
+		return true
+	}
+	return false
+}

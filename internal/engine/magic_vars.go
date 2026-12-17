@@ -1,13 +1,17 @@
 package engine
 
 import (
+	"context"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -56,48 +60,168 @@ func localFacts(local map[string]interface{}) map[string]interface{} {
 	return local
 }
 
-// withMagicVariables adds hostvars and groups to the variables of a task:
-// a snapshot taken before the task runs on its hosts
-func (e *ExecutionEngine) withMagicVariables(variables map[string]interface{}) map[string]interface{} {
+// The task shares only immutable inventory definitions. Writes save the
+// previous runtime layer under the engine lock, even after the first read.
+type taskInventory struct {
+	firstHost     string
+	addHost       bool
+	before, facts map[string]map[string]any
+	capture       func()
+	hosts         map[string]*types.Host
+	groups        map[string]any
+	added         map[string]inventory.RuntimeValues
+	play          map[string]any
+	magic         map[string]any
+}
+
+func (e *ExecutionEngine) taskInventory(ctx context.Context, vars map[string]any) context.Context {
+	view := &taskInventory{before: map[string]map[string]any{}, play: vars}
+	e.mutex.RLock()
+	view.magic = make(map[string]any)
+	e.addMagicVars(view.magic)
+	e.mutex.RUnlock()
+	view.capture = sync.OnceFunc(func() {
+		hosts, groups, ok := e.inventoryView.get(e.inventoryMgr)
+		if !ok {
+			return
+		}
+		view.groups = groups
+		view.hosts = make(map[string]*types.Host, len(hosts))
+		inv, _ := e.inventoryMgr.(interface {
+			RuntimeVars(string) inventory.RuntimeValues
+		})
+		for i := range hosts {
+			name := hosts[i].Name
+			view.hosts[name] = &hosts[i]
+			if inv != nil {
+				if added := inv.RuntimeVars(name); len(added.Latest) > 0 {
+					if view.added == nil {
+						view.added = map[string]inventory.RuntimeValues{}
+					}
+					view.added[name] = added
+				}
+			}
+		}
+	})
+	return context.WithValue(ctx, inventoryKey{}, view)
+}
+
+// Each reader owns its cache, including references between host scopes.
+func (e *ExecutionEngine) hostMap(ctx context.Context, view *taskInventory) *expression.IndexedMap {
+	cache := map[string]any{}
+	m := &expression.IndexedMap{}
+	m.Lookup = func(name string) (any, bool) {
+		if v, ok := cache[name]; ok {
+			return v, true
+		}
+		view.capture()
+		h, ok := view.hosts[name]
+		if !ok {
+			return nil, false
+		}
+		vars := e.snapshotHost(ctx, view, h, m)
+		cache[name] = vars
+		return vars, true
+	}
+	var entries map[string]any
+	m.Entries = func() map[string]any {
+		if entries != nil {
+			return entries
+		}
+		view.capture()
+		entries = make(map[string]any, len(view.hosts))
+		for name := range view.hosts {
+			entries[name] = expression.Deferred(name, func() (any, error) { v, _ := m.Lookup(name); return v, nil })
+		}
+		return entries
+	}
+	return m
+}
+
+// Bind only source definitions. Runtime layers are already values, even
+// when their text looks identical to a playbook expression.
+func (e *ExecutionEngine) snapshotHost(ctx context.Context, view *taskInventory, h *types.Host, m *expression.IndexedMap) map[string]any {
+	vars := e.layerHostVariables(h, view.play, true, view)
+	delete(vars, "hostvars")
+	delete(vars, "groups")
+	maps.Copy(vars, view.magic)
+	pending := map[string]any{}
+	e.mutex.RLock()
+	facts, stored := e.snapshotLayers(h.Name, view)
+	for k, v := range vars {
+		if notLazy[k] || k == "group_names" {
+			continue
+		}
+		if _, extra := e.extraVars[k]; extra {
+			continue
+		}
+		if x, ok := stored[k]; ok {
+			if _, included := x.(includedDefinition); !included {
+				continue
+			}
+		} else {
+			if _, fact := facts[k]; fact {
+				continue
+			}
+			if _, data := view.added[h.Name].Latest[k]; data {
+				continue
+			}
+			if (k == "onigirazu_host" && v == h.Address) || (k == "onigirazu_hostname" && v == h.Name) {
+				continue
+			}
+		}
+		if hasTemplate(v) {
+			pending[k] = v
+			delete(vars, k)
+		}
+	}
+	e.mutex.RUnlock()
+	if len(pending) > 0 {
+		local := expression.WithScope(ctx, pending)
+		env := expression.EvaluationVars(local, e.expressionVariables(vars))
+		env["hostvars"], env["groups"] = m, view.groups
+		e.bindDefinitions(local, env, pending)
+		maps.Copy(vars, pending)
+	}
+
+	return vars
+}
+
+func (e *ExecutionEngine) withMagicVariables(variables map[string]any) map[string]any {
 	hosts, groups, ok := e.inventoryView.get(e.inventoryMgr)
 	if !ok {
 		return variables
 	}
+
 	// nested task lists (blocks, run_once) come here again: start from the
 	// variables without an earlier snapshot, or hostvars would nest
-	base := make(map[string]interface{}, len(variables))
-	for k, v := range variables {
-		if k != "hostvars" && k != "groups" {
-			base[k] = v
-		}
-	}
-	out := make(map[string]interface{}, len(base))
-	for k, v := range base {
-		out[k] = v
-	}
-
+	base := make(map[string]any, len(variables)+2)
+	maps.Copy(base, variables)
+	delete(base, "hostvars")
+	delete(base, "groups")
 	hostvars := make(map[string]interface{}, len(hosts))
 	for i := range hosts {
 		hostvars[hosts[i].Name] = e.hostVariables(&hosts[i], base)
 	}
-	out["hostvars"] = hostvars
-	out["groups"] = groups
-	return out
+	base["hostvars"], base["groups"] = hostvars, groups
+	return base
 }
 
 // inventorySnapshot holds the inventory's hosts and the groups variable for
 // a run: building them for every task (a host view per host, every group's
 // members) cost a share of the run that grew with the inventory
 type inventorySnapshot struct {
-	mu     sync.Mutex
-	valid  bool
-	hosts  []types.Host
-	groups map[string]interface{}
+	mu      sync.Mutex
+	valid   bool
+	changed bool
+	hosts   []types.Host
+	groups  map[string]interface{}
 }
 
-func (s *inventorySnapshot) reset() {
+func (s *inventorySnapshot) reset(hosts []types.Host, changed bool) {
 	s.mu.Lock()
-	s.valid, s.hosts, s.groups = false, nil, nil
+	s.valid, s.hosts, s.groups = false, hosts, nil
+	s.changed = changed
 	s.mu.Unlock()
 }
 
@@ -109,9 +233,13 @@ func (s *inventorySnapshot) get(inv interfaces.InventoryManager) (hosts []types.
 	if s.valid {
 		return s.hosts, s.groups, true
 	}
-	all, err := inv.GetHosts("all")
-	if err != nil {
-		return nil, nil, false
+	all := s.hosts
+	if all == nil {
+		var err error
+		all, err = inv.GetHosts("all")
+		if err != nil {
+			return nil, nil, false
+		}
 	}
 	groups = map[string]interface{}{}
 	names := make([]interface{}, 0, len(all))
@@ -122,6 +250,9 @@ func (s *inventorySnapshot) get(inv interfaces.InventoryManager) (hosts []types.
 	groupNames := inv.ListGroups()
 	sort.Strings(groupNames)
 	for _, name := range groupNames {
+		if name == "all" {
+			continue
+		}
 		members, err := inv.GetHosts(name)
 		if err != nil {
 			continue
@@ -164,6 +295,11 @@ func (e *ExecutionEngine) addMagicVars(vars map[string]interface{}) {
 	vars["ansible_play_batch"] = batch
 	vars["ansible_play_hosts"] = batch
 	vars["play_hosts"] = batch // the old name, still set by Ansible
+	for name, value := range e.extraVars {
+		if notLazy[name] {
+			vars[name] = value
+		}
+	}
 }
 
 // magicLists caches the play host lists of the magic variables: built for

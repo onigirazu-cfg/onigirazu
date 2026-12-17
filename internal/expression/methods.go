@@ -53,7 +53,7 @@ func callMethod(params ...interface{}) (interface{}, error) {
 				return nil, fmt.Errorf("get needs a key")
 			}
 			if value, ok := v[fmt.Sprint(args[0])]; ok {
-				return value, nil
+				return readEntry(value)
 			}
 			if len(args) > 1 {
 				return args[1], nil

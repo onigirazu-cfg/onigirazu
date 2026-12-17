@@ -114,10 +114,11 @@ func (m *TemplateModule) executeLocal(ctx context.Context, host types.Host, args
 
 	// Task variables (they include host vars), then the task's own vars
 	allVars := make(map[string]interface{})
-	for k, v := range host.Vars {
-		allVars[k] = v
+	base := taskVars(args)
+	if base == nil { // direct module call, without an evaluated task context
+		base = host.Vars
 	}
-	for k, v := range taskVars(args) {
+	for k, v := range base {
 		allVars[k] = v
 	}
 	for k, v := range variables {
@@ -129,18 +130,16 @@ func (m *TemplateModule) executeLocal(ctx context.Context, host types.Host, args
 	allVars["onigirazu_hostname"] = host.Name
 	allVars["onigirazu_user"] = host.User
 	allVars["onigirazu_port"] = host.Port
-	// the header Ansible's template module offers; a playbook may set its own
-	if _, ok := allVars["ansible_managed"]; !ok {
-		allVars["ansible_managed"] = "Ansible managed"
-	}
 
 	// Render template
 	var renderedContent string
 	var err error
 
-	if content != "" {
-		// Render inline content
-		renderedContent, err = m.engine.Render(ctx, content, allVars)
+	if content != "" && taskVars(args) != nil {
+		// Playbook and ad-hoc task arguments have already been rendered.
+		renderedContent = content
+	} else if content != "" {
+		renderedContent, err = m.engine.Render(ctx, content, template.FileVariables(ctx, allVars))
 		if err != nil {
 			result.Error = fmt.Sprintf("failed to render template content: %v", err)
 			result.Duration = time.Since(startTime)
@@ -281,10 +280,11 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 
 	// Task variables (they include host vars), then the task's own vars
 	allVars := make(map[string]interface{})
-	for k, v := range host.Vars {
-		allVars[k] = v
+	base := taskVars(args)
+	if base == nil { // direct module call, without an evaluated task context
+		base = host.Vars
 	}
-	for k, v := range taskVars(args) {
+	for k, v := range base {
 		allVars[k] = v
 	}
 	for k, v := range variables {
@@ -296,18 +296,16 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 	allVars["onigirazu_hostname"] = host.Name
 	allVars["onigirazu_user"] = host.User
 	allVars["onigirazu_port"] = host.Port
-	// the header Ansible's template module offers; a playbook may set its own
-	if _, ok := allVars["ansible_managed"]; !ok {
-		allVars["ansible_managed"] = "Ansible managed"
-	}
 
 	// Render template
 	var renderedContent string
 	var err error
 
-	if content != "" {
-		// Render inline content
-		renderedContent, err = m.engine.Render(ctx, content, allVars)
+	if content != "" && taskVars(args) != nil {
+		// Playbook and ad-hoc task arguments have already been rendered.
+		renderedContent = content
+	} else if content != "" {
+		renderedContent, err = m.engine.Render(ctx, content, template.FileVariables(ctx, allVars))
 		if err != nil {
 			result.Error = fmt.Sprintf("failed to render template content: %v", err)
 			result.Duration = time.Since(startTime)

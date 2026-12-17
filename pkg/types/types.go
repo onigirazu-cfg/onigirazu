@@ -18,6 +18,7 @@ type InventoryNameOnly struct{}
 
 // Host represents a target host
 type Host struct {
+	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
 	Port                  int    `yaml:"port,omitempty"`

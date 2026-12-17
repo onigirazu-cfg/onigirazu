@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -233,6 +234,7 @@ func loadListenConfig(path string) (*ListenConfig, error) {
 
 // listenJob is one matched rule with its rendered apply arguments
 type listenJob struct {
+	runArgs   []string
 	rule      *ListenRule
 	args      []string
 	inventory string
@@ -302,6 +304,10 @@ func (d *dispatcher) match(source string, event, headers map[string]interface{})
 		if r.Become {
 			job.args = append(job.args, "--become")
 		}
+		// Keep a readable preview for listen test. Execution always uses
+		// JSON so whitespace in event values cannot create assignments.
+		extra := make(map[string]string, len(r.ExtraVars))
+		job.runArgs = append([]string{}, job.args...)
 		keys := make([]string, 0, len(r.ExtraVars))
 		for k := range r.ExtraVars {
 			keys = append(keys, k)
@@ -312,7 +318,15 @@ func (d *dispatcher) match(source string, event, headers map[string]interface{})
 			if err != nil {
 				return nil, fmt.Errorf("rule %s: extra_vars %s: %w", r.Name, k, err)
 			}
-			job.args = append(job.args, "-e", k+"="+v)
+			extra[k] = v
+			arg := k + "=" + v
+			if strings.ContainsFunc(v, unicode.IsSpace) {
+				arg = extraVarsArg(map[string]string{k: v})
+			}
+			job.args = append(job.args, "-e", arg)
+		}
+		if len(extra) > 0 {
+			job.runArgs = append(job.runArgs, "-e", extraVarsArg(extra))
 		}
 		jobs = append(jobs, job)
 	}
@@ -384,7 +398,11 @@ func (d *dispatcher) worker(ctx context.Context) {
 }
 
 func (j *listenJob) applyArgs() []string {
-	args := append([]string{}, j.args...)
+	base := j.runArgs
+	if base == nil {
+		base = j.args
+	}
+	args := append([]string{}, base...)
 	if j.inventory != "" {
 		args = append(args, "-i", j.inventory)
 	}
@@ -401,7 +419,7 @@ func (j *listenJob) applyArgs() []string {
 
 // runListenJob runs the playbook in this process with the job inventory and state.
 func runListenJob(j *listenJob) (changed, failed int, err error) {
-	result, err := runPlaybook(j.applyArgs())
+	result, err := runPlaybookContext(jobContext(), j.applyArgs())
 	if err != nil {
 		return 0, 0, err
 	}

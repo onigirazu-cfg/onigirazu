@@ -49,6 +49,13 @@ func NewApplyCommand() *cobra.Command {
 	return newApplyCommand(nil)
 }
 
+// Job parameters may contain event data that has already been rendered.
+type jobSourceKey struct{}
+
+func jobContext() context.Context {
+	return context.WithValue(context.Background(), jobSourceKey{}, map[string]bool(nil))
+}
+
 // newApplyCommand is apply; with onResult the run prints nothing on stdout
 // and hands its result to onResult instead (drift uses it)
 func newApplyCommand(onResult func(*types.PlaybookResult)) *cobra.Command {
@@ -505,8 +512,17 @@ Examples:
 					return err
 				}
 				executionEngine.SetExtraVars(vars)
-				// -e ansible_user=... reaches the hosts, as in Ansible
-				inventoryManager.SetConnectionOverrides(vars)
+				// Direct -e is controller source. Jobs accept templates only
+				// from configured names that a request did not replace.
+				var literal map[string]bool
+				if source, job := ctx.Value(jobSourceKey{}).(map[string]bool); job {
+					literal = make(map[string]bool, len(vars))
+					for k := range vars {
+						literal[k] = !source[k]
+					}
+				}
+				executionEngine.SetJobData(literal)
+				inventoryManager.SetConnectionSources(vars, literal)
 			}
 			if exclude != "" {
 				if limit == "" {

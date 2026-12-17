@@ -225,3 +225,25 @@ func TestConnectionLiteralHostSecretsBeatGroupSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionControllerChain(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	h := types.Host{Name: "example.com", Vars: map[string]any{
+		"ansible_port": "{{ selected_port }}", "inventory_port": "22",
+		"ansible_user": "{{ login }}", "inventory_user": "deploy",
+		"ansible_host": "{{ selected_host }}", "inventory_host": "192.0.2.1",
+	}}
+	e.SetExtraVars(map[string]any{"selected_port": "{{ inventory_port }}", "login": "{{ intermediate }}", "intermediate": "{{ inventory_user }}", "selected_host": "{{ inventory_host }}"})
+	for _, data := range []map[string]bool{nil, {"intermediate": false}, {"intermediate": true}} {
+		e.SetJobData(data)
+		got, err := e.resolveConnection(t.Context(), h, nil)
+		require.NoError(t, err)
+		require.Equal(t, 22, got.Port)
+		require.Equal(t, "192.0.2.1", got.Address)
+		want := "deploy"
+		if data["intermediate"] {
+			want = "{{ inventory_user }}"
+		}
+		require.Equal(t, want, got.User)
+	}
+}

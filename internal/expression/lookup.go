@@ -24,6 +24,10 @@ const lookupVars = "__lookup_vars"
 var RenderTemplate func(text string, vars map[string]interface{}) (string, error)
 
 func lookupItems(base, varsArg interface{}, args []interface{}) ([]interface{}, error) {
+	base, err := optional(readEntry(base))
+	if err != nil {
+		return nil, err
+	}
 	vars, _ := varsArg.(map[string]interface{})
 	if len(args) == 0 {
 		return nil, fmt.Errorf("lookup needs a plugin name")

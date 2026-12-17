@@ -3,6 +3,7 @@ package template
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -29,22 +30,24 @@ const loopMark = "\x01"
 // expandLoops replaces every top-level for loop with a placeholder and
 // returns the rendered loops
 func (e *Engine) expandLoops(ctx context.Context, text string, variables map[string]interface{}) (string, []string, error) {
+	scan := controlText(text)
 	var loops []string
 	var out strings.Builder
 	for {
-		loc := forTag.FindStringSubmatchIndex(text)
+		loc := forTag.FindStringSubmatchIndex(scan)
 		if loc == nil {
 			out.WriteString(text)
 			return out.String(), loops, nil
 		}
-		m := forTag.FindStringSubmatch(text)
+		m := forTag.FindStringSubmatch(scan)
+		m[3] = text[loc[6]:loc[7]]
 		// trim_blocks: the newline after a block tag goes
 		trim := blockOptionsFrom(ctx).trim
 		bodyStart := loc[1]
 		if trim && bodyStart < len(text) && text[bodyStart] == '\n' {
 			bodyStart++
 		}
-		bodyEnd, afterEnd, err := matchEndfor(text, bodyStart)
+		bodyEnd, afterEnd, err := matchEndfor(scan, bodyStart)
 		if err != nil {
 			return "", nil, err
 		}
@@ -58,7 +61,7 @@ func (e *Engine) expandLoops(ctx context.Context, text string, variables map[str
 		out.WriteString(text[:loc[0]])
 		fmt.Fprintf(&out, "%s%d%s", loopMark, len(loops), loopMark)
 		loops = append(loops, rendered)
-		text = text[afterEnd:]
+		text, scan = text[afterEnd:], scan[afterEnd:]
 	}
 }
 
@@ -157,50 +160,88 @@ func restoreLoops(text string, loops []string) string {
 	return text
 }
 
-// setTag is {% set name = expression %}
-var setTag = regexp.MustCompile(`\{%-?\s*set\s+(\w+)\s*=\s*(.+?)\s*-?%\}`)
+var goCondition = regexp.MustCompile(`\{%\s*(?:if|elif)\s+(?:(?:eq|ne|lt|gt|le|ge|and|or|not)\s+)?\.`)
+var controlTag = regexp.MustCompile(`(?s)\{%\s*(if|elif|else|endif|set|for)\b(.*?)%\}`)
 
-// applySets evaluates the {% set %} tags of the top level in order and
-// removes them; the variables they set hold for the rest of the text (for
-// loops included). Tags inside a for loop belong to its body, which is
-// rendered on its own for every item.
-func applySets(text string, variables map[string]interface{}, trim bool) (string, map[string]interface{}, error) {
-	if !setTag.MatchString(text) {
+// Select branches before expanding loops or interpolating expressions.
+// A loop body gets its own pass once the item has been bound.
+func selectBlocks(text string, variables map[string]any, trim bool) (string, map[string]any, error) {
+	scan := controlText(text)
+	if !controlTag.MatchString(scan) || goCondition.MatchString(scan) {
 		return text, variables, nil
 	}
-	vars := make(map[string]interface{}, len(variables))
-	for k, v := range variables {
-		vars[k] = v
+	vars := maps.Clone(variables)
+	if vars == nil {
+		vars = map[string]any{}
 	}
+	type branch struct{ parent, taken bool }
+	var stack []branch
+	active := true
 	var out strings.Builder
 	for {
-		set := setTag.FindStringSubmatchIndex(text)
-		loop := forTag.FindStringIndex(text)
-		if set == nil {
-			out.WriteString(text)
-			return out.String(), vars, nil
+		loc := controlTag.FindStringSubmatchIndex(scan)
+		if loc == nil {
+			break
 		}
-		if len(loop) == 2 && loop[0] < set[0] {
-			// keep the loop as it is: its sets are its own
-			_, afterEnd, err := matchEndfor(text, loop[1])
+		if active {
+			out.WriteString(text[:loc[0]])
+		}
+		tag, code := text[loc[2]:loc[3]], strings.TrimSpace(text[loc[4]:loc[5]])
+		end := loc[1]
+		switch tag {
+		case "for":
+			_, after, err := matchEndfor(scan, end)
 			if err != nil {
 				return "", nil, err
 			}
-			out.WriteString(text[:afterEnd])
-			text = text[afterEnd:]
+			if active {
+				out.WriteString(text[loc[0]:after])
+			}
+			text, scan = text[after:], scan[after:]
 			continue
+		case "set":
+			if active {
+				name, source, ok := strings.Cut(code, "=")
+				if !ok {
+					return "", nil, fmt.Errorf("invalid set tag")
+				}
+				value, err := expression.Reference(source, vars)
+				if err != nil {
+					return "", nil, fmt.Errorf("set %s: %w", strings.TrimSpace(name), err)
+				}
+				vars[strings.TrimSpace(name)] = value
+			}
+		default:
+			if tag == "if" {
+				stack = append(stack, branch{parent: active})
+			}
+			if len(stack) == 0 {
+				return "", nil, fmt.Errorf("unexpected %s", tag)
+			}
+			b := &stack[len(stack)-1]
+			if tag == "endif" {
+				active = b.parent
+				stack = stack[:len(stack)-1]
+			} else {
+				active = b.parent && !b.taken
+				if active && tag != "else" {
+					holds, err := expression.Condition(code, vars)
+					if err != nil {
+						return "", nil, err
+					}
+					active = holds
+				}
+				b.taken = b.taken || active
+			}
 		}
-		name, source := text[set[2]:set[3]], text[set[4]:set[5]]
-		value, err := expression.Eval(source, vars)
-		if err != nil {
-			return "", nil, fmt.Errorf("set %s: %w", name, err)
-		}
-		vars[name] = value
-		out.WriteString(text[:set[0]])
-		end := set[1]
 		if trim && end < len(text) && text[end] == '\n' {
 			end++
 		}
-		text = text[end:]
+		text, scan = text[end:], scan[end:]
 	}
+	if len(stack) > 0 {
+		return "", nil, fmt.Errorf("if without endif")
+	}
+	out.WriteString(text)
+	return out.String(), vars, nil
 }

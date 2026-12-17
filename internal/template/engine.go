@@ -2,12 +2,17 @@ package template
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"go/ast"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
+	"text/template/parse"
 	"time"
 	"unicode"
 
@@ -34,7 +39,8 @@ type Engine struct {
 func init() {
 	// lookup('template', ...) in expressions renders with this engine
 	expression.RenderTemplate = func(text string, vars map[string]interface{}) (string, error) {
-		return NewEngine().Render(context.Background(), text, vars)
+		ctx := context.Background()
+		return NewEngine().Render(ctx, text, FileVariables(ctx, vars))
 	}
 }
 
@@ -42,6 +48,9 @@ func NewEngine() *Engine {
 	engine := &Engine{
 		funcMap: template.FuncMap{
 			"default":   defaultFunc,
+			"index":     expression.TemplateIndex,
+			"operand":   expression.TemplateOperand,
+			"receiver":  expression.TemplateReceiver,
 			"upper":     strings.ToUpper,
 			"lower":     strings.ToLower,
 			"title":     toTitle,
@@ -152,7 +161,7 @@ func (e *Engine) SetSecretLookup(lookup func(string, string, string) (string, er
 
 // ExpressionVariables returns transient evaluation variables with this engine's resolver.
 func (e *Engine) ExpressionVariables(variables map[string]interface{}) map[string]interface{} {
-	if e == nil {
+	if e == nil || expression.HasResolver(variables) {
 		return variables
 	}
 	return expression.WithFilters(expression.WithSecretLookup(variables, e.secretLookup), e.expressionFilters)
@@ -177,7 +186,7 @@ func (e *Engine) GetSecretManager() *secrets.TemplateSecretManager {
 
 // Render renders a template string with variables
 func (e *Engine) Render(ctx context.Context, templateStr string, variables map[string]interface{}) (string, error) {
-	variables = e.ExpressionVariables(variables)
+	variables = expression.EvaluationVars(ctx, e.ExpressionVariables(variables))
 	// no template syntax at all: most arguments; the passes below are
 	// regular expressions over the whole text
 	if !strings.Contains(templateStr, "{") {
@@ -203,7 +212,7 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 		return restoreRaw(out, raws), nil
 	}
 
-	templateStr, variables, err := applySets(templateStr, variables, opts.trim)
+	templateStr, variables, err := selectBlocks(templateStr, variables, opts.trim)
 	if err != nil {
 		return "", err
 	}
@@ -217,6 +226,10 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 		templateStr = blockTagNewline.ReplaceAllString(templateStr, "$1")
 	}
 	templateStr, values, exprErr := evalBlocks(templateStr, variables)
+	var failure *expression.EntryError
+	if errors.As(exprErr, &failure) {
+		return "", exprErr
+	}
 	if !strings.Contains(templateStr, "{{") && !strings.Contains(templateStr, "{%") {
 		return restoreLoops(restoreBlocks(templateStr, values), loops), nil
 	}
@@ -228,21 +241,31 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	}
 
 	// Get or parse template from cache
-	tmpl, err := e.templateCache.GetOrParse(ctx, converted, e.funcMap)
-	if err != nil {
-		// the expression's own error says more (a locked vault, a
-		// missing file) than the fallback's
-		if exprErr != nil {
-			return "", exprErr
+	tmpl, cached := e.templateCache.Get(ctx, converted)
+	if !cached {
+		tmpl, err = template.New("template").Funcs(e.funcMap).Parse(converted)
+		if err != nil {
+			if exprErr != nil {
+				return "", exprErr
+			}
+			return "", fmt.Errorf("failed to parse template: %w", err)
 		}
-		return "", fmt.Errorf("failed to parse template: %w", err)
+		// Publish only fully rewritten trees. Each execution supplies its own root.
+		for _, t := range tmpl.Templates() {
+			t.Tree = t.Tree.Copy()
+			indexFields(t.Root)
+		}
+		_ = e.templateCache.Set(ctx, converted, tmpl)
 	}
 
 	// Execute template using pooled buffer
 	buf := bufferpool.GetBytesBuffer()
 	defer bufferpool.PutBytesBuffer(buf)
 
-	if err := tmpl.Execute(buf, variables); err != nil {
+	if err := tmpl.Execute(buf, expression.TemplateRoot{Vars: variables}); err != nil {
+		if errors.As(err, &failure) {
+			return "", err
+		}
 		if exprErr != nil {
 			return "", exprErr
 		}
@@ -253,31 +276,79 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	// error, as Jinja does. default(...) and "is defined" still work.
 	out := buf.String()
 	if strings.Contains(out, noValue) && !strings.Contains(templateStr, noValue) {
-		return "", fmt.Errorf("undefined variable in %q", templateStr)
+		return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
 	}
 	return restoreLoops(restoreBlocks(out, values), loops), nil
 }
 
 const noValue = "<no value>"
 
-var rawBlock = regexp.MustCompile(`(?s)\{%\s*raw\s*%\}(.*?)\{%\s*endraw\s*%\}`)
+var rawBlock = regexp.MustCompile(`(?s)^\{%\s*raw\s*%\}(.*?)\{%\s*endraw\s*%\}`)
 
-// extractRaw swaps raw blocks for placeholders
+// Skip whole expressions and statements when looking for comments or raw
+// text. A delimiter in a string literal is part of the expression.
 func extractRaw(text string) (string, []string) {
-	if !strings.Contains(text, "raw") {
+	if !strings.Contains(text, "{#") && !strings.Contains(text, "raw") {
 		return text, nil
 	}
+	var out strings.Builder
 	var raws []string
-	out := rawBlock.ReplaceAllStringFunc(text, func(block string) string {
-		raws = append(raws, rawBlock.FindStringSubmatch(block)[1])
-		return fmt.Sprintf("\x01%d\x01", len(raws)-1)
-	})
-	return out, raws
+	start := 0
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] != '{' {
+			continue
+		}
+		switch text[i+1] {
+		case '#':
+			if end := strings.Index(text[i+2:], "#}"); end >= 0 {
+				out.WriteString(text[start:i])
+				start = i + end + 4
+				i = start - 1
+			}
+		case '%', '{':
+			if loc := rawBlock.FindStringSubmatchIndex(text[i:]); loc != nil {
+				out.WriteString(text[start:i])
+				fmt.Fprintf(&out, "\x02%d\x02", len(raws))
+				raws = append(raws, text[i+loc[2]:i+loc[3]])
+				start = i + loc[1]
+				i = start - 1
+			} else if end := exprBlockEnd(text, i+2); end >= 0 {
+				i = end - 1
+			}
+		}
+	}
+	out.WriteString(text[start:])
+	return out.String(), raws
+}
+
+// Keep offsets into the original source while hiding delimiters inside
+// expressions and quoted statement arguments from the control-tag regexes.
+func controlText(text string) string {
+	if !strings.Contains(text, "{%") {
+		return text
+	}
+	masked := []byte(text)
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] != '{' || (text[i+1] != '{' && text[i+1] != '%') {
+			continue
+		}
+		end := exprBlockEnd(text, i+2)
+		if end < 0 {
+			break
+		}
+		for j := i + 2; j < end-2; j++ {
+			if masked[j] == '{' && text[j+1] == '%' || masked[j] == '}' && text[j-1] == '%' {
+				masked[j] = ' '
+			}
+		}
+		i = end - 1
+	}
+	return string(masked)
 }
 
 func restoreRaw(text string, raws []string) string {
 	for i, r := range raws {
-		text = strings.Replace(text, fmt.Sprintf("\x01%d\x01", i), r, 1)
+		text = strings.Replace(text, fmt.Sprintf("\x02%d\x02", i), r, 1)
 	}
 	return text
 }
@@ -308,8 +379,6 @@ func blockOptionsFrom(ctx context.Context) blockOptions {
 	return blockOptions{trim: true}
 }
 
-var ifBlock = regexp.MustCompile(`\{%-?\s*(if|elif)\s+(.+?)\s*-?%\}`)
-
 // replaceExprBlocks calls fn for every {{ }} block of text and puts in what
 // it returns. Quoted strings and braces inside a block do not end it, so
 // {{ '{{' }} and {{ {'a': {'b': 1}} }} are one block each.
@@ -332,7 +401,7 @@ func replaceExprBlocks(text string, fn func(block string) string) string {
 	}
 }
 
-// exprBlockEnd is the index just past the }} that closes a block whose
+// exprBlockEnd is the index just past the }} or %} that closes a block whose
 // content starts at from, or -1
 func exprBlockEnd(text string, from int) int {
 	depth := 0
@@ -352,11 +421,84 @@ func exprBlockEnd(text string, from int) int {
 			depth++
 		case c == '}' && depth > 0:
 			depth--
-		case c == '}' && i+1 < len(text) && text[i+1] == '}':
+		case (c == '}' && text[from-1] == '{' || c == '%' && text[from-1] == '%') && i+1 < len(text) && text[i+1] == '}':
 			return i + 2
 		}
 	}
 	return -1
+}
+
+// Route .a.b through the same runtime lookup as index . "a" "b".
+// Only executed branches read their entries, even inside a range or with.
+func indexFields(node parse.Node) {
+	switch n := node.(type) {
+	case *parse.ListNode:
+		if n != nil {
+			for _, child := range n.Nodes {
+				indexFields(child)
+			}
+		}
+	case *parse.IfNode:
+		indexFields(&n.BranchNode)
+	case *parse.RangeNode:
+		indexFields(&n.BranchNode)
+	case *parse.WithNode:
+		indexFields(&n.BranchNode)
+	case *parse.BranchNode:
+		indexFields(n.Pipe)
+		indexFields(n.List)
+		indexFields(n.ElseList)
+	case *parse.ActionNode:
+		indexFields(n.Pipe)
+	case *parse.ChainNode:
+		indexFields(n.Node)
+	case *parse.TemplateNode:
+		if n.Pipe != nil {
+			indexFields(n.Pipe)
+		}
+	case *parse.PipeNode:
+		for _, cmd := range n.Cmds {
+			id, _ := cmd.Args[0].(*parse.IdentifierNode)
+			for i := len(cmd.Args) - 1; i >= 0; i-- {
+				arg := cmd.Args[i]
+				base := arg
+				var fields []string
+				switch x := arg.(type) {
+				case *parse.FieldNode:
+					base, fields = &parse.DotNode{NodeType: parse.NodeDot}, x.Ident
+				case *parse.VariableNode:
+					if x.Ident[0] != "$" {
+						continue
+					}
+					fields, x.Ident = x.Ident[1:], x.Ident[:1]
+				case *parse.DotNode:
+				default:
+					indexFields(arg)
+					continue
+				}
+				path := []parse.Node{base}
+				for _, key := range fields {
+					path = append(path, &parse.StringNode{NodeType: parse.NodeString, Text: key, Quoted: strconv.Quote(key)})
+				}
+				if i == 1 && id != nil && id.Ident == "index" {
+					cmd.Args = slices.Replace(cmd.Args, i, i+1, path...)
+					continue
+				}
+				// With no keys, index unwraps a bare dot or dollar.
+				fn := "index"
+				if i > 0 && id != nil && (id.Ident == "len" || id.Ident == "index") {
+					fn = "operand"
+				} else if slices.ContainsFunc(fields, ast.IsExported) {
+					fn = "receiver"
+				}
+				args := append([]parse.Node{parse.NewIdentifier(fn).SetPos(arg.Position())}, path...)
+				cmd.Args[i] = &parse.PipeNode{NodeType: parse.NodePipe, Pos: arg.Position(), Cmds: []*parse.CommandNode{{NodeType: parse.NodeCommand, Args: args}}}
+				if fn == "receiver" {
+					cmd.Args[i] = &parse.ChainNode{NodeType: parse.NodeChain, Pos: arg.Position(), Node: cmd.Args[i], Field: fields}
+				}
+			}
+		}
+	}
 }
 
 // evalBlocks evaluates {{ }} blocks as Jinja expressions (comparisons,
@@ -369,24 +511,10 @@ func evalBlocks(text string, variables map[string]interface{}) (string, []string
 		return text, nil, nil
 	}
 	var firstErr error
-	// {% if %} / {% elif %} conditions become literals the Go path accepts
-	text = ifBlock.ReplaceAllStringFunc(text, func(block string) string {
-		m := ifBlock.FindStringSubmatch(block)
-		holds, err := expression.Condition(m[2], variables)
-		if err != nil {
-			// the Go path would only say "function x not defined"
-			if firstErr == nil {
-				firstErr = err
-			}
-			return block
-		}
-		return fmt.Sprintf("{%% %s %t %%}", m[1], holds)
-	})
-
 	var values []string
 	out := replaceExprBlocks(text, func(block string) string {
 		inner := strings.TrimSpace(block[2 : len(block)-2])
-		if inner == "" || strings.HasPrefix(inner, ".") {
+		if inner == "" || expression.GoSyntax(inner) || ((inner == "end" || inner == "else") && !expression.HasVariable(variables, inner)) {
 			return block
 		}
 		// A top-level inline if is decided here, once, so a None branch can
@@ -507,7 +635,19 @@ func (e *Engine) RenderFile(ctx context.Context, filePath string, variables map[
 		}
 	}
 
-	return e.Render(ctx, string(content), variables)
+	return e.Render(ctx, string(content), FileVariables(ctx, variables))
+}
+
+// FileVariables supplies the same header to template files and lookups.
+func FileVariables(ctx context.Context, vars map[string]any) map[string]any {
+	_, bound := expression.Scope(ctx)["ansible_managed"]
+	if bound || expression.HasVariable(vars, "ansible_managed") {
+		return vars
+	}
+	out := make(map[string]any, len(vars))
+	maps.Copy(out, vars)
+	out["ansible_managed"] = "Ansible managed"
+	return out
 }
 
 // ValidateTemplate validates template syntax
@@ -527,45 +667,27 @@ func (e *Engine) ValidateTemplate(templateStr string) error {
 
 // RenderTaskArgs renders template variables in task arguments
 func (e *Engine) RenderTaskArgs(ctx context.Context, args map[string]interface{}, variables map[string]interface{}) (map[string]interface{}, error) {
-	variables = e.ExpressionVariables(variables)
-	result := make(map[string]interface{})
-
-	for key, value := range args {
-		renderedValue, err := e.renderValue(ctx, value, variables)
-		if err != nil {
-			return nil, fmt.Errorf("failed to render arg %s: %w", key, err)
-		}
-		if renderedValue == expression.Omit {
-			continue
-		}
-		result[key] = renderedValue
-	}
-
-	return result, nil
+	variables = expression.EvaluationVars(ctx, e.ExpressionVariables(variables))
+	value, err := e.renderValue(ctx, args, variables)
+	result, _ := value.(map[string]any)
+	return result, err
 }
 
-// renderValue recursively renders template variables in any value type
-func (e *Engine) renderValue(ctx context.Context, value interface{}, variables map[string]interface{}) (interface{}, error) {
+func (e *Engine) renderValue(ctx context.Context, value any, variables map[string]any) (any, error) {
 	switch v := value.(type) {
 	case string:
-		// "{{ list_or_map }}" keeps its type, so a variable can feed a list
-		// argument (packages, groups, ports); scalars stay strings because
-		// modules read them as such
-		if inner, whole := expression.Unwrap(v); whole {
-			if native, err := expression.Eval(inner, variables); err == nil {
-				switch native.(type) {
-				case []interface{}, map[string]interface{}:
-					return native, nil
-				}
-			}
+		if x, err := expression.WholeValue(v, variables); x != nil {
+			return expression.Finalize(x)
+		} else if errors.As(err, new(*expression.EntryError)) {
+			return nil, err
 		}
 		return e.Render(ctx, v, variables)
 	case map[string]interface{}:
 		result := make(map[string]interface{})
-		for k, val := range v {
-			renderedVal, err := e.renderValue(ctx, val, variables)
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			renderedVal, err := e.renderValue(ctx, v[k], variables)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("failed to render arg %s: %w", k, err)
 			}
 			// omit drops the key, in nested options too
 			if renderedVal == expression.Omit {
@@ -635,14 +757,15 @@ func (e *Engine) convertJinja2Syntax(input string) (string, error) {
 		return match
 	})
 
+	control := regexp.MustCompile(`\{\{-?\s*(if|with|range|block|define)\s`).MatchString(result)
 	// Convert {{ variable }} to {{ .variable }}
 	varRegex := regexp.MustCompile(`\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*\}\}`)
 	result = varRegex.ReplaceAllStringFunc(result, func(match string) string {
 		// Extract variable name
 		varName := strings.Trim(match, "{} ")
 
-		// Don't modify if it already starts with a dot or contains function calls
-		if strings.HasPrefix(varName, ".") || strings.Contains(varName, "(") {
+		// Preserve Go control actions for the fallback parser.
+		if varName == "end" || (varName == "else" && control) {
 			return match
 		}
 

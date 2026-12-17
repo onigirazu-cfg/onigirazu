@@ -24,11 +24,21 @@ func (e *ExecutionEngine) runSetup(ctx context.Context, task *types.Task, host *
 		result.Error = fmt.Sprintf("failed to gather facts: %v", err)
 	} else {
 		facts := hostFacts(*host, sf)
+		if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok {
+			e.mutex.Lock()
+			if _, saved := view.facts[host.Name]; !saved && view.before != nil {
+				if view.facts == nil {
+					view.facts = map[string]map[string]any{}
+				}
+				view.facts[host.Name], _ = e.hostFactsOf(host.Name)
+			}
+			e.mutex.Unlock()
+		}
 		e.setFacts(host.Name, facts)
 		result.Output["ansible_facts"] = filterFacts(facts, factFilters(args["filter"]))
 	}
 	result.Duration = time.Since(start)
-	return e.finishTask(task, host, result, playResult)
+	return e.finishTask(ctx, task, host, result, playResult)
 }
 
 // factFilters reads setup's filter: a pattern, a list of them, or a

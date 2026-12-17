@@ -5,6 +5,7 @@ import (
 	"crypto/sha1" // #nosec G505 -- the sha1 filter is what Ansible offers
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -435,7 +436,12 @@ func builtinFilters221(fn func(name string, f func(params ...interface{}) (inter
 			return uuid.NewSHA1(ns, []byte(str(pos[0]))).String(), nil
 		}),
 		fn("type_debug", func(p ...interface{}) (interface{}, error) {
-			switch p[0].(type) {
+			switch v := p[0].(type) {
+			case *EntryError:
+				if errors.Is(v, ErrUndefined) {
+					return "UndefinedMarker", nil
+				}
+				return "CapturedExceptionMarker", nil
 			case nil:
 				return "NoneType", nil
 			case bool:

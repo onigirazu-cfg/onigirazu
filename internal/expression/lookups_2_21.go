@@ -26,13 +26,16 @@ func lookupVarsPlugin(vars map[string]interface{}, terms []interface{}) ([]inter
 	names, kw := lookupArgs(terms, "default")
 	out := make([]interface{}, 0, len(names))
 	for _, n := range names {
-		v, ok := vars[fmt.Sprint(n)]
+		v, ok := readVariable(vars, fmt.Sprint(n))
 		if !ok {
 			if d, has := kw["default"]; has {
 				out = append(out, d)
 				continue
 			}
 			return nil, fmt.Errorf("lookup vars: no variable %q", n)
+		}
+		if err, failed := v.(*EntryError); failed {
+			return nil, err
 		}
 		out = append(out, v)
 	}
@@ -43,6 +46,13 @@ func lookupVarnames(vars map[string]interface{}, terms []interface{}) ([]interfa
 	names := make([]string, 0, len(vars))
 	for n := range vars {
 		names = append(names, n)
+	}
+	if s, ok := vars[lazyKey].(scope); ok {
+		for name := range s {
+			if _, present := vars[name]; !present {
+				names = append(names, name)
+			}
+		}
 	}
 	sort.Strings(names)
 	out := []interface{}{}
@@ -66,7 +76,8 @@ func lookupVarnames(vars map[string]interface{}, terms []interface{}) ([]interfa
 // lookupInventoryHostnames expands a host pattern with the groups variable:
 // names, group names, "all", a:b (union), a:!b (difference), a:&b (intersection)
 func lookupInventoryHostnames(vars map[string]interface{}, terms []interface{}) ([]interface{}, error) {
-	groups, _ := vars["groups"].(map[string]interface{})
+	value, _ := readVariable(vars, "groups")
+	groups, _ := value.(map[string]any)
 	all := []string{}
 	if a, ok := groups["all"]; ok {
 		for _, h := range toList(a) {

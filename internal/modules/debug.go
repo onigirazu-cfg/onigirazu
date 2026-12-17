@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
@@ -48,17 +47,18 @@ func (m *DebugModule) Execute(ctx context.Context, host types.Host, args map[str
 		msg = msgVal
 	} else if varVal, exists := args["var"]; exists {
 		// Support for var parameter (print variable)
-		if varStr, ok := varVal.(string); ok {
-			vars := taskVars(args)
-			value, found := lookupVar(vars, varStr)
-			if !found {
-				// an expression, as in Ansible: result['stdout'], x | length
-				if v, err := expression.Eval(varStr, vars); err == nil {
-					value, found = v, true
-				}
+		if code, ok := varVal.(string); ok {
+			varStr, err := expression.DebugName(ctx, code)
+			if err != nil {
+				result.Success = false
+				result.Error = "debug var expects a bare expression, drop the braces"
+				return result, nil
 			}
-			if !found {
-				value = "VARIABLE IS NOT DEFINED!"
+			vars := expression.EvaluationVars(ctx, taskVars(args))
+			value, err := expression.DebugValue(varStr, vars)
+			if err != nil {
+				result.Success, result.Error = false, err.Error()
+				return result, nil
 			}
 			msg = varStr + ": " + debugText(value)
 			result.Output[varStr] = value
@@ -93,21 +93,6 @@ func (m *DebugModule) Validate(args map[string]interface{}) error {
 	}
 
 	return nil
-}
-
-// lookupVar resolves a dotted path ("result.stdout") in vars
-func lookupVar(vars map[string]interface{}, path string) (interface{}, bool) {
-	var cur interface{} = vars
-	for _, key := range strings.Split(path, ".") {
-		m, ok := cur.(map[string]interface{})
-		if !ok {
-			return nil, false
-		}
-		if cur, ok = m[key]; !ok {
-			return nil, false
-		}
-	}
-	return cur, true
 }
 
 // debugText prints a value the way Ansible's output shows it: text as is,

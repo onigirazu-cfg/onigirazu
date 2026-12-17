@@ -238,6 +238,9 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 			return types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module, Failed: true,
 				Error: err.Error(), Timestamp: time.Now()}, nil
 		}
+		if key := expressionArgument(resolved.Module); key != "" && resolved.Args[key] != nil {
+			return types.TaskResult{TaskName: task.Name, Host: host.Name, Module: resolved.Module, Failed: true, Error: "dynamic action cannot supply an expression argument"}, nil
+		}
 		task = resolved
 	}
 	module, err := r.GetModule(task.Module)
@@ -482,6 +485,9 @@ func resolveDynamicAction(task *types.Task) (*types.Task, error) {
 		}
 		resolved.Module, resolved.Args = types.ShortModuleName(name), args
 		types.CanonicalArgs(resolved.Module, resolved.Args)
+		if key := expressionArgument(resolved.Module); key != "" && args[key] != nil {
+			return nil, fmt.Errorf("dynamic action cannot supply an expression argument")
+		}
 		return &resolved, nil
 	}
 	name, _ := task.Args["_module"].(string)

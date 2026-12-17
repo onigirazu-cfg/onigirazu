@@ -1102,7 +1102,7 @@ func TestGetExecutionSummary(t *testing.T) {
 
 // TestConditionHolds_Template tests conditions written as templates
 func TestConditionHolds_Template(t *testing.T) {
-	engine, _, _, _, _, mockTemplateEngine := createTestEngine()
+	engine, _, _, _, _, _ := createTestEngine()
 	ctx := context.Background()
 	vars := map[string]interface{}{"test_var": "value", "enabled": "yes", "count": 0}
 
@@ -1119,13 +1119,9 @@ func TestConditionHolds_Template(t *testing.T) {
 		assert.Equal(t, want, holds, cond)
 	}
 
-	// anything else with braces is rendered and read as a boolean
-	mockTemplateEngine.On("Render", ctx, "{{ a }}{{ b }}", vars).Return("no", nil).Once()
-	holds, err := engine.conditionHolds(ctx, "{{ a }}{{ b }}", vars)
-	assert.NoError(t, err)
-	assert.False(t, holds)
-
-	mockTemplateEngine.On("Render", ctx, "{{ x }} {{ y", vars).Return("", errors.New("template error")).Once()
+	// A condition cannot be assembled from rendered values.
+	_, err := engine.conditionHolds(ctx, "{{ a }}{{ b }}", vars)
+	assert.ErrorContains(t, err, "braces")
 	_, err = engine.conditionHolds(ctx, "{{ x }} {{ y", vars)
 	assert.Error(t, err)
 
