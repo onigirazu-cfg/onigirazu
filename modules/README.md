@@ -441,7 +441,7 @@ Render a Jinja2 template on the control machine and write it to the host.
 | `lstrip_blocks` | boolean | `false` | Remove spaces before a tag at the start of a line (`{%+` keeps them) |
 | `validate` | string | - | Command run on a copy of the new content before the file is written, `%s` = the copy; a non-zero exit fails the task and leaves the file as it was (`/usr/sbin/sshd -t -f %s`) |
 
-`{%-`/`-%}` strip whitespace, as in Ansible. `ansible_managed` is "Ansible managed" unless the playbook sets it. Returns `dest`, `size`, `checksum` and `backup_file` when a backup was made.
+`{%-`/`-%}` strip whitespace, as in Ansible. Both this module and `lookup('template', ...)` use "Ansible managed" for `ansible_managed` unless the playbook or inventory supplies a value, including a template. Returns `dest`, `size`, `checksum` and `backup_file` when a backup was made.
 
 #### Example
 
@@ -2238,7 +2238,17 @@ Print a message or a variable.
 | `msg` | any | - | Message (templated) |
 | `var` | string | - | Variable or expression to print: `result.stdout`, `result['stdout']`, `items \| length` |
 
-One of them is required; `msg` wins when both are given. An undefined `var` prints "VARIABLE IS NOT DEFINED!".
+Supply at least one argument. `msg` wins when both are given. A missing name, map key or list index in `var` prints `null`. Accessing an attribute on a missing or scalar parent prints "VARIABLE IS NOT DEFINED!". Both succeed. A cycle or type error still fails the task.
+
+An existing hyphenated key such as `labels.display-name` is read literally.
+Bracket notation such as `labels['display-name']` is portable to Ansible.
+
+Write `var` as a bare expression, such as `var: a + 1` or `var: result.stdout`.
+If a playbook defines `field: port`, then `var: "{{ field }}"` prints the value
+of `port` under the key `port`. A literal path such as `"{{ fm.f }}"` also
+works when it leads to a plain variable name in a definition. Computed strings
+and runtime data cannot supply that name. To interpolate text, use
+`msg: "Result was {{ result.stdout }}"`.
 
 #### Example
 
@@ -2263,7 +2273,10 @@ is in `hostvars` and `groups`. Runs once per task (once per loop item), whatever
 | `groups` | string/list | - | Groups to add it to (created when missing); `group`, `groupname` are aliases |
 | any other | any | - | Host variables, connection ones included (`ansible_host`, `ansible_port`, `ansible_user`, `ansible_ssh_private_key_file`, ...) |
 
-A host the inventory has gets the variables and the groups. The result is `add_host: {host_name, groups, host_vars}`.
+For a host already targeted by the play, the next task sees the updated inventory
+values. Later plays see them too. Values supplied by `add_host` stay literal,
+including any template syntax in a registered result passed to the module.
+The result is `add_host: {host_name, groups, host_vars}`.
 
 ```yaml
 - name: The new VM
@@ -2317,6 +2330,38 @@ Fail unless every expression holds.
 
 On failure the result has `assertion` (the failed expression) and `evaluated_to: false`.
 
+A dynamic action mapping can select `assert` or `debug` with
+`module: "{{ selector }}"`. Write `that` or `var` directly in the mapping.
+A rendered action string cannot supply expression source. A string that
+selects `template` with `delegate_to` can use delegate-only variables in
+the template file.
+
+Write each condition as a bare expression such as `a == 1`. A single complete
+template expression such as `"{{ a == 1 }}"` also works. Drop the braces from
+mixed expressions such as `"{{ a }} == 1"`. Conditions reject control blocks
+such as `{% if use_tls %}`. Use a bare expression such as
+`(use_tls and port == 443) or (not use_tls and port == 80)` instead. In a bare expression, quoted
+delimiters are literal text. For example, `'{{ x }}' in config_text` searches
+for the characters `{{ x }}`. These rules also apply to `when`, `until`,
+`changed_when`, `failed_when` and `break_when`.
+
+Given `checks: ["a == 1", "{{ port443 == 443 }}"]`, `that: "{{ checks }}"`
+tests each original entry separately. This also works for paths such as
+`{{ app.checks }}` when `app` aliases a playbook map. A computed list of booleans
+such as `that: "{{ [ready, healthy] }}"` checks each boolean. Strings
+from runtime data cannot supply conditions. A mapping inside braces is
+invalid, even as one entry in a list of assertions. If a wrapped condition
+selects a plain name from a definition, that name must exist. Bare
+conditions such as `when: items` still use truthiness.
+Use a single condition for `when` instead of passing a list through braces.
+
+With `expr: "a == 1"` in play, role or inventory variables, `that: "{{ expr }}"`
+checks the original definition. Literal paths such as `"{{ cm.ready }}"`,
+`"{{ cm['ready'] }}"` and `"{{ cl[0] }}"` follow the same rule.
+Text from registered output, facts, lookups,
+loop items and job parameters cannot supply expression source. Compare it
+directly, for example `that: result.stdout == 'ready'`. Messages still accept templates.
+
 #### Example
 
 ```yaml
@@ -2331,6 +2376,9 @@ On failure the result has `assertion` (the failed expression) and `evaluated_to:
 ### include_vars
 
 Load variables from YAML or JSON files on the control machine into the host's variables.
+With `file`, `dir` or `name`, templates are evaluated when a task uses the entry.
+Unused entries can refer to missing variables. If a definition reads a registered
+result, any template syntax in that result stays literal.
 
 #### Parameters
 

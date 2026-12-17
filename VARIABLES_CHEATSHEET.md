@@ -38,6 +38,19 @@ Every fact exists under two names: `onigirazu_*` and the Ansible name `ansible_*
 {{ ansible_play_hosts_all }}          # every host of the play
 ```
 
+Extra variables (`-e`) take precedence over computed values such as
+`group_names`, even when the task defines its own variables.
+
+Connection settings can refer to definitions from `apply -e @file` or a
+serve job. For example, inventory can set `ansible_port: "{{ selected_port }}"`
+and `inventory_port: "22"`, while the extra variables define
+`selected_port: "{{ inventory_port }}"`. Request and event values stay literal
+at every step.
+
+A playbook variable such as `debug_key: settings.foo` can select a path for
+`debug: {var: "{{ debug_key }}"}`. Literal indexes such as `settings.items[0]`
+also work. Runtime data cannot supply the expression.
+
 ### Basic Host Info
 
 ```yaml
@@ -247,6 +260,86 @@ defaults and vars, inventory and `vars_files` values, also inside lists and maps
 (`ssh_port: "{{ custom_port | default(22) }}"` in a role's defaults). `-e` values and what
 `register`/`set_fact` stored are data and are not rendered again.
 
+Each host evaluates definitions on demand. A retry gets a fresh result
+scope so an alias used by `until`, `changed_when` or `failed_when` sees
+the current register and `_task.result`.
+Maps and lists share their entries through aliases. For example, given
+`app: {root: /opt/app, config_dir: "{{ alias.root }}/conf"}` and
+`alias: "{{ app }}"`, reading `alias.config_dir` produces `/opt/app/conf`.
+A conditional such as `{{ app if enabled else fallback }}` also keeps the
+selected container. Unused branches and default values stay unevaluated.
+
+Literal entries follow the same rules as variable entries. For example,
+`{{ [missing, 'ready'] | last }}` returns `ready`, while `first` reports
+the missing variable. This also applies to nested lists, tuples and
+dictionaries. A final task argument must resolve every entry it returns.
+
+`{{ true | ternary('ready', missing) }}` returns `ready`. A dictionary
+method such as `settings.get('port', missing)` requires a valid fallback
+even when the key exists. Use `settings.port | default(8080)` to supply
+a fallback for an undefined field. Add the boolean argument, as in
+`settings.port | default(8080, true)`, to replace zero, false, empty
+strings and empty containers too. A nonempty string such as `'0'` is
+preserved. Text filters accept native values, so `{{ 5 | trim }}` yields
+the text `5`.
+
+Length, truth tests, map membership and keys leave entries alone.
+Equality checks the container type, length and identity before comparing
+entries in order. List membership stops at the first match. For example,
+with `items: [a, "{{ missing }}"]`, both `'a' in items` and
+`items == items` are true. Searching for `'b'` reaches the missing entry
+and reports its error.
+
+Indexing, slicing, list concatenation, `first` and `last` let you use the
+good entries. For the same list, `items | select('defined') | list`
+returns `[a]` and `items | map('default', 'b') | list` returns `[a, b]`.
+The `list` filter splits a string into characters and returns the keys of
+a mapping. Numbers and booleans are not iterable.
+
+`app.root is defined` checks just that entry. Passing the whole map to a
+module, printing it or converting it to JSON reads every entry. A failed
+entry reports its path and cause. Other entries remain available, even
+through `vars[key]` or `lookup('vars', key)`. Later tasks and loop items
+read definitions again with their current values.
+
+If a command prints `{{ 6 * 7 }}` and `message: "{{ r.stdout }}"` reads its
+registered output, `{{ message }}` produces the literal text `{{ 6 * 7 }}`.
+The same rule applies to facts, file lookups, loop items and inline template content.
+
+Tests such as `is defined` and `is undefined` resolve the requested value first.
+A missing name, attribute or index remains undefined through a filter or
+operator. For example, `{{ (missing | length) | default('dd') }}` returns
+`dd`. A cycle or type error still fails the task, even with `default`,
+`is defined` or `select('defined')`.
+
+Like `vars_files`, `include_vars` supplies definitions. A later `set_fact`
+can change what a definition reads. The fact itself stays literal.
+
+`hostvars[h]` reads host `h` at the start of the task, even for the current
+host. It includes play variables. Inventory definitions resolve on demand
+using that host's variables. Facts, registered output and values supplied
+by `add_host` stay literal. Task variables, loop items and writes by the
+running task are absent. After `group_by`, the next task sees the updated
+groups and their variables.
+
+Task variables can override `inventory_hostname` and `group_names`. The
+inventory supplies `groups` and `hostvars`. A task definition such as
+`color: "{{ color }}-green"` is cyclic. To extend an inventory value,
+use `color: "{{ hostvars[inventory_hostname].color }}-green"`.
+
+`changed_when` and `failed_when` evaluate aliases after the action, so
+a file lookup sees the content the action just wrote. Use a separate
+earlier task to save the previous content.
+
+Connection overrides in `apply -e` and configured `serve` jobs can use
+templates such as `ansible_port: "{{ job_port }}"`. Request overrides,
+MCP parameters and rendered event or webhook values stay literal.
+The Go template fallback reads only the requested path. For example,
+`{{ index .services .idx }}` leaves other services unevaluated. Inside a
+`range`, use `.` for the current item and `$.name` for a root variable.
+Using the whole root, as in `{{ len . }}`, includes only variables that
+resolve successfully.
+
 ```yaml
 plays:
   - name: Deploy App
@@ -294,7 +387,7 @@ plays:
 tasks:
   - name: Show all host variables
     debug:
-      msg: "{{ hostvars[inventory_hostname] }}"   # debug var takes only dotted paths
+      msg: "{{ hostvars[inventory_hostname] }}"
 ```
 
 ### Show Specific Variable
