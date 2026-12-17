@@ -123,6 +123,9 @@ func Finalize(value any) (any, error) {
 	return finalize(value, nil)
 }
 
+// fallbackKey marks a scope whose fallback is being prepared.
+const fallbackKey = "\x00fallback"
+
 // FallbackVars exposes plain values to text/template. Record failures separately
 // so a bad entry does not prevent access to the rest of its container.
 func FallbackVars(vars map[string]any, failed func(any, any, error)) map[string]any {
@@ -134,8 +137,16 @@ func FallbackVars(vars map[string]any, failed func(any, any, error)) map[string]
 	maps.Copy(all, pending)
 	maps.Copy(all, vars)
 	delete(all, lazyKey)
+	if _, nested := pending[fallbackKey]; nested {
+		value, _ := finalize(all, failed)
+		out, _ := value.(map[string]any)
+		return out
+	}
+	pending[fallbackKey] = true
+	defer delete(pending, fallbackKey)
 	// A speculative read can reach a definition still being rendered by the
-	// caller. Retry only newly cached cycles, never an active definition.
+	// caller. Forget the cycles it stores, never an active definition. Only
+	// the outermost fallback does this: nested ones would repeat the work.
 	saved := make(map[*cell]func() (any, error))
 	var collect func(any)
 	collect = func(v any) {
@@ -155,12 +166,17 @@ func FallbackVars(vars map[string]any, failed func(any, any, error)) map[string]
 		}
 	}
 	collect(all)
-	value, _ := finalize(all, failed)
-	for c, eval := range saved {
-		if holdsCycle(c.value, map[*cell]bool{}) {
-			c.eval, c.value = eval, nil
+	forget := func() {
+		for c, eval := range saved {
+			if holdsCycle(c.value, map[*cell]bool{}) {
+				c.eval, c.value = eval, nil
+			}
 		}
 	}
+	_, _ = finalize(all, func(any, any, error) {})
+	forget() // entries spoiled by a nested fallback get a second chance
+	value, _ := finalize(all, failed)
+	forget()
 	out, _ := value.(map[string]any)
 	return out
 }

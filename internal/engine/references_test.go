@@ -421,3 +421,34 @@ func TestFallbackKeepsContainers(t *testing.T) {
 		require.Equal(t, "EXAMPLE.COM EXAMPLE.COM", got, read)
 	}
 }
+
+func TestNestedFallbackWorkIsBounded(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	file := filepath.Join(t.TempDir(), "value.j2")
+	require.NoError(t, os.WriteFile(file, []byte("{{ .name }}"), 0o600))
+	v := map[string]any{"name": "example.com", "banner": "{{ upper .name }}"}
+	for i := range 22 {
+		v[fmt.Sprintf("v%02d", i)] = fmt.Sprintf("{{ [banner, lookup('template', %q)] }}", file)
+	}
+	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+	done := make(chan string, 1)
+	go func() {
+		got, err := e.renderEvaluation(ctx, "{{ banner }} {{ v03[0] }} {{ v21[1] }}", v)
+		done <- fmt.Sprint(got, err)
+	}()
+	select {
+	case got := <-done:
+		require.Equal(t, "EXAMPLE.COM EXAMPLE.COM example.com<nil>", got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("nested fallbacks repeat their work")
+	}
+}
+
+func TestFallbackReadsEntrySpoiledByNestedFallback(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]any{"name": "example.com", "alias": "{{ banner }}", "banner": "{{ upper .name }}", "other": "{{ banner }}", "last": "{{ [other] }}"}
+	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+	got, err := e.renderEvaluation(ctx, "{{ lower .other }} {{ index .last 0 }}", v)
+	require.NoError(t, err)
+	require.Equal(t, "example.com EXAMPLE.COM", got)
+}
