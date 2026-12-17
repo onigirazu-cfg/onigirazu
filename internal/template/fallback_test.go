@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/stretchr/testify/require"
@@ -89,8 +90,8 @@ func TestFallbackWholeScope(t *testing.T) {
 		"item": data,
 	})
 	for code, want := range map[string]string{
-		"{{ len . }}":                      "1",
-		"{{ len $ }}":                      "1",
+		"{{ len . }}":                      "2",
+		"{{ len $ }}":                      "2",
 		"{{ with . }}{{ .item }}{{ end }}": data,
 		"{{ range . }}{{ . }}{{ end }}":    data,
 		`{{ printf "%v" . }}`:              "map[item:" + data + "]",
@@ -100,4 +101,58 @@ func TestFallbackWholeScope(t *testing.T) {
 		require.NoError(t, err, code)
 		require.Equal(t, want, got, code)
 	}
+}
+
+func TestFallbackMethods(t *testing.T) {
+	date := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	v := map[string]any{"release_date": date, "nested": map[string]any{"date": date}}
+	got, err := NewEngine().Render(t.Context(), `{{ .release_date.Year }} {{ .release_date.Format "2006-01-02" }} {{ .nested.date.UTC.Year }}`, v)
+	require.NoError(t, err)
+	require.Equal(t, "2026 2026-12-17 2026", got)
+}
+
+func TestFallbackLengths(t *testing.T) {
+	reads := 0
+	bad := expression.Deferred("bad", func() (any, error) {
+		reads++
+		return nil, errors.New("unavailable")
+	})
+	nested := map[string]any{"bad": bad}
+	ctx := expression.WithScope(t.Context(), map[string]any{
+		"hostvars": &expression.IndexedMap{Entries: func() map[string]any { return nested }},
+		"nested":   nested, "bad": bad,
+	})
+	got, err := NewEngine().Render(ctx, "{{ len . }} {{ len .hostvars }} {{ len .nested }}", nil)
+	require.Zero(t, reads)
+	require.NoError(t, err)
+	require.Equal(t, "3 1 1", got)
+}
+
+func TestFallbackElse(t *testing.T) {
+	e := NewEngine()
+	v := map[string]any{"else": "example.com", "flag": false}
+	got, err := e.Render(t.Context(), "domain={{ else }}", v)
+	require.NoError(t, err)
+	require.Equal(t, "domain=example.com", got)
+	got, err = e.Render(t.Context(), "{{ if .flag }}yes{{ else }}no{{ end }}", v)
+	require.NoError(t, err)
+	require.Equal(t, "no", got)
+}
+
+func TestFallbackMissingTypedKey(t *testing.T) {
+	_, err := NewEngine().Render(t.Context(), "{{ .labels.missing }}", map[string]any{"labels": map[string]string{}})
+	require.ErrorIs(t, err, expression.ErrUndefined)
+}
+
+func TestFallbackMethodReceivers(t *testing.T) {
+	date := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	v := map[string]any{
+		"dates": []any{date},
+		"nested": map[string]any{"Date": date, "bad": expression.Deferred("bad", func() (any, error) {
+			return nil, errors.New("unavailable")
+		})},
+	}
+	got, err := NewEngine().Render(t.Context(), `{{ range .dates }}{{ .Year }}{{ end }} {{ .nested.Date.Year }}`, v)
+	require.NoError(t, err)
+	require.Equal(t, "2026 2026", got)
 }

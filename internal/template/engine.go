@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
 	"maps"
 	"os"
 	"regexp"
@@ -48,6 +49,8 @@ func NewEngine() *Engine {
 		funcMap: template.FuncMap{
 			"default":   defaultFunc,
 			"index":     expression.TemplateIndex,
+			"operand":   expression.TemplateOperand,
+			"receiver":  expression.TemplateReceiver,
 			"upper":     strings.ToUpper,
 			"lower":     strings.ToLower,
 			"title":     toTitle,
@@ -482,8 +485,17 @@ func indexFields(node parse.Node) {
 					continue
 				}
 				// With no keys, index unwraps a bare dot or dollar.
-				args := append([]parse.Node{parse.NewIdentifier("index").SetPos(arg.Position())}, path...)
+				fn := "index"
+				if i > 0 && id != nil && (id.Ident == "len" || id.Ident == "index") {
+					fn = "operand"
+				} else if slices.ContainsFunc(fields, ast.IsExported) {
+					fn = "receiver"
+				}
+				args := append([]parse.Node{parse.NewIdentifier(fn).SetPos(arg.Position())}, path...)
 				cmd.Args[i] = &parse.PipeNode{NodeType: parse.NodePipe, Pos: arg.Position(), Cmds: []*parse.CommandNode{{NodeType: parse.NodeCommand, Args: args}}}
+				if fn == "receiver" {
+					cmd.Args[i] = &parse.ChainNode{NodeType: parse.NodeChain, Pos: arg.Position(), Node: cmd.Args[i], Field: fields}
+				}
 			}
 		}
 	}
@@ -745,6 +757,7 @@ func (e *Engine) convertJinja2Syntax(input string) (string, error) {
 		return match
 	})
 
+	control := regexp.MustCompile(`\{\{-?\s*(if|with|range|block|define)\s`).MatchString(result)
 	// Convert {{ variable }} to {{ .variable }}
 	varRegex := regexp.MustCompile(`\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*\}\}`)
 	result = varRegex.ReplaceAllStringFunc(result, func(match string) string {
@@ -752,7 +765,7 @@ func (e *Engine) convertJinja2Syntax(input string) (string, error) {
 		varName := strings.Trim(match, "{} ")
 
 		// Preserve Go control actions for the fallback parser.
-		if varName == "end" || varName == "else" {
+		if varName == "end" || (varName == "else" && control) {
 			return match
 		}
 

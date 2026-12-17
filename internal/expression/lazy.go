@@ -169,7 +169,7 @@ func Finalize(value any) (any, error) {
 // TemplateRoot keeps the evaluation scope private until a Go template reads it.
 type TemplateRoot struct{ Vars map[string]any }
 
-func (root TemplateRoot) values() map[string]any {
+func (root TemplateRoot) values(shallow bool) map[string]any {
 	pending, _ := root.Vars[lazyKey].(scope)
 	all := make(map[string]any, len(pending)+len(root.Vars))
 	maps.Copy(all, pending)
@@ -177,6 +177,9 @@ func (root TemplateRoot) values() map[string]any {
 	delete(all, lazyKey)
 	delete(all, secretLookupKey)
 	delete(all, scopedFiltersKey)
+	if shallow {
+		return all
+	}
 	for _, name := range slices.Sorted(maps.Keys(all)) {
 		v, err := Finalize(all[name])
 		if err != nil || v == Omit {
@@ -191,14 +194,52 @@ func (root TemplateRoot) values() map[string]any {
 // TemplateIndex uses Go's byte and non-negative sequence indexes even on
 // paths rooted in deferred variables.
 func TemplateIndex(value any, keys ...any) (any, error) {
-	root, rooted := value.(TemplateRoot)
-	if len(keys) == 0 {
-		if rooted {
-			return root.values(), nil
-		}
-		return value, nil
+	if root, ok := value.(TemplateRoot); ok && len(keys) == 0 {
+		return root.values(false), nil
 	}
-	if rooted {
+	v, err := templateLookup(value, keys)
+	if err != nil {
+		return nil, err
+	}
+	return Finalize(v)
+}
+
+// TemplateOperand leaves entries untouched for len and preserves numeric index keys.
+func TemplateOperand(value any, keys ...any) (any, error) {
+	if root, ok := value.(TemplateRoot); ok && len(keys) == 0 {
+		return root.values(true), nil
+	}
+	v, err := templateLookup(value, keys)
+	if err != nil {
+		return nil, err
+	}
+	return readEntry(v)
+}
+
+// TemplateReceiver keeps just the selected map entries so text/template
+// can follow the same chain and invoke methods on the first Go receiver.
+func TemplateReceiver(value any, keys ...string) (any, error) {
+	if len(keys) == 0 {
+		return Finalize(value)
+	}
+	if _, ok := value.(*cell); ok {
+		value = force(value)
+	}
+	switch value.(type) {
+	case TemplateRoot, *IndexedMap, map[string]any:
+		entry, err := templateLookup(value, []any{keys[0]})
+		if err != nil {
+			return nil, err
+		}
+		child, err := TemplateReceiver(entry, keys[1:]...)
+		return map[string]any{keys[0]: child}, err
+	default:
+		return readEntry(value)
+	}
+}
+
+func templateLookup(value any, keys []any) (any, error) {
+	if root, ok := value.(TemplateRoot); ok && len(keys) > 0 {
 		name, ok := keys[0].(string)
 		if !ok || name == lazyKey || name == secretLookupKey || name == scopedFiltersKey {
 			return nil, nil
@@ -209,12 +250,15 @@ func TemplateIndex(value any, keys ...any) (any, error) {
 		}
 	}
 	for _, key := range keys {
-		switch value.(type) {
-		case *IndexedMap, map[string]any:
-			if _, ok := key.(string); !ok {
+		if _, ok := value.(*cell); ok {
+			value = force(value)
+		}
+		if m, ok := value.(*IndexedMap); ok {
+			name, ok := key.(string)
+			if !ok {
 				return nil, fmt.Errorf("cannot index %T with %T", value, key)
 			}
-			value, _ = IndexPath(value, []any{key}, true)
+			value, _ = m.Lookup(name)
 			continue
 		}
 		v, err := readEntry(value)
@@ -242,7 +286,7 @@ func TemplateIndex(value any, keys ...any) (any, error) {
 			}
 			entry := rv.MapIndex(k)
 			if !entry.IsValid() {
-				entry = reflect.Zero(rv.Type().Elem())
+				return nil, nil
 			}
 			value = entry.Interface()
 		case reflect.Struct:
@@ -255,10 +299,7 @@ func TemplateIndex(value any, keys ...any) (any, error) {
 			return nil, fmt.Errorf("can't index item of type %T", v)
 		}
 	}
-	if !rooted {
-		return value, nil
-	}
-	return Finalize(force(value))
+	return value, nil
 }
 
 func readVariable(vars map[string]any, name string, keys ...any) (any, bool) {

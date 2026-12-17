@@ -488,7 +488,7 @@ func TestFallbackScopeSize(t *testing.T) {
 	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
 	got, err := e.renderEvaluation(ctx, "{{ .scope_size }}", v)
 	require.NoError(t, err)
-	require.Equal(t, "1", got)
+	require.Equal(t, "2", got)
 }
 
 func TestFallbackCycle(t *testing.T) {
@@ -497,4 +497,24 @@ func TestFallbackCycle(t *testing.T) {
 	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
 	_, err := e.renderEvaluation(ctx, "{{ .a }}", v)
 	require.ErrorContains(t, err, "cyclic variable reference")
+}
+
+func TestFallbackScalarAndIndex(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	for _, idx := range []any{1, "{{ 1 }}"} {
+		v := map[string]any{"port": "{{ 8080 }}", "n": 3, "services": []any{"a", "b"}, "idx": idx}
+		ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+		got, err := e.renderEvaluation(ctx, "{{ upper .port }} {{ add .n 2 }} {{ index .services .idx }}", v)
+		require.NoError(t, err)
+		require.Equal(t, "8080 5 b", got)
+	}
+}
+
+func TestFallbackRelatedScopeSize(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	v := map[string]any{"count_format": "%d", "scope_size": "{{ printf .count_format (len .) }}", "related": "{{ upper .scope_size }}"}
+	ctx := e.lazyHostContext(t.Context(), &types.Host{}, v)
+	got, err := e.renderEvaluation(ctx, "{{ .scope_size }} / {{ .related }}", v)
+	require.NoError(t, err)
+	require.Equal(t, "3 / 3", got)
 }
