@@ -644,7 +644,7 @@ func FileVariables(ctx context.Context, vars map[string]any) map[string]any {
 	if bound || expression.HasVariable(vars, "ansible_managed") {
 		return vars
 	}
-	out := make(map[string]any, len(vars)+1)
+	out := make(map[string]any, len(vars))
 	maps.Copy(out, vars)
 	out["ansible_managed"] = "Ansible managed"
 	return out

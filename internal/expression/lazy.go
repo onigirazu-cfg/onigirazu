@@ -39,7 +39,7 @@ func EvaluationVars(ctx context.Context, vars map[string]any) map[string]any {
 	if s == nil || HasResolver(vars) {
 		return vars
 	}
-	env := make(map[string]any, len(vars)+1)
+	env := make(map[string]any, len(vars))
 	maps.Copy(env, vars)
 	env[lazyKey] = scope(s)
 	return env
