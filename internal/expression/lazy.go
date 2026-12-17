@@ -3,142 +3,40 @@ package expression
 import (
 	"context"
 	"fmt"
-	"iter"
 	"maps"
+	"reflect"
+	"slices"
 
 	"github.com/expr-lang/expr/ast"
 )
 
 const lazyKey = "__onigirazu_lazy"
 
-// The resolver belongs to one host evaluation. Cached programs only contain
-// names, never the resolver or the values it returns.
-type lazyScope struct {
-	names   iter.Seq[string]
-	resolve func(string, []interface{}) (interface{}, bool)
-}
+type scopeKey struct{}
+type scope map[string]any
 
-func SetResolver(vars map[string]interface{}, names iter.Seq[string], resolve func(string, []interface{}) (interface{}, bool)) {
-	vars[lazyKey] = lazyScope{names, resolve}
+func WithScope(ctx context.Context, values map[string]any) context.Context {
+	return context.WithValue(ctx, scopeKey{}, scope(values))
 }
-
-func HasResolver(vars map[string]interface{}) bool {
-	_, ok := vars[lazyKey].(lazyScope)
+func Scope(ctx context.Context) map[string]any {
+	s, _ := ctx.Value(scopeKey{}).(scope)
+	return s
+}
+func HasResolver(vars map[string]any) bool {
+	_, ok := vars[lazyKey].(scope)
 	return ok
 }
-
-func readVariable(vars map[string]interface{}, name string, keys ...interface{}) (interface{}, bool) {
-	v, ok := vars[name]
-	if !ok {
-		if scope, lazy := vars[lazyKey].(lazyScope); lazy {
-			if name == "vars" && len(keys) > 0 {
-				if explicit, found := scope.resolve(name, nil); found {
-					return IndexPath(explicit, keys, true)
-				}
-				return readVariable(vars, fmt.Sprint(keys[0]), keys[1:]...)
-			}
-			return scope.resolve(name, keys)
-		}
-	}
-	return IndexPath(v, keys, ok)
-}
-
-type failedEntriesKey struct{}
-
-// WithFailedEntries keeps incomplete containers out of the ordinary data map.
-func WithFailedEntries(ctx context.Context, partial map[string]interface{}) context.Context {
-	if len(partial) == 0 && ctx.Value(failedEntriesKey{}) == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, failedEntriesKey{}, partial)
-}
-
-func FailedEntries(ctx context.Context) map[string]interface{} {
-	partial, _ := ctx.Value(failedEntriesKey{}).(map[string]interface{})
-	return partial
-}
-
-// EvaluationVars exposes incomplete definitions only to path-aware reads.
-func EvaluationVars(ctx context.Context, vars map[string]interface{}) map[string]interface{} {
-	partial := FailedEntries(ctx)
-	if len(partial) == 0 || HasResolver(vars) {
+func EvaluationVars(ctx context.Context, vars map[string]any) map[string]any {
+	s := Scope(ctx)
+	if len(s) == 0 || HasResolver(vars) {
 		return vars
 	}
-	env := make(map[string]interface{}, len(vars)+1)
+	env := make(map[string]any, len(vars)+1)
 	maps.Copy(env, vars)
-	SetResolver(env, maps.Keys(partial), func(name string, keys []interface{}) (interface{}, bool) {
-		v, ok := partial[name]
-		return IndexPath(v, keys, ok)
-	})
+	env[lazyKey] = scope(s)
 	return env
 }
 
-// Record call targets before rewriting identifiers. A variable can have
-// the same name as a builtin, for example "last" in vars[last].
-type callTargets map[ast.Node]bool
-
-func (calls callTargets) Visit(node *ast.Node) {
-	call, ok := (*node).(*ast.CallNode)
-	if !ok {
-		return
-	}
-	calls[call.Callee] = true
-	if id, ok := call.Callee.(*ast.IdentifierNode); ok && id.Value == "jinja_index" && len(call.Arguments) == 2 {
-		// Keep the full path together so reading a sibling never forces
-		// evaluation of its parent container.
-		switch base := call.Arguments[0].(type) {
-		case *ast.IdentifierNode:
-			id.Value = "jinja_variable"
-			call.Arguments = []ast.Node{&ast.IdentifierNode{Value: lookupVars}, &ast.StringNode{Value: base.Value}, call.Arguments[1]}
-		case *ast.CallNode:
-			if fn, ok := base.Callee.(*ast.IdentifierNode); ok && fn.Value == "jinja_variable" {
-				id.Value = fn.Value
-				base.Arguments = append(base.Arguments, call.Arguments[1])
-				call.Arguments = base.Arguments
-			}
-		}
-	}
-}
-
-// Resolve reads only when the VM reaches them, after short-circuiting.
-type variablePatch struct{ calls callTargets }
-
-func (p variablePatch) Visit(node *ast.Node) {
-	patchRead(*node)
-	id, ok := (*node).(*ast.IdentifierNode)
-	if !ok || id.Value == "jinja_variable" || id.Value == lookupVars || id.Value == orderKey || p.calls[id] {
-		return
-	}
-	ast.Patch(node, &ast.CallNode{
-		Callee:    &ast.IdentifierNode{Value: "jinja_variable"},
-		Arguments: []ast.Node{&ast.IdentifierNode{Value: lookupVars}, &ast.StringNode{Value: id.Value}},
-	})
-}
-
-func variableValue(args ...interface{}) (interface{}, error) {
-	vars, _ := args[0].(map[string]interface{})
-	v, _ := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
-	return v, EntryFailure(v)
-}
-
-func variableShape(args ...interface{}) (interface{}, error) {
-	vars, _ := args[0].(map[string]interface{})
-	v, _ := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
-	if failure, failed := v.(*EntryError); failed {
-		return nil, failure
-	}
-	return v, nil
-}
-
-func variableProbe(args ...interface{}) (interface{}, error) {
-	v, err := variableShape(args...)
-	if err != nil {
-		return nil, nil
-	}
-	return v, EntryFailure(v)
-}
-
-// EntryError occupies the original key or index until a read needs its value.
 type EntryError struct {
 	Path  string
 	Cause error
@@ -147,72 +45,331 @@ type EntryError struct {
 func (e *EntryError) Error() string { return fmt.Sprintf("variable %q: %v", e.Path, e.Cause) }
 func (e *EntryError) Unwrap() error { return e.Cause }
 
-func EntryFailure(value interface{}) error {
-	switch v := value.(type) {
-	case *EntryError:
-		return v
-	case []interface{}:
-		for _, x := range v {
-			if err := EntryFailure(x); err != nil {
-				return err
-			}
-		}
-	case map[string]interface{}:
-		for _, x := range v {
-			if err := EntryFailure(x); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+// A cell belongs to one task. Reading a container stops at its immediate
+// children, so aliases share both successful and failed reads.
+type cell struct {
+	path      string
+	eval      func() (any, error)
+	value     any
+	expanding bool
 }
 
-// Shape queries and undefined probes only affect their direct operand.
-// In particular, length after a filter must still check the filter input.
-func patchRead(node ast.Node) {
-	var arg ast.Node
-	reader := "jinja_shape"
-	switch n := node.(type) {
-	case *ast.BuiltinNode:
-		if n.Name != "len" || len(n.Arguments) != 1 {
+func Deferred(path string, eval func() (any, error)) any { return &cell{path: path, eval: eval} }
+func (c *cell) cycle() *EntryError {
+	return &EntryError{c.path, fmt.Errorf("cyclic variable reference to %q", c.path)}
+}
+func force(v any) any {
+	c, ok := v.(*cell)
+	if !ok {
+		return v
+	}
+	if c.eval != nil {
+		eval := c.eval
+		c.eval = nil
+		c.value = c.cycle()
+		value, err := eval()
+		if err != nil {
+			value = &EntryError{c.path, err}
+		}
+		// A template produces its own container, sharing the entry cells.
+		switch x := value.(type) {
+		case []any:
+			value = slices.Clone(x)
+		case map[string]any:
+			value = maps.Clone(x)
+		}
+		c.value = value
+	}
+	return c.value
+}
+
+// Finalize materializes values at output boundaries and for operations
+// which consume entries. Preserve the original containers for later reads.
+func Finalize(value any) (any, error) {
+	switch v := value.(type) {
+	case *cell:
+		if v.expanding {
+			return nil, v.cycle()
+		}
+		v.expanding = true
+		defer func() { v.expanding = false }()
+		// The module argument format keeps scalar template results as text.
+		x := force(v)
+		switch x.(type) {
+		case bool, int, int64, float64:
+			return PyStr(x), nil
+		}
+		return Finalize(x)
+	case *EntryError:
+		return nil, v
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			x, err := Finalize(v[k])
+			if err != nil {
+				return nil, err
+			}
+			if x != Omit {
+				out[k] = x
+			}
+		}
+		return out, nil
+	case []any:
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			x, err := Finalize(item)
+			if err != nil {
+				return nil, err
+			}
+			if x != Omit {
+				out = append(out, x)
+			}
+		}
+		return out, nil
+	}
+	return value, nil
+}
+
+func readVariable(vars map[string]any, name string, keys ...any) (any, bool) {
+	v, ok := vars[name]
+	if !ok {
+		s, _ := vars[lazyKey].(scope)
+		v, ok = s[name]
+		if !ok && name == "vars" && len(keys) > 0 && s != nil {
+			return readVariable(vars, fmt.Sprint(keys[0]), keys[1:]...)
+		}
+	}
+	return IndexPath(v, keys, ok)
+}
+
+func variableValue(args ...any) (any, error) {
+	vars, _ := args[0].(map[string]any)
+	v, found := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
+	if !found {
+		return nil, &EntryError{fmt.Sprint(args[1]), fmt.Errorf("undefined variable")}
+	}
+	return readEntry(v)
+}
+
+// Only the VM knows which branch is taken. Keep reads inside the program,
+// and keep host-specific values out of the compiled program cache.
+type callTargets map[ast.Node]bool
+
+func (calls callTargets) Visit(node *ast.Node) {
+	if call, ok := (*node).(*ast.CallNode); ok {
+		calls[call.Callee] = true
+	}
+}
+
+type variablePatch struct{ calls callTargets }
+
+func callNode(name string, args ...ast.Node) *ast.CallNode {
+	return &ast.CallNode{Callee: &ast.IdentifierNode{Value: name}, Arguments: args}
+}
+func consume(n ast.Node) ast.Node {
+	switch n.(type) {
+	case *ast.SliceNode, *ast.CallNode, *ast.ArrayNode, *ast.ConditionalNode, *ast.ChainNode, *ast.BinaryNode, *ast.BuiltinNode:
+		return callNode("jinja_finalize", n)
+	}
+	return n
+}
+func (p variablePatch) Visit(node *ast.Node) {
+	var args []ast.Node
+	switch n := (*node).(type) {
+	case *ast.IdentifierNode:
+		// Short-circuit expressions can share subtrees already patched below.
+		switch n.Value {
+		case lookupVars, orderKey, "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_equal", "jinja_index", "jinja_probe_index":
+			return
+		case "none":
+			ast.Patch(node, &ast.NilNode{})
 			return
 		}
-		arg = n.Arguments[0]
+		if !p.calls[n] {
+			ast.Patch(node, callNode("jinja_variable", &ast.IdentifierNode{Value: lookupVars}, &ast.StringNode{Value: n.Value}))
+		}
+		return
+	case *ast.BinaryNode:
+		switch n.Operator {
+		case "==", "!=":
+			var comparison ast.Node = callNode("jinja_equal", n.Left, n.Right)
+			if n.Operator == "!=" {
+				comparison = &ast.UnaryNode{Operator: "!", Node: comparison}
+			}
+			ast.Patch(node, comparison)
+		case "??", "+":
+		default:
+			n.Left, n.Right = consume(n.Left), consume(n.Right)
+		}
+		return
+	case *ast.BuiltinNode:
+		switch n.Name {
+		case "first", "last":
+			i := 0
+			if n.Name == "last" {
+				i = -1
+			}
+			if len(n.Arguments) == 1 {
+				ast.Patch(node, callNode("jinja_index", n.Arguments[0], &ast.IntegerNode{Value: i}))
+			}
+			return
+		case "len", "keys":
+			return
+		}
+		args = n.Arguments
 	case *ast.CallNode:
 		id, ok := n.Callee.(*ast.IdentifierNode)
-		if !ok || len(n.Arguments) == 0 {
+		if !ok {
 			return
 		}
+		args = n.Arguments
 		switch id.Value {
-		case "default", "jinja_defined":
-			arg = n.Arguments[len(n.Arguments)-1]
-			if id.Value == "default" {
-				arg = n.Arguments[0]
+		case "jinja_index":
+			if base, ok := args[0].(*ast.CallNode); ok {
+				if fn, ok := base.Callee.(*ast.IdentifierNode); ok && fn.Value == "jinja_variable" {
+					ast.Patch(node, callNode(fn.Value, append(base.Arguments, args[1])...))
+				}
 			}
-			if chain, ok := arg.(*ast.ChainNode); ok {
-				arg = chain.Node
-			}
-			reader = "jinja_probe"
-		case "keys", "len":
-			arg = n.Arguments[0]
+			return
+		case "jinja_add", "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_truthy", "jinja_dict", "jinja_in", "jinja_equal":
+			return
+		case "jinja_lookup", "jinja_query":
+			// The playbook directory is optional.
+			probe(args[0])
 		case "jinja_is":
-			if len(n.Arguments) < 2 {
-				return
+			if len(args) > 1 {
+				if test, ok := args[1].(*ast.StringNode); ok {
+					switch test.Value {
+					case "sequence", "mapping":
+						return
+					case "defined", "undefined", "success", "succeeded", "successful":
+						probe(args[0])
+						return
+					}
+				}
 			}
-			test, ok := n.Arguments[1].(*ast.StringNode)
-			if !ok || (test.Value != "sequence" && test.Value != "mapping") {
-				return
+		case "jinja_defined":
+			probe(args[len(args)-1])
+			return
+		case "default":
+			if len(args) > 0 {
+				probe(args[0])
 			}
-			arg = n.Arguments[0]
-		case "jinja_in":
-			if len(n.Arguments) == 2 {
-				arg = n.Arguments[1]
+			return
+		}
+		if shallowInput(id.Value) && len(args) > 0 {
+			args = args[1:]
+		}
+	}
+	for i, arg := range args {
+		args[i] = consume(arg)
+	}
+}
+
+// These operations decide for themselves which entries to read.
+func shallowInput(name string) bool {
+	switch name {
+	case "len", "keys", "bool", "first", "last", "list", "default", "map", "map_attribute", "select", "reject", "selectattr", "rejectattr":
+		return true
+	}
+	return false
+}
+
+func probe(arg ast.Node) {
+	if chain, ok := arg.(*ast.ChainNode); ok {
+		arg = chain.Node
+	}
+	if read, ok := arg.(*ast.CallNode); ok {
+		if fn, ok := read.Callee.(*ast.IdentifierNode); ok {
+			switch fn.Value {
+			case "jinja_variable":
+				fn.Value = "jinja_probe"
+			case "jinja_index":
+				fn.Value = "jinja_probe_index"
 			}
 		}
 	}
-	if call, ok := arg.(*ast.CallNode); ok {
-		if id, ok := call.Callee.(*ast.IdentifierNode); ok && id.Value == "jinja_variable" {
-			id.Value = reader
-		}
+}
+
+func readEntry(v any) (any, error) {
+	v = force(v)
+	if err, failed := v.(*EntryError); failed {
+		return nil, err
 	}
+	return v, nil
+}
+
+// Compare one pair at a time. Remember pairs to bound work for shared
+// subtrees and detect distinct recursive containers.
+func compareEntries(a, b any) (bool, error) {
+	type pair struct {
+		left, right uintptr
+		size        int
+	}
+	seen := map[pair]bool{}
+	var compare func(any, any) (bool, error)
+	compare = func(a, b any) (bool, error) {
+		a, err := readEntry(a)
+		if err != nil {
+			return false, err
+		}
+		b, err = readEntry(b)
+		if err != nil {
+			return false, err
+		}
+		switch a.(type) {
+		case []any, map[string]any:
+		default:
+			return equal(comparisonScalar(a), comparisonScalar(b)), nil
+		}
+		x, y := reflect.ValueOf(a), reflect.ValueOf(b)
+		if x.Type() != reflect.TypeOf(b) || x.Len() != y.Len() {
+			return false, nil
+		}
+		if x.Pointer() == y.Pointer() {
+			return true, nil
+		}
+		key := pair{x.Pointer(), y.Pointer(), x.Len()}
+		if done, ok := seen[key]; ok {
+			if !done {
+				return false, fmt.Errorf("cyclic container comparison")
+			}
+			return true, nil
+		}
+		seen[key] = false
+		switch left := a.(type) {
+		case []any:
+			right, _ := b.([]any)
+			for i, v := range left {
+				if ok, err := compare(v, right[i]); !ok || err != nil {
+					return ok, err
+				}
+			}
+		case map[string]any:
+			right, _ := b.(map[string]any)
+			for _, k := range slices.Sorted(maps.Keys(left)) {
+				v, ok := right[k]
+				if !ok {
+					return false, nil
+				}
+				if ok, err := compare(left[k], v); !ok || err != nil {
+					return ok, err
+				}
+			}
+		}
+		seen[key] = true
+		return true, nil
+	}
+	return compare(a, b)
+}
+
+// Python booleans compare numerically with zero and one.
+func comparisonScalar(v any) any {
+	if b, ok := v.(bool); ok {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	return v
 }

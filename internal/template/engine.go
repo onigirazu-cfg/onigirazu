@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -204,7 +206,7 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 		return restoreRaw(out, raws), nil
 	}
 
-	templateStr, variables, err := applySets(templateStr, variables, opts.trim)
+	templateStr, variables, err := selectBlocks(templateStr, variables, opts.trim)
 	if err != nil {
 		return "", err
 	}
@@ -313,8 +315,6 @@ func blockOptionsFrom(ctx context.Context) blockOptions {
 	return blockOptions{trim: true}
 }
 
-var ifBlock = regexp.MustCompile(`\{%-?\s*(if|elif)\s+(.+?)\s*-?%\}`)
-
 // replaceExprBlocks calls fn for every {{ }} block of text and puts in what
 // it returns. Quoted strings and braces inside a block do not end it, so
 // {{ '{{' }} and {{ {'a': {'b': 1}} }} are one block each.
@@ -374,20 +374,6 @@ func evalBlocks(text string, variables map[string]interface{}) (string, []string
 		return text, nil, nil
 	}
 	var firstErr error
-	// {% if %} / {% elif %} conditions become literals the Go path accepts
-	text = ifBlock.ReplaceAllStringFunc(text, func(block string) string {
-		m := ifBlock.FindStringSubmatch(block)
-		holds, err := expression.Condition(m[2], variables)
-		if err != nil {
-			// the Go path would only say "function x not defined"
-			if firstErr == nil {
-				firstErr = err
-			}
-			return block
-		}
-		return fmt.Sprintf("{%% %s %t %%}", m[1], holds)
-	})
-
 	var values []string
 	out := replaceExprBlocks(text, func(block string) string {
 		inner := strings.TrimSpace(block[2 : len(block)-2])
@@ -533,49 +519,26 @@ func (e *Engine) ValidateTemplate(templateStr string) error {
 // RenderTaskArgs renders template variables in task arguments
 func (e *Engine) RenderTaskArgs(ctx context.Context, args map[string]interface{}, variables map[string]interface{}) (map[string]interface{}, error) {
 	variables = expression.EvaluationVars(ctx, e.ExpressionVariables(variables))
-	result := make(map[string]interface{})
-
-	for key, value := range args {
-		renderedValue, err := e.renderValue(ctx, value, variables)
-		if err != nil {
-			return nil, fmt.Errorf("failed to render arg %s: %w", key, err)
-		}
-		if renderedValue == expression.Omit {
-			continue
-		}
-		result[key] = renderedValue
-	}
-
-	return result, nil
+	value, err := e.renderValue(ctx, args, variables)
+	result, _ := value.(map[string]any)
+	return result, err
 }
 
-// renderValue recursively renders template variables in any value type
-func (e *Engine) renderValue(ctx context.Context, value interface{}, variables map[string]interface{}) (interface{}, error) {
+func (e *Engine) renderValue(ctx context.Context, value any, variables map[string]any) (any, error) {
 	switch v := value.(type) {
 	case string:
-		// "{{ list_or_map }}" keeps its type, so a variable can feed a list
-		// argument (packages, groups, ports); scalars stay strings because
-		// modules read them as such
-		if inner, whole := expression.Unwrap(v); whole && !strings.Contains(v, "{{-") && !strings.Contains(v, "-}}") {
-			if native, err := expression.Eval(inner, variables); err == nil {
-				switch native.(type) {
-				case []interface{}, map[string]interface{}:
-					return native, nil
-				case nil:
-					// Render distinguishes a defined None from an undefined name.
-				default:
-					// Keep surrounding whitespace without running a lookup twice.
-					return strings.Replace(v, strings.TrimSpace(v), formatValue(native), 1), nil
-				}
-			}
+		if x, err := expression.WholeValue(v, variables); x != nil {
+			return expression.Finalize(x)
+		} else if errors.As(err, new(*expression.EntryError)) {
+			return nil, err
 		}
 		return e.Render(ctx, v, variables)
 	case map[string]interface{}:
 		result := make(map[string]interface{})
-		for k, val := range v {
-			renderedVal, err := e.renderValue(ctx, val, variables)
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			renderedVal, err := e.renderValue(ctx, v[k], variables)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("failed to render arg %s: %w", k, err)
 			}
 			// omit drops the key, in nested options too
 			if renderedVal == expression.Omit {

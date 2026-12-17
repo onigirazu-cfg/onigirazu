@@ -16,33 +16,44 @@ var (
 // does not exist (found false). known is false for a path it cannot walk,
 // such as a[i].
 func LookupPath(path string, variables map[string]interface{}) (value interface{}, found, known bool) {
-	if !staticPath.MatchString(path) {
+	keys := literalKeys(path)
+	if len(keys) == 0 {
 		return nil, false, false
 	}
+	name, _ := keys[0].(string)
+	value, found = readVariable(variables, name, keys[1:]...)
+	return value, found, true
+}
+
+func literalKeys(path string) []any {
+	if !staticPath.MatchString(path) {
+		return nil
+	}
 	steps := pathStep.FindAllStringSubmatch(path, -1)
-	keys := make([]interface{}, 0, len(steps)-1)
-	for _, m := range steps[1:] {
+	keys := make([]interface{}, 0, len(steps))
+	for _, m := range steps {
 		if m[4] != "" {
 			i, err := strconv.Atoi(m[4])
 			if err != nil {
-				return nil, false, true
+				return nil
 			}
 			keys = append(keys, i)
 		} else {
 			keys = append(keys, m[1]+m[2]+m[3])
 		}
 	}
-	value, found = readVariable(variables, steps[0][1], keys...)
-	return value, found, true
+	return keys
 }
 
 // IndexPath walks already evaluated values, preserving explicit None.
 func IndexPath(value interface{}, keys []interface{}, found bool) (interface{}, bool) {
+	value = force(value)
 	for _, key := range keys {
 		if _, failed := value.(*EntryError); failed {
 			return value, true
 		}
 		value, found = indexValue(value, key)
+		value = force(value)
 		if !found {
 			return nil, false
 		}

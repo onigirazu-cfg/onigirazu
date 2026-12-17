@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,7 +58,7 @@ func localFacts(local map[string]interface{}) map[string]interface{} {
 }
 
 // withMagicVariables adds hostvars and groups to the variables of a task:
-// a snapshot taken before the task runs on its hosts
+// a snapshot shared by all hosts from the first inventory read
 func (e *ExecutionEngine) withMagicVariables(variables map[string]interface{}) map[string]interface{} {
 	hosts, groups, ok := e.inventoryView.get(e.inventoryMgr)
 	if !ok {
@@ -65,24 +66,16 @@ func (e *ExecutionEngine) withMagicVariables(variables map[string]interface{}) m
 	}
 	// nested task lists (blocks, run_once) come here again: start from the
 	// variables without an earlier snapshot, or hostvars would nest
-	base := make(map[string]interface{}, len(variables))
-	for k, v := range variables {
-		if k != "hostvars" && k != "groups" {
-			base[k] = v
-		}
-	}
-	out := make(map[string]interface{}, len(base))
-	for k, v := range base {
-		out[k] = v
-	}
-
+	base := make(map[string]any, len(variables)+2)
+	maps.Copy(base, variables)
+	delete(base, "hostvars")
+	delete(base, "groups")
 	hostvars := make(map[string]interface{}, len(hosts))
 	for i := range hosts {
 		hostvars[hosts[i].Name] = e.hostVariables(&hosts[i], base)
 	}
-	out["hostvars"] = hostvars
-	out["groups"] = groups
-	return out
+	base["hostvars"], base["groups"] = hostvars, groups
+	return base
 }
 
 // inventorySnapshot holds the inventory's hosts and the groups variable for

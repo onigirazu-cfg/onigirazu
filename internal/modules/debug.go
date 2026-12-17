@@ -69,7 +69,7 @@ func (m *DebugModule) Execute(ctx context.Context, host types.Host, args map[str
 			if !found {
 				value = "VARIABLE IS NOT DEFINED!"
 			}
-			if err := expression.EntryFailure(value); err != nil {
+			if value, err = expression.Finalize(value); err != nil {
 				result.Success, result.Error = false, err.Error()
 				return result, nil
 			}

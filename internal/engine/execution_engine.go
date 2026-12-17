@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -945,7 +946,7 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 				// the role's condition sees the published role defaults and vars
 				scope, _ := playVars[roleScopeKey].(roleVariableScope)
 				conditionVars := e.mergeVariables(scope.defaults, playVars, scope.vars)
-				evalCtx := e.lazyEvaluationContext(ctx, "", conditionVars)
+				evalCtx := e.lazyHostContext(ctx, &types.Host{}, conditionVars)
 				holds, err := e.conditionHolds(evalCtx, roleRef.When, conditionVars)
 				if err != nil {
 					return result, fmt.Errorf("role '%s': %w", roleRef.Name, err)
@@ -1206,7 +1207,7 @@ func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hos
 		return e.runIncludedRole(ctx, task, hosts, variables, playResult)
 	}
 
-	variables = e.withMagicVariables(variables)
+	ctx = context.WithValue(ctx, inventoryKey{}, sync.OnceValue(func() map[string]any { return e.withMagicVariables(variables) }))
 
 	// Handle loops
 	if task.Loop != nil {
@@ -1323,16 +1324,6 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	maps.Copy(taskVars, task.Vars)
 	maps.Copy(taskVars, e.extraVars)
 	ctx = e.lazyHostContext(ctx, host, taskVars, variables, task.Vars)
-	unrendered, _ := ctx.Value(unrenderedKey{}).(map[string]unrenderedVar)
-	for k := range task.Vars {
-		if failure, ok := unrendered[k]; ok {
-			return failed(fmt.Errorf("task var %s: %w", k, failure.err))
-		}
-	}
-
-	// Debug: log available variables
-	e.logger.Debug("Task '%s' variables: %v", task.Name, taskVars)
-
 	if task.When != "" {
 		holds, err := e.conditionHolds(ctx, task.When, taskVars)
 		if err != nil {
@@ -1362,18 +1353,10 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 
 	// Render task arguments with templates
 	renderedArgs, err := modules.RenderArguments(ctx, e.templateEngine, task, taskVars)
-	err = enrichTemplateError(ctx, task.Args, taskVars, err)
 	if err != nil {
 		return failed(fmt.Errorf("failed to render task arguments: %w", err))
 	}
 	resolveRoleSource(task.Module, renderedArgs)
-	// Unrelated data can match a failed definition verbatim. Check the
-	// argument source before attributing that text to a failed variable.
-	if _, err := unrenderedUsed(renderedArgs, unrendered); err != nil {
-		if cause := checkUnrenderedTemplates(ctx, task.Args, taskVars); cause != nil {
-			return failed(cause)
-		}
-	}
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target := *host
 		target.Become, target.BecomeUser, target.BecomeMethod = become.Become, become.User, become.Method
@@ -1481,28 +1464,32 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 	}
 
-	moduleCtx, moduleVars := ctx, taskVars
-	if task.Module == "template" && task.DelegateTo != "" && renderedArgs["src"] != nil {
-		moduleVars = e.mergeVariables(taskVars)
-		// Resolve delegate inventory in its own scope. Only fill missing
-		// names, leaving failed source definitions undefined.
-		delegateVars := e.hostVariables(&target, nil)
-		delegateCtx := e.lazyHostContext(ctx, &target, delegateVars)
-		partial := make(map[string]interface{})
-		maps.Copy(partial, expression.FailedEntries(ctx))
-		for k := range target.Vars {
-			_, exists := taskVars[k]
-			_, failed := unrendered[k]
-			if _, incomplete := partial[k]; exists || failed || incomplete {
-				continue
-			}
-			if v, ok := delegateVars[k]; ok {
-				moduleVars[k] = v
-			} else if v, ok := expression.FailedEntries(delegateCtx)[k]; ok {
-				partial[k] = v
+	moduleCtx := ctx
+	// External modules consume task variables through the plain _vars map.
+	if _, builtin := modules.ModuleArgs[types.ShortModuleName(task.Module)]; !builtin {
+		for _, k := range slices.Sorted(maps.Keys(task.Vars)) {
+			if v, ok := expression.Scope(ctx)[k]; ok {
+				value, err := expression.Finalize(v)
+				if err != nil {
+					return failed(fmt.Errorf("task var %s: %w", k, err))
+				}
+				taskVars[k] = value
 			}
 		}
-		moduleCtx = expression.WithFailedEntries(ctx, partial)
+	}
+	if task.Module == "template" && task.DelegateTo != "" && renderedArgs["src"] != nil {
+		// Delegate-only names belong to the template, never result conditions.
+		delegate := e.hostVariables(&target, nil)
+		delegateCtx := e.lazyHostContext(ctx, &target, delegate)
+		maps.Copy(delegate, expression.Scope(delegateCtx))
+		local := maps.Clone(expression.Scope(ctx))
+		for k := range target.Vars {
+			_, exists := taskVars[k]
+			if _, bound := local[k]; !exists && !bound {
+				local[k] = delegate[k]
+			}
+		}
+		moduleCtx = expression.WithScope(ctx, local)
 	}
 
 	moduleTask := &types.Task{
@@ -1522,7 +1509,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	// async with poll: 0 starts the task in the background; async_status
 	// reports on it by the job id. The run waits for such jobs at its end.
 	if task.Async > 0 && task.PollSet && task.Poll == 0 {
-		return e.startAsyncJob(moduleCtx, task, moduleTask, host, target, moduleVars, playResult)
+		return e.startAsyncJob(moduleCtx, task, moduleTask, host, target, taskVars, playResult)
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -1532,11 +1519,21 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		if task.Async > 0 {
 			runCtx, cancelRun = context.WithTimeout(moduleCtx, time.Duration(task.Async)*time.Second)
 		}
-		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(moduleVars))
+		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
 		if task.Async > 0 {
 			err = asyncOutcome(&result, err, runCtx, ctx, task.Async)
 		}
 		cancelRun()
+		if err == nil && !result.Failed && types.ShortModuleName(task.Module) == "include_vars" {
+			if facts, ok := result.Output["onigirazu_facts"].(map[string]any); ok {
+				fileCtx := expression.WithScope(ctx, facts)
+				env := expression.EvaluationVars(fileCtx, e.expressionVariables(taskVars))
+				maps.Copy(env, expression.Scope(ctx))
+				e.bindDefinitions(fileCtx, env, facts)
+				maps.Copy(env, facts)
+				result.Output["onigirazu_facts"], err = expression.Finalize(facts)
+			}
+		}
 
 		// a skipped task (check mode the module does not support) has
 		// nothing to retry, as in Ansible
@@ -2180,14 +2177,12 @@ func (e *ExecutionEngine) loopItems(ctx context.Context, loop *types.Loop, varia
 
 	if loop.Expr != "" {
 		value, err := expression.Eval(loop.Expr, expression.EvaluationVars(ctx, e.expressionVariables(variables)))
-		err = enrichExpressionError(ctx, loop.Expr, variables, err)
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", loop.Expr, err)
 		}
 		// items from a variable are its value: templated variables are
 		// rendered before the task, registered results are data
-		items, err := expression.Items(value)
-		return items, enrichExpressionError(ctx, loop.Expr, variables, err)
+		return expression.Items(value)
 	}
 
 	if loop.Lookup != "" {
@@ -2195,8 +2190,14 @@ func (e *ExecutionEngine) loopItems(ctx context.Context, loop *types.Loop, varia
 	}
 
 	if loop.Range != "" {
-		items, err := e.parseRange(ctx, loop.Range)
-		return items, enrichTemplateError(ctx, loop.Range, variables, err)
+		if !hasTemplate(loop.Range) {
+			return e.parseRange(ctx, loop.Range)
+		}
+		value, err := e.renderEvaluation(ctx, loop.Range, variables)
+		if err != nil {
+			return nil, err
+		}
+		return e.parseRange(ctx, value)
 	}
 
 	return nil, fmt.Errorf("loop must specify either items or range")
@@ -2215,11 +2216,15 @@ func (e *ExecutionEngine) lookupLoopItems(ctx context.Context, loop *types.Loop,
 		terms = []interface{}{rendered["terms"]}
 	}
 	dir, _ := variables["playbook_dir"].(string)
-	items, err := expression.LookupItems(dir, e.expressionVariables(variables), loop.Lookup, terms)
+	items, err := expression.LookupItems(dir, expression.EvaluationVars(ctx, e.expressionVariables(variables)), loop.Lookup, terms)
 	if err != nil {
 		return nil, fmt.Errorf("with_%s: %w", loop.Lookup, err)
 	}
-	return items, nil
+	value, err := expression.Finalize(items)
+	if err != nil {
+		return nil, err
+	}
+	return expression.Items(value)
 }
 
 // renderLoopItems renders the templates inside the items written in the
@@ -2533,13 +2538,11 @@ func (e *ExecutionEngine) mergeRoleVariables(role *types.Role, playVars map[stri
 }
 
 // mergeVariables merges multiple variable maps (later maps take precedence)
-func (e *ExecutionEngine) mergeVariables(maps ...map[string]interface{}) map[string]interface{} {
+func (e *ExecutionEngine) mergeVariables(layers ...map[string]interface{}) map[string]interface{} {
 	result := make(map[string]interface{})
 
-	for _, m := range maps {
-		for k, v := range m {
-			result[k] = v
-		}
+	for _, m := range layers {
+		maps.Copy(result, m)
 	}
 
 	return result
@@ -3209,9 +3212,8 @@ func mergeMaps(a, b map[string]interface{}) map[string]interface{} {
 // loopDataKey carries the names of the current loop's variables
 type loopDataKey struct{}
 
-// notLazy are the variables renderLazyVars leaves alone: other hosts'
-// variables and the gathered facts
-var notLazy = map[string]bool{"ansible_limit": true, "inventory_hostname": true, "hostvars": true, "groups": true, "ansible_facts": true, "onigirazu_facts": true}
+// Magic variables and facts are data, including shared host lists.
+var notLazy = map[string]bool{"ansible_play_hosts": true, "ansible_play_hosts_all": true, "ansible_play_batch": true, "play_hosts": true, "ansible_limit": true, "inventory_hostname": true, "hostvars": true, "groups": true, "ansible_facts": true, "onigirazu_facts": true}
 
 // unrenderedVar is a variable whose template could not be rendered for a
 // host: its raw text and the error
@@ -3223,38 +3225,28 @@ type unrenderedVar struct {
 // unrenderedUsed finds a rendered argument that still carries the raw text
 // of a variable that could not be rendered
 func unrenderedUsed(args map[string]interface{}, unrendered map[string]unrenderedVar) (string, error) {
-	if len(unrendered) == 0 {
-		return "", nil
-	}
-	var found string
-	var foundErr error
-	var walk func(v interface{})
-	walk = func(v interface{}) {
-		if foundErr != nil {
-			return
-		}
-		switch t := v.(type) {
+	var contains func(any, string) bool
+	contains = func(v any, source string) bool {
+		switch x := v.(type) {
 		case string:
-			for name, u := range unrendered {
-				if strings.Contains(t, u.text) {
-					found, foundErr = name, u.err
-					return
+			return strings.Contains(x, source)
+		case []any:
+			return slices.ContainsFunc(x, func(item any) bool { return contains(item, source) })
+		case map[string]any:
+			for _, item := range x {
+				if contains(item, source) {
+					return true
 				}
 			}
-		case map[string]interface{}:
-			for _, x := range t {
-				walk(x)
-			}
-		case []interface{}:
-			for _, x := range t {
-				walk(x)
-			}
+		}
+		return false
+	}
+	for _, name := range slices.Sorted(maps.Keys(unrendered)) {
+		if u := unrendered[name]; contains(args, u.text) {
+			return name, u.err
 		}
 	}
-	for _, v := range args {
-		walk(v)
-	}
-	return found, foundErr
+	return "", nil
 }
 
 // taskTags are a task's own tags and those it inherits from its play and
@@ -3384,7 +3376,6 @@ func (e *ExecutionEngine) applyRegisterProjections(ctx context.Context, task *ty
 	sort.Strings(names)
 	for _, name := range names {
 		value, err := expression.Eval(task.RegisterVars[name], expression.EvaluationVars(ctx, e.expressionVariables(vars)))
-		err = enrichExpressionError(ctx, task.RegisterVars[name], vars, err)
 		if err != nil {
 			result.Failed, result.Success, result.Error = true, false, fmt.Sprintf("register %s: %v", name, err)
 			return

@@ -247,20 +247,31 @@ defaults and vars, inventory and `vars_files` values, also inside lists and maps
 (`ssh_port: "{{ custom_port | default(22) }}"` in a role's defaults). `-e` values and what
 `register`/`set_fact` stored are data and are not rendered again.
 
-For each host, the engine resolves dependencies before rendering a variable once.
-Aliases can span more than three levels. Dynamic references such as `vars[key]`
-and `lookup('vars', key)` resolve the requested definition before applying a
-fallback. A field can refer to a sibling, even inside a nested map or list.
-For example, with `app: {root: /opt/app, config_dir: "{{ app.root }}/conf"}`,
-`app.config_dir` resolves to `/opt/app/conf`. Reading `app` resolves both fields.
-If one field refers back to itself, the error names its path and other fields
-remain available. Reading a whole list or map, including through an alias or
-a filter such as `join` or `to_json`, fails if any entry fails. You can still
-read other entries, use `default` on a failed entry, check the length, list
-map keys or test whether a key exists.
+Each task evaluates a definition once per host when it needs the value.
+Maps and lists share their entries through aliases. For example, given
+`app: {root: /opt/app, config_dir: "{{ alias.root }}/conf"}` and
+`alias: "{{ app }}"`, reading `alias.config_dir` produces `/opt/app/conf`.
+A conditional such as `{{ app if enabled else fallback }}` also keeps the
+selected container. Unused branches and default values stay unevaluated.
 
-A reference in an unused branch does not create a cycle. Each loop item and
-later task can evaluate the definition again with current values.
+Length, truth tests, map membership and keys leave entries alone.
+Equality checks the container type, length and identity before comparing
+entries in order. List membership stops at the first match. For example,
+with `items: [a, "{{ missing }}"]`, both `'a' in items` and
+`items == items` are true. Searching for `'b'` reaches the missing entry
+and reports its error.
+
+Indexing, slicing, list concatenation, `first` and `last` let you use the
+good entries. For the same list, `items | select('defined') | list`
+returns `[a]` and `items | map('default', 'b') | list` returns `[a, b]`.
+The `list` filter splits a string into characters and returns the keys of
+a mapping. Numbers and booleans are not iterable.
+
+`app.root is defined` checks just that entry. Passing the whole map to a
+module, printing it or converting it to JSON reads every entry. A failed
+entry reports its path and cause. Other entries remain available, even
+through `vars[key]` or `lookup('vars', key)`. Later tasks and loop items
+read definitions again with their current values.
 
 If a command prints `{{ 6 * 7 }}` and `message: "{{ r.stdout }}"` reads its
 registered output, `{{ message }}` produces the literal text `{{ 6 * 7 }}`.

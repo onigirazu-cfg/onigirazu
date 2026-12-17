@@ -16,8 +16,7 @@ func (e *ExecutionEngine) conditionHolds(ctx context.Context, condition string, 
 	if condition == "" {
 		return true, nil
 	}
-	holds, err := expression.SourceCondition(ctx, condition, e.expressionVariables(variables))
-	return holds, enrichExpressionError(ctx, condition, variables, err)
+	return expression.SourceCondition(ctx, condition, e.expressionVariables(variables))
 }
 
 // expressionVariables adds per-run services to a transient evaluation map.

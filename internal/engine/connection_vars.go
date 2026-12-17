@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -16,8 +17,8 @@ import (
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
-	ctx = context.WithValue(ctx, definitionLayersKey{}, definitionLayers{inventory: host.Vars, play: playVars})
-	bad := e.renderLazyVars(ctx, host.Name, vars)
+	ctx = e.lazyHostContext(ctx, &host, vars, playVars)
+	vars = e.mergeVariables(vars, expression.Scope(ctx))
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
 		// -e wins whichever alias it is given under: -e ansible_user=x over
 		// an inventory onigirazu_user
@@ -32,11 +33,12 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 			return "", nil
 		}
 		if name, v := pick(); name != "" {
-			if failure, ok := bad[name]; ok {
+			value, err := expression.Finalize(v)
+			if err != nil {
 				if secret {
 					return "", name, true, fmt.Errorf("host %s: %s: template rendering failed", host.Name, name)
 				}
-				return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, failure.err)
+				return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, err)
 			}
 			if _, cli := e.extraVars[name]; cli && !e.jobData && hasTemplate(v) {
 				value, err := e.renderEvaluation(ctx, fmt.Sprint(v), vars)
@@ -45,7 +47,7 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 				}
 				return strings.TrimSpace(value), name, true, err
 			}
-			return fmt.Sprint(v), name, true, nil
+			return fmt.Sprint(value), name, true, nil
 		}
 		return "", "", false, nil
 	}

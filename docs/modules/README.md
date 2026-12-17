@@ -2337,7 +2337,13 @@ for the characters `{{ x }}`. These rules also apply to `when`, `until`,
 `changed_when`, `failed_when` and `break_when`.
 
 Given `checks: ["a == 1", "{{ port443 == 443 }}"]`, `that: "{{ checks }}"`
-tests each original entry separately. A list from runtime data is an error.
+tests each original entry separately. This also works for paths such as
+`{{ app.checks }}` when `app` aliases a playbook map. A computed list of booleans
+such as `that: "{{ [ready, healthy] }}"` checks each boolean. Strings
+from runtime data cannot supply conditions. A mapping inside braces is
+invalid, even as one entry in a list of assertions. If a wrapped condition
+selects a plain name from a definition, that name must exist. Bare
+conditions such as `when: items` still use truthiness.
 Use a single condition for `when` instead of passing a list through braces.
 
 With `expr: "a == 1"` in play, role or inventory variables, `that: "{{ expr }}"`

@@ -57,16 +57,56 @@ func Unwrap(s string) (string, bool) {
 
 // Condition evaluates an expression as a condition
 func Condition(expression string, variables map[string]interface{}) (bool, error) {
-	out, err := Eval(expression, variables)
+	out, err := Reference(expression, variables)
 	if err != nil {
 		return false, fmt.Errorf("condition %q: %w", expression, err)
 	}
 	return Truthy(out), nil
 }
 
+// WholeValue preserves native containers. A nil result leaves mixed text,
+// Go syntax and the distinction between None and missing to the renderer.
+func WholeValue(text string, vars map[string]any) (any, error) {
+	v, err := DefinitionValue(text, vars)
+	if err != nil || v == nil {
+		return nil, err
+	}
+	switch v.(type) {
+	case []any, map[string]any:
+		return v, nil
+	}
+	return PyStr(v), nil
+}
+
+// DefinitionValue keeps scalar types until a rendered argument needs text.
+func DefinitionValue(text string, vars map[string]any) (any, error) {
+	code, whole := Unwrap(text)
+	if !whole || strings.Contains(text, "{{-") || strings.Contains(text, "-}}") || strings.HasPrefix(code, ".") {
+		return nil, nil
+	}
+	v, err := Reference(code, vars)
+	if err == nil && v != nil && strings.TrimSpace(text) != text {
+		switch v.(type) {
+		case []any, map[string]any:
+		default:
+			return strings.Replace(text, strings.TrimSpace(text), PyStr(v), 1), nil
+		}
+	}
+	return v, err
+}
+
 // Eval evaluates an expression; "{{ }}" around it is optional. Undefined
 // names evaluate to nil.
 func Eval(expression string, variables map[string]interface{}) (interface{}, error) {
+	v, err := Reference(expression, variables)
+	if err != nil || !HasResolver(variables) {
+		return v, err
+	}
+	return Finalize(v)
+}
+
+// Reference evaluates a definition without consuming the selected container.
+func Reference(expression string, variables map[string]interface{}) (interface{}, error) {
 	expression = strings.TrimSpace(expression)
 	if inner, ok := Unwrap(expression); ok {
 		expression = inner
@@ -152,9 +192,20 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			return Truthy(params[0]), nil
 		}, new(func(interface{}) bool)),
 		expr.Function("jinja_in", func(params ...interface{}) (interface{}, error) {
-			if _, list := params[1].([]interface{}); list {
-				if err := EntryFailure(params[1]); err != nil {
-					return nil, err
+			if list, ok := params[1].([]any); ok {
+				for _, item := range list {
+					ok, err := compareEntries(item, params[0])
+					if err != nil || ok {
+						return ok, err
+					}
+				}
+				return false, nil
+			}
+			if lazy {
+				switch reflect.ValueOf(params[1]).Kind() {
+				case reflect.String, reflect.Map, reflect.Slice, reflect.Array:
+				default:
+					return nil, fmt.Errorf("%T is not iterable", params[1])
 				}
 			}
 			return contains(params[1], params[0]), nil
@@ -203,24 +254,17 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 		}, new(func(interface{}, interface{}) interface{})),
 		expr.Operator("%", "jinja_mod"),
 		expr.Function("jinja_index", func(params ...interface{}) (interface{}, error) {
-			return jinjaIndex(params[0], params[1]), nil
-		}),
-		expr.Function("default", func(params ...interface{}) (interface{}, error) {
-			if len(params) < 2 {
-				return nil, fmt.Errorf("default needs a value")
-			}
-			if params[0] == nil || params[0] == "" {
-				return params[1], nil
-			}
-			return params[0], nil
+			return readEntry(jinjaIndex(params[0], params[1]))
 		}),
 	}, append(extraFilterOptions(), filterFunctions()...)...)
 	if lazy {
 		calls := callTargets{}
 		options = append(options,
 			expr.Function("jinja_variable", variableValue),
-			expr.Function("jinja_shape", variableShape),
-			expr.Function("jinja_probe", variableProbe),
+			expr.Function("jinja_equal", func(p ...any) (any, error) { return compareEntries(p[0], p[1]) }, new(func(any, any) bool)),
+			expr.Function("jinja_probe_index", func(p ...any) (any, error) { v, _ := readEntry(jinjaIndex(p[0], p[1])); return v, nil }),
+			expr.Function("jinja_finalize", func(p ...any) (any, error) { return Finalize(p[0]) }),
+			expr.Function("jinja_probe", func(p ...any) (any, error) { v, _ := variableValue(p...); return v, nil }),
 			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
 	program, err := expr.Compile(notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression))))))), options...)
@@ -371,6 +415,11 @@ func truthy(n ast.Node) ast.Node {
 
 func (truthPatch) Visit(node *ast.Node) {
 	switch n := (*node).(type) {
+	case *ast.CallNode:
+		// Coalescing evaluates the fallback only when the first argument is empty.
+		if id, ok := n.Callee.(*ast.IdentifierNode); ok && id.Value == "default" && len(n.Arguments) >= 2 {
+			ast.Patch(node, &ast.BinaryNode{Operator: "??", Left: callNode("default", n.Arguments[0], &ast.NilNode{}), Right: n.Arguments[1]})
+		}
 	case *ast.BinaryNode:
 		switch n.Operator {
 		case "and", "&&":

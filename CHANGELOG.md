@@ -22,9 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- List and mapping comparisons stop at the first difference. Membership, slicing, concatenation and filters such as `first` can use valid entries alongside failed ones. The `list` filter accepts strings and mappings.
+- Wrapped conditions reject mappings and undefined indirect names. Assertions accept computed lists of booleans.
+
+- Map and list aliases share lazy entries. Sibling references and shape checks avoid false cycles, and unused template branches skip lookups.
+- Tasks defer inventory snapshots until needed and see the latest `add_host` update even when it restores a previous value.
+
 - Reading a list or map with a failed entry now reports the original error. Other entries remain accessible at their original keys and indices.
 - Conditions reject Jinja control blocks outside quotes. Variable tests and indirect lookups resolve definitions consistently, including sibling references in maps and lists.
-- Tasks on an existing host see inventory updates from `add_host` in the same play. Values supplied by `add_host` remain literal.
 
 - `assert.that` checks each entry of a playbook-defined list. Conditions and `debug.var` can follow literal paths into definitions. Quoted Jinja delimiters in bare conditions stay literal.
 - Variable resolution follows indirect references before applying defaults, skips unused branches and evaluates loop definitions per item. Higher-precedence definitions can override `add_host` data. Delegate-only template variables stay local to the module.

@@ -13,9 +13,6 @@ type definitionsKey struct{}
 // WithDefinitions records original definition text separately from values.
 // The map belongs to this task and never comes from expression variables.
 func WithDefinitions(ctx context.Context, sources map[string]interface{}) context.Context {
-	if len(sources) == 0 && ctx.Value(definitionsKey{}) == nil {
-		return ctx
-	}
 	return context.WithValue(ctx, definitionsKey{}, sources)
 }
 
@@ -30,24 +27,27 @@ func HasControlBlock(code string) bool { return indexOutsideQuotes(code, "{%") >
 // definition follows literal paths and aliases in the original source only.
 func definition(ctx context.Context, path string) interface{} {
 	sources, _ := ctx.Value(definitionsKey{}).(map[string]interface{})
-	seen := map[string]bool{}
-	for !seen[path] {
-		seen[path] = true
-		source, found, _ := LookupPath(path, sources)
-		if !found {
+	active := map[string]bool{}
+	var follow func(string) any
+	follow = func(path string) any {
+		keys := literalKeys(path)
+		if active[path] || len(keys) == 0 {
 			return nil
 		}
-		text, ok := source.(string)
-		if !ok {
-			return source
+		active[path] = true
+		defer delete(active, path)
+		var v any = sources
+		for _, key := range keys {
+			v, _ = indexValue(v, key)
+			if text, ok := v.(string); ok {
+				if alias, whole := Unwrap(text); whole {
+					v = follow(alias)
+				}
+			}
 		}
-		alias, whole := Unwrap(text)
-		if !whole {
-			return text
-		}
-		path = alias
+		return v
 	}
-	return nil
+	return follow(path)
 }
 
 // DebugName allows indirection only through a plain name in a definition.
@@ -77,6 +77,15 @@ func AssertionList(ctx context.Context, code string) ([]interface{}, bool) {
 // SourceCondition evaluates a single condition. Only source definitions can
 // supply an expression indirectly.
 func SourceCondition(ctx context.Context, code string, vars map[string]interface{}) (bool, error) {
+	return sourceCondition(ctx, code, vars, false)
+}
+
+// Assertion accepts a computed list of booleans without parsing its data as code.
+func Assertion(ctx context.Context, code string, vars map[string]any) (bool, error) {
+	return sourceCondition(ctx, code, vars, true)
+}
+
+func sourceCondition(ctx context.Context, code string, vars map[string]any, assertion bool) (bool, error) {
 	vars = EvaluationVars(ctx, vars)
 	if HasControlBlock(code) {
 		return false, fmt.Errorf("condition %q: %w", code, ErrConditionSource)
@@ -92,6 +101,21 @@ func SourceCondition(ctx context.Context, code string, vars map[string]interface
 	if err != nil {
 		return false, fmt.Errorf("condition %q: %w", code, err)
 	}
+	if _, ok := value.(map[string]any); ok {
+		return false, fmt.Errorf("condition %q: a mapping cannot supply a condition, %w", code, ErrConditionSource)
+	}
+	if list, ok := value.([]any); assertion && ok {
+		for _, item := range list {
+			b, ok := item.(bool)
+			if !ok {
+				return false, fmt.Errorf("condition %q: expected boolean list data, %w", code, ErrConditionSource)
+			}
+			if !b {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
 	if isListValue(value) {
 		return false, fmt.Errorf("condition %q: list data cannot supply a condition, %w", code, ErrConditionSource)
 	}
@@ -104,6 +128,9 @@ func SourceCondition(ctx context.Context, code string, vars map[string]interface
 		return Truthy(text), nil
 	}
 	if src, ok := definition(ctx, inner).(string); ok && src == text && indexOutsideQuotes(src, "{{") < 0 && !HasControlBlock(src) {
+		if _, found, known := LookupPath(src, vars); known && !found {
+			return false, fmt.Errorf("condition %q: undefined variable %q", code, src)
+		}
 		return Condition(src, vars)
 	}
 	return false, fmt.Errorf("condition %q: cannot evaluate data as an expression, %w", code, ErrConditionSource)

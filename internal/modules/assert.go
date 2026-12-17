@@ -42,7 +42,7 @@ func (m *AssertModule) Execute(ctx context.Context, host types.Host, args map[st
 	}
 	vars := taskVars(args)
 	for _, cond := range conditions {
-		holds, err := expression.SourceCondition(ctx, cond, vars)
+		holds, err := expression.Assertion(ctx, cond, vars)
 		if err != nil {
 			result.Success, result.Error = false, err.Error()
 			result.Output["assertion"] = cond
@@ -77,7 +77,12 @@ func assertConditions(that interface{}) ([]string, error) {
 	case []interface{}:
 		out := make([]string, 0, len(v))
 		for _, item := range v {
-			out = append(out, fmt.Sprint(item))
+			switch item.(type) {
+			case string, bool:
+				out = append(out, fmt.Sprint(item))
+			default:
+				return nil, fmt.Errorf("expected a condition, got %T", item)
+			}
 		}
 		return out, nil
 	case nil:

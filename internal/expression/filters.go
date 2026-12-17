@@ -195,7 +195,29 @@ func filterFunctions() []expr.Option {
 			}
 			return out, nil
 		}),
-		fn("list", func(p ...interface{}) (interface{}, error) { return Items(p[0]) }),
+		fn("default", func(p ...any) (any, error) {
+			if len(p) < 2 {
+				return nil, fmt.Errorf("default needs a value")
+			}
+			v, err := readEntry(p[0])
+			if err != nil || v == nil {
+				return p[1], nil
+			}
+			return v, nil
+		}),
+		fn("list", func(p ...any) (any, error) {
+			switch v := p[0].(type) {
+			case string:
+				return stringsToList(strings.Split(v, "")), nil
+			case map[string]any:
+				return stringsToList((*mapOrder)(nil).names(v)), nil
+			}
+			items, err := Items(p[0])
+			if err != nil {
+				return nil, err
+			}
+			return Finalize(items)
+		}),
 		// Jinja's wordcount: runs of word characters
 		fn("wordcount", func(p ...interface{}) (interface{}, error) {
 			return len(wordRe.FindAllString(PyStr(p[0]), -1)), nil
@@ -355,7 +377,11 @@ func filterFunctions() []expr.Option {
 			if len(p) < 2 {
 				return nil, fmt.Errorf("map needs a filter name")
 			}
-			filter, err := mappedFilter(p[1], filters)
+			name, err := dynamicName(p[1])
+			if err != nil {
+				return nil, err
+			}
+			filter, err := mappedFilter(name, filters)
 			if err != nil {
 				return nil, err
 			}
@@ -365,7 +391,16 @@ func filterFunctions() []expr.Option {
 			}
 			out := make([]interface{}, 0, len(items))
 			for _, item := range items {
-				v, err := filter(append([]interface{}{item}, p[2:]...)...)
+				value := force(item)
+				if !shallowInput(name) {
+					value, err = Finalize(value)
+					if err != nil {
+						return nil, err
+					}
+				} else if failure, failed := value.(*EntryError); failed && name != "default" {
+					return nil, failure
+				}
+				v, err := filter(append([]interface{}{value}, p[2:]...)...)
 				if err != nil {
 					return nil, err
 				}
@@ -387,6 +422,9 @@ func filterFunctions() []expr.Option {
 			out := make([]interface{}, 0, len(items))
 			for _, item := range items {
 				v := attribute(item, str(p[1]))
+				if err, failed := v.(*EntryError); failed {
+					return nil, err
+				}
 				if v == nil && hasDef {
 					v = def
 				}
@@ -510,11 +548,11 @@ func toYAML(p ...interface{}) (interface{}, error) {
 // attribute reads item.name, or item.a.b for a dotted name
 func attribute(item interface{}, name string) interface{} {
 	for _, part := range strings.Split(name, ".") {
-		m, ok := item.(map[string]interface{})
-		if !ok {
-			return nil
+		item = force(item)
+		if _, failed := item.(*EntryError); failed {
+			return item
 		}
-		item = m[part]
+		item = force(jinjaIndex(item, part))
 	}
 	return item
 }
@@ -531,11 +569,7 @@ func dynamicName(v interface{}) (string, error) {
 
 // Use the registered function directly. Only evaluator builtins need a call
 // expression, whose tokens all come from this fixed list and argument indexes.
-func mappedFilter(value interface{}, filters map[string]filterFunc) (filterFunc, error) {
-	name, err := dynamicName(value)
-	if err != nil {
-		return nil, err
-	}
+func mappedFilter(name string, filters map[string]filterFunc) (filterFunc, error) {
 	if f := filters[name]; f != nil {
 		return f, nil
 	}
@@ -548,7 +582,7 @@ func mappedFilter(value interface{}, filters map[string]filterFunc) (filterFunc,
 	if name == "length" || name == "count" {
 		name = "len"
 	}
-	for _, builtin := range []string{"len", "int", "float", "trim", "first", "last", "sum", "min", "max", "reverse", "flatten", "abs", "round", "bool", "default", "dict2items", "items2dict", "replace", "trimPrefix", "trimSuffix", "splitAfter", "repeat", "indexOf", "lastIndexOf", "hasPrefix", "hasSuffix", "ceil", "floor"} {
+	for _, builtin := range []string{"len", "int", "float", "trim", "first", "last", "sum", "min", "max", "reverse", "flatten", "abs", "round", "bool", "dict2items", "items2dict", "replace", "trimPrefix", "trimSuffix", "splitAfter", "repeat", "indexOf", "lastIndexOf", "hasPrefix", "hasSuffix", "ceil", "floor"} {
 		if name == builtin {
 			return func(args ...interface{}) (interface{}, error) {
 				env := map[string]interface{}{}
@@ -604,9 +638,9 @@ func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
 	}
 	out := []interface{}{}
 	for _, item := range items {
-		v := item
+		v := force(item)
 		if byAttr {
-			v = attribute(item, attr)
+			v = attribute(v, attr)
 		}
 		ok, err := jinjaTest(v, rest)
 		if err != nil {
@@ -620,6 +654,12 @@ func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
 }
 
 func jinjaTest(v interface{}, args []interface{}) (bool, error) {
+	if err, failed := v.(*EntryError); failed {
+		if len(args) > 0 && (args[0] == "defined" || args[0] == "undefined") {
+			return args[0] == "undefined", nil
+		}
+		return false, err
+	}
 	if len(args) == 0 {
 		return Truthy(v), nil
 	}
