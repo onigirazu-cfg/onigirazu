@@ -571,7 +571,7 @@ Ensure a line is present in a file, or remove matching lines.
 |-----------|------|---------|-------------|
 | `path` | string | - | File path (required) |
 | `line` | string | - | Line content (required for `state: present`; with `state: absent`, `line` or `regexp` says what to remove) |
-| `regexp` | string | - | Regular expression: the first matching line is replaced (`present`), every matching line is removed (`absent`); without it lines are compared with `line` |
+| `regexp` | string | - | Regular expression: the last matching line is replaced (`present`), every matching line is removed (`absent`); without it, or when it matches nothing, whole lines are compared with `line` |
 | `state` | string | `present` | `present` or `absent` |
 | `insertafter` | string | `EOF` | Regular expression: a new line goes after the last matching line; `EOF` is the end of the file |
 | `insertbefore` | string | - | Regular expression: a new line goes before the last matching line; `BOF` is the start of the file |
@@ -585,6 +585,8 @@ Ensure a line is present in a file, or remove matching lines.
 | `validate` | string | - | Command run on a copy of the new content before the file is written, `%s` = the copy; a non-zero exit fails the task and leaves the file as it was (`/usr/sbin/sshd -t -f %s`) |
 
 A new line goes to the end of the file when there is no `insertafter`/`insertbefore` or it matches nothing, as in Ansible. An invalid pattern fails the task.
+
+Lines are compared whole, with their indentation and trailing spaces; only the line ending is left out.
 
 #### Example
 
@@ -611,8 +613,8 @@ Insert, update or remove a block of text between marker lines.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `path` | string | - | File path (required); a missing file is created |
-| `block` | string | - | Block content |
+| `path` | string | - | File path (required) |
+| `block` | string | - | Block content; an empty one removes the block, as `state: absent` does |
 | `marker` | string | `# {mark} ANSIBLE MANAGED BLOCK` | Marker line; `{mark}` becomes `BEGIN` / `END` |
 | `insertafter` | string | `EOF` | Regular expression: a new block goes after the last matching line; `EOF` is the end of the file |
 | `insertbefore` | string | - | Regular expression: a new block goes before the last matching line; `BOF` is the start of the file |
@@ -626,6 +628,8 @@ Insert, update or remove a block of text between marker lines.
 | `create` | boolean | `false` | Create a missing file; without it a missing file fails the task (`state: absent` then changes nothing) |
 
 A new block goes to the end of the file when there is no `insertafter`/`insertbefore` or it matches nothing, as in Ansible; an existing block is updated in place. An invalid pattern fails the task. Returns `path`, `state`, `msg` and `backup`.
+
+The block is what stands between the last `BEGIN` and the last `END` marker. A marker is a whole line; an indented or longer line is not one. When either marker is missing, a new block is added and the rest stays. Removing a block that is not there changes nothing.
 
 #### Example
 
