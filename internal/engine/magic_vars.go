@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"maps"
 	"sort"
 	"strconv"
@@ -57,13 +58,45 @@ func localFacts(local map[string]interface{}) map[string]interface{} {
 	return local
 }
 
-// withMagicVariables adds hostvars and groups to the variables of a task:
-// a snapshot shared by all hosts from the first inventory read
-func (e *ExecutionEngine) withMagicVariables(variables map[string]interface{}) map[string]interface{} {
+// Save only hosts written by this task before the first read. The engine
+// mutex protects before, including reads while constructing the snapshot.
+type taskInventory struct {
+	before  map[string]map[string]any
+	facts   map[string]map[string]any
+	capture func()
+	read    func() map[string]any
+}
+
+func (e *ExecutionEngine) taskInventory(ctx context.Context, vars map[string]any) context.Context {
+	view := &taskInventory{before: map[string]map[string]any{}}
+	// Inventory writes pin the old inventory, without building hostvars.
+	var hosts []types.Host
+	var groups map[string]any
+	var ok bool
+	view.capture = sync.OnceFunc(func() { hosts, groups, ok = e.inventoryView.get(e.inventoryMgr) })
+	view.read = sync.OnceValue(func() map[string]any {
+		view.capture()
+		if !ok {
+			return vars
+		}
+		snapshot := e.magicSnapshot(vars, view, hosts, groups)
+		e.mutex.Lock()
+		view.before, view.facts = nil, nil
+		e.mutex.Unlock()
+		return snapshot
+	})
+	return context.WithValue(ctx, inventoryKey{}, view)
+}
+
+func (e *ExecutionEngine) withMagicVariables(variables map[string]any) map[string]any {
 	hosts, groups, ok := e.inventoryView.get(e.inventoryMgr)
 	if !ok {
 		return variables
 	}
+	return e.magicSnapshot(variables, nil, hosts, groups)
+}
+
+func (e *ExecutionEngine) magicSnapshot(variables map[string]any, view *taskInventory, hosts []types.Host, groups map[string]any) map[string]any {
 	// nested task lists (blocks, run_once) come here again: start from the
 	// variables without an earlier snapshot, or hostvars would nest
 	base := make(map[string]any, len(variables)+2)
@@ -72,7 +105,7 @@ func (e *ExecutionEngine) withMagicVariables(variables map[string]interface{}) m
 	delete(base, "groups")
 	hostvars := make(map[string]interface{}, len(hosts))
 	for i := range hosts {
-		hostvars[hosts[i].Name] = e.hostVariables(&hosts[i], base)
+		hostvars[hosts[i].Name] = e.layerHostVariables(&hosts[i], base, true, view)
 	}
 	base["hostvars"], base["groups"] = hostvars, groups
 	return base

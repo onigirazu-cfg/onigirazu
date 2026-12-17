@@ -368,7 +368,7 @@ func TestSourceLeafCycle(t *testing.T) {
 	v := map[string]interface{}{"app": map[string]interface{}{"a": "{{ app.b }}", "b": "{{ app.a }}", "root": "/opt", "path": "{{ app.root }}/app"}, "ok": "{{ app.path }}", "fallback": "{{ app.a | default('safe') }}"}
 	ctx := e.lazyEvaluationContext(context.Background(), "example.com", v)
 	require.Equal(t, "/opt/app", v["ok"])
-	require.Equal(t, "safe", v["fallback"])
+	require.ErrorContains(t, ctx.Value(unrenderedKey{}).(map[string]unrenderedVar)["fallback"].err, "cyclic")
 	_, err := e.renderEvaluation(ctx, "{{ app.a }}", v)
 	require.ErrorContains(t, err, "cyclic")
 	require.ErrorContains(t, err, "app.")

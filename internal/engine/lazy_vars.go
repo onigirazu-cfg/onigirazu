@@ -62,8 +62,9 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 		if extra || notLazy[name] || loopData[name] {
 			continue
 		}
-		if _, local := task[name]; !local {
-			_, runtime := e.hostVars[host][name]
+		stored, runtime := e.hostVars[host][name]
+		_, included := stored.(includedDefinition)
+		if _, local := task[name]; !local && !included {
 			if runtime || reflect.DeepEqual(previous[name], value) || reflect.DeepEqual(facts[name], value) {
 				continue
 			}
@@ -95,7 +96,22 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 	e.mutex.RUnlock()
 	ctx = expression.WithDefinitions(expression.WithScope(ctx, pending), sources)
 	// Inventory is shared by the task. Overlay this host only on demand.
-	magic, _ := ctx.Value(inventoryKey{}).(func() map[string]any)
+	view, _ := ctx.Value(inventoryKey{}).(*taskInventory)
+	var magic func() map[string]any
+	if view != nil {
+		magic = view.read
+		if names, ok := vars["group_names"]; ok || host != "" {
+			delete(vars, "group_names")
+			pending["group_names"] = expression.Deferred("group_names", func() (any, error) {
+				hosts, _ := magic()["hostvars"].(map[string]any)
+				current, _ := hosts[host].(map[string]any)
+				if fresh, ok := current["group_names"]; ok {
+					return fresh, nil
+				}
+				return names, nil
+			})
+		}
+	}
 	hosts, _ := vars["hostvars"].(map[string]any)
 	if hosts != nil || magic != nil {
 		delete(vars, "hostvars")
@@ -125,6 +141,23 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 	}
 	e.bindDefinitions(ctx, expression.EvaluationVars(ctx, e.expressionVariables(vars)), pending)
 	return ctx
+}
+
+// Each attempt has a new result. Bind aliases against that result before
+// reading them, keeping the register, _task and loop items literal.
+func (e *ExecutionEngine) resultScope(ctx context.Context, h *types.Host, task *types.Task, variables map[string]any, result types.TaskResult) (context.Context, map[string]any) {
+	vars := e.mergeVariables(e.hostVariables(h, variables), task.Vars, e.extraVars)
+	loop, _ := ctx.Value(loopDataKey{}).(map[string]bool)
+	data := map[string]bool{"_task": true}
+	maps.Copy(data, loop)
+	value := registeredValue(result)
+	vars["_task"] = map[string]any{"result": value}
+	if task.Register != "" {
+		data[task.Register] = true
+		vars[task.Register] = value
+	}
+	ctx = context.WithValue(ctx, loopDataKey{}, data)
+	return e.lazyHostContext(ctx, h, vars, variables, task.Vars), vars
 }
 
 // Bind all names before reading any entry, including in an included file.

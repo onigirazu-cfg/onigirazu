@@ -30,22 +30,24 @@ const loopMark = "\x01"
 // expandLoops replaces every top-level for loop with a placeholder and
 // returns the rendered loops
 func (e *Engine) expandLoops(ctx context.Context, text string, variables map[string]interface{}) (string, []string, error) {
+	scan := controlText(text)
 	var loops []string
 	var out strings.Builder
 	for {
-		loc := forTag.FindStringSubmatchIndex(text)
+		loc := forTag.FindStringSubmatchIndex(scan)
 		if loc == nil {
 			out.WriteString(text)
 			return out.String(), loops, nil
 		}
-		m := forTag.FindStringSubmatch(text)
+		m := forTag.FindStringSubmatch(scan)
+		m[3] = text[loc[6]:loc[7]]
 		// trim_blocks: the newline after a block tag goes
 		trim := blockOptionsFrom(ctx).trim
 		bodyStart := loc[1]
 		if trim && bodyStart < len(text) && text[bodyStart] == '\n' {
 			bodyStart++
 		}
-		bodyEnd, afterEnd, err := matchEndfor(text, bodyStart)
+		bodyEnd, afterEnd, err := matchEndfor(scan, bodyStart)
 		if err != nil {
 			return "", nil, err
 		}
@@ -59,7 +61,7 @@ func (e *Engine) expandLoops(ctx context.Context, text string, variables map[str
 		out.WriteString(text[:loc[0]])
 		fmt.Fprintf(&out, "%s%d%s", loopMark, len(loops), loopMark)
 		loops = append(loops, rendered)
-		text = text[afterEnd:]
+		text, scan = text[afterEnd:], scan[afterEnd:]
 	}
 }
 
@@ -164,7 +166,8 @@ var controlTag = regexp.MustCompile(`(?s)\{%\s*(if|elif|else|endif|set|for)\b(.*
 // Select branches before expanding loops or interpolating expressions.
 // A loop body gets its own pass once the item has been bound.
 func selectBlocks(text string, variables map[string]any, trim bool) (string, map[string]any, error) {
-	if !controlTag.MatchString(text) || goCondition.MatchString(text) {
+	scan := controlText(text)
+	if !controlTag.MatchString(scan) || goCondition.MatchString(scan) {
 		return text, variables, nil
 	}
 	vars := maps.Clone(variables)
@@ -176,7 +179,7 @@ func selectBlocks(text string, variables map[string]any, trim bool) (string, map
 	active := true
 	var out strings.Builder
 	for {
-		loc := controlTag.FindStringSubmatchIndex(text)
+		loc := controlTag.FindStringSubmatchIndex(scan)
 		if loc == nil {
 			break
 		}
@@ -187,14 +190,14 @@ func selectBlocks(text string, variables map[string]any, trim bool) (string, map
 		end := loc[1]
 		switch tag {
 		case "for":
-			_, after, err := matchEndfor(text, end)
+			_, after, err := matchEndfor(scan, end)
 			if err != nil {
 				return "", nil, err
 			}
 			if active {
 				out.WriteString(text[loc[0]:after])
 			}
-			text = text[after:]
+			text, scan = text[after:], scan[after:]
 			continue
 		case "set":
 			if active {
@@ -234,7 +237,7 @@ func selectBlocks(text string, variables map[string]any, trim bool) (string, map
 		if trim && end < len(text) && text[end] == '\n' {
 			end++
 		}
-		text = text[end:]
+		text, scan = text[end:], scan[end:]
 	}
 	if len(stack) > 0 {
 		return "", nil, fmt.Errorf("if without endif")

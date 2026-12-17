@@ -41,7 +41,7 @@ func (e *ExecutionEngine) startAsyncJob(ctx context.Context, task, moduleTask *t
 		}
 		return result
 	})
-	return e.finishTask(task, host, types.TaskResult{
+	return e.finishTask(ctx, task, host, types.TaskResult{
 		TaskName: task.Name, Host: host.Name, Module: task.Module,
 		Success: true, Changed: true, Timestamp: time.Now(),
 		Output: map[string]interface{}{

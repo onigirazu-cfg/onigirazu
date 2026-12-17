@@ -191,13 +191,24 @@ func TestReferenceBoundaries(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "vars.yml")
 	require.NoError(t, os.WriteFile(file, []byte("value: '{{ alias }}'"), 0600))
 	task = types.Task{Module: "include_vars", Args: map[string]any{"file": file}}
-	require.ErrorContains(t, e.executeTaskOnHost(t.Context(), &task, &h, defs, &types.PlayResult{}), "m.bad")
+	read := func(key string, vars map[string]any) (any, error) {
+		r := &types.PlayResult{}
+		err := e.executeTaskOnHost(t.Context(), &types.Task{Module: "debug", Args: map[string]any{"msg": "{{ " + key + " }}"}}, &h, vars, r)
+		return r.Hosts[0].Tasks[0].Output["msg"], err
+	}
+	require.NoError(t, e.executeTaskOnHost(t.Context(), &task, &h, defs, &types.PlayResult{}))
+	_, err := read("value", defs)
+	require.ErrorContains(t, err, "m.bad")
 	require.NoError(t, os.WriteFile(file, []byte("value: '{{ option.key }}'\noption: {key: '{{ alias.ok }}'}"), 0600))
 	require.NoError(t, e.executeTaskOnHost(t.Context(), &task, &h, defs, &types.PlayResult{}))
-	require.Equal(t, "1", e.getHostVar(h.Name, "value"))
+	got, err := read("value", defs)
+	require.NoError(t, err)
+	require.Equal(t, "1", got)
 	require.NoError(t, os.WriteFile(file, []byte("path: '{{ cfg.path }}'\ncfg: {path: '{{ base }}/app'}\nbase: /srv"), 0600))
 	require.NoError(t, e.executeTaskOnHost(t.Context(), &task, &h, nil, &types.PlayResult{}))
-	require.Equal(t, "/srv/app", e.getHostVar(h.Name, "path"))
+	got, err = read("path", nil)
+	require.NoError(t, err)
+	require.Equal(t, "/srv/app", got)
 }
 
 func TestDeferredOperations(t *testing.T) {
@@ -221,8 +232,8 @@ func TestDeferredOperations(t *testing.T) {
 		"s | list": []any{"a", "β"}, "du | list": []any{"a"},
 		"nested | map('default', 'Q') | first | first": "a",
 		"nested | select('defined') | first | length":  "2",
-		"invalid | select('defined') | list":           []any{},
-		"invalid | map('default','Q') | list":          []any{"Q", "Q"},
+		"invalid | select('defined') | list":           nil,
+		"invalid | map('default','Q') | list":          nil,
 		"num | list":                                   nil, "flag | list": nil, "num == 5": "True", "flag == 1": "True",
 		"du == {'b':1}": "False", "du == {'a':1}": nil,
 		"du.values() | list": nil, "lu | join(',')": nil,

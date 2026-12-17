@@ -184,7 +184,7 @@ func metaAction(task *types.Task) string {
 
 // runMeta performs a per-host meta action; flush_handlers is handled for all
 // hosts of the task in executeTask
-func (e *ExecutionEngine) runMeta(task *types.Task, host *types.Host, playResult *types.PlayResult) error {
+func (e *ExecutionEngine) runMeta(ctx context.Context, task *types.Task, host *types.Host, playResult *types.PlayResult) error {
 	result := types.TaskResult{
 		TaskName: task.Name, Host: host.Name, Module: "meta", Success: true,
 		Output: map[string]interface{}{"msg": metaAction(task)},
@@ -205,7 +205,7 @@ func (e *ExecutionEngine) runMeta(task *types.Task, host *types.Host, playResult
 		result.Success, result.Failed = false, true
 		result.Error = fmt.Sprintf("unsupported meta action %q", action)
 	}
-	return e.finishTask(task, host, result, playResult)
+	return e.finishTask(ctx, task, host, result, playResult)
 }
 
 // runIncludedRole runs the role of an include_role/import_role task on the
@@ -218,12 +218,13 @@ func (e *ExecutionEngine) runIncludedRole(ctx context.Context, task *types.Task,
 	var whenErr error
 	if task.When != "" {
 		targets = nil
+		conditionCtx := e.taskInventory(ctx, variables)
 		for i := range hosts {
-			vars := e.mergeVariables(e.hostVariables(&hosts[i], variables), task.Vars)
-			evalCtx := e.lazyHostContext(ctx, &hosts[i], vars, variables, task.Vars)
+			vars := e.mergeVariables(e.hostVariables(&hosts[i], variables), task.Vars, e.extraVars)
+			evalCtx := e.lazyHostContext(conditionCtx, &hosts[i], vars, variables, task.Vars)
 			holds, err := e.conditionHolds(evalCtx, task.When, vars)
 			if err != nil {
-				ferr := e.finishTask(task, &hosts[i], types.TaskResult{
+				ferr := e.finishTask(ctx, task, &hosts[i], types.TaskResult{
 					TaskName: task.Name, Host: hosts[i].Name, Module: task.Module,
 					Failed: true, Error: err.Error(), Timestamp: time.Now(),
 				}, playResult)

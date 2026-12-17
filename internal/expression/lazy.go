@@ -2,6 +2,7 @@ package expression
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -22,19 +23,34 @@ func Scope(ctx context.Context) map[string]any {
 	s, _ := ctx.Value(scopeKey{}).(scope)
 	return s
 }
+func HasVariable(vars map[string]any, name string) bool {
+	_, plain := vars[name]
+	s, _ := vars[lazyKey].(scope)
+	_, deferred := s[name]
+	return plain || deferred
+}
 func HasResolver(vars map[string]any) bool {
 	_, ok := vars[lazyKey].(scope)
 	return ok
 }
 func EvaluationVars(ctx context.Context, vars map[string]any) map[string]any {
 	s := Scope(ctx)
-	if len(s) == 0 || HasResolver(vars) {
+	if s == nil || HasResolver(vars) {
 		return vars
 	}
 	env := make(map[string]any, len(vars)+1)
 	maps.Copy(env, vars)
 	env[lazyKey] = scope(s)
 	return env
+}
+
+var ErrUndefined = errors.New("undefined variable")
+
+func optional(value any, err error) (any, error) {
+	if errors.Is(err, ErrUndefined) {
+		return nil, nil
+	}
+	return value, err
 }
 
 type EntryError struct {
@@ -146,7 +162,7 @@ func variableValue(args ...any) (any, error) {
 	vars, _ := args[0].(map[string]any)
 	v, found := readVariable(vars, fmt.Sprint(args[1]), args[2:]...)
 	if !found {
-		return nil, &EntryError{fmt.Sprint(args[1]), fmt.Errorf("undefined variable")}
+		return nil, &EntryError{fmt.Sprint(args[1]), ErrUndefined}
 	}
 	return readEntry(v)
 }
@@ -179,7 +195,7 @@ func (p variablePatch) Visit(node *ast.Node) {
 	case *ast.IdentifierNode:
 		// Short-circuit expressions can share subtrees already patched below.
 		switch n.Value {
-		case lookupVars, orderKey, "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_equal", "jinja_index", "jinja_probe_index":
+		case lookupVars, orderKey, "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_optional", "jinja_equal", "jinja_index":
 			return
 		case "none":
 			ast.Patch(node, &ast.NilNode{})
@@ -231,11 +247,11 @@ func (p variablePatch) Visit(node *ast.Node) {
 				}
 			}
 			return
-		case "jinja_add", "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_truthy", "jinja_dict", "jinja_in", "jinja_equal":
+		case "jinja_add", "jinja_variable", "jinja_finalize", "jinja_probe", "jinja_optional", "jinja_truthy", "jinja_dict", "jinja_in", "jinja_equal":
 			return
 		case "jinja_lookup", "jinja_query":
 			// The playbook directory is optional.
-			probe(args[0])
+			args[0] = probe(args[0])
 		case "jinja_is":
 			if len(args) > 1 {
 				if test, ok := args[1].(*ast.StringNode); ok {
@@ -243,17 +259,17 @@ func (p variablePatch) Visit(node *ast.Node) {
 					case "sequence", "mapping":
 						return
 					case "defined", "undefined", "success", "succeeded", "successful":
-						probe(args[0])
+						args[0] = probe(args[0])
 						return
 					}
 				}
 			}
 		case "jinja_defined":
-			probe(args[len(args)-1])
+			args[len(args)-1] = probe(args[len(args)-1])
 			return
 		case "default":
 			if len(args) > 0 {
-				probe(args[0])
+				args[0] = probe(args[0])
 			}
 			return
 		}
@@ -275,20 +291,25 @@ func shallowInput(name string) bool {
 	return false
 }
 
-func probe(arg ast.Node) {
-	if chain, ok := arg.(*ast.ChainNode); ok {
-		arg = chain.Node
+// A probe catches undefined at the boundary of its entire operand. A
+// plain name or literal path needs only a single optional variable read.
+func probe(arg ast.Node) ast.Node {
+	if _, nilValue := arg.(*ast.NilNode); nilValue {
+		return arg
 	}
 	if read, ok := arg.(*ast.CallNode); ok {
 		if fn, ok := read.Callee.(*ast.IdentifierNode); ok {
 			switch fn.Value {
+			case "jinja_probe", "jinja_optional":
+				return arg
 			case "jinja_variable":
-				fn.Value = "jinja_probe"
-			case "jinja_index":
-				fn.Value = "jinja_probe_index"
+				if len(read.Arguments) == 2 {
+					return callNode("jinja_probe", read.Arguments...)
+				}
 			}
 		}
 	}
+	return callNode("jinja_optional", &ast.IdentifierNode{Value: lookupVars}, &ast.IdentifierNode{Value: orderKey}, arg)
 }
 
 func readEntry(v any) (any, error) {

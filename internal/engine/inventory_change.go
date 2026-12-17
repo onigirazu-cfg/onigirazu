@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -15,7 +16,7 @@ type inventoryWriter interface {
 
 // applyInventoryChange puts what add_host and group_by returned into the
 // inventory for the rest of the run (later plays, hostvars, groups)
-func (e *ExecutionEngine) applyInventoryChange(task *types.Task, host *types.Host, result types.TaskResult) {
+func (e *ExecutionEngine) applyInventoryChange(ctx context.Context, task *types.Task, host *types.Host, result types.TaskResult) {
 	module := types.ShortModuleName(task.Module)
 	if module != "add_host" && module != "group_by" {
 		return
@@ -24,6 +25,9 @@ func (e *ExecutionEngine) applyInventoryChange(task *types.Task, host *types.Hos
 	if !ok {
 		e.logger.Warn("%s: the inventory cannot be changed during the run", module)
 		return
+	}
+	if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok {
+		view.capture()
 	}
 	var err error
 	switch module {

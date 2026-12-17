@@ -37,13 +37,16 @@ type Engine struct {
 func init() {
 	// lookup('template', ...) in expressions renders with this engine
 	expression.RenderTemplate = func(text string, vars map[string]interface{}) (string, error) {
-		return NewEngine().Render(context.Background(), text, vars)
+		ctx := context.Background()
+		return NewEngine().Render(ctx, text, FileVariables(ctx, vars))
 	}
 }
 
 func NewEngine() *Engine {
 	engine := &Engine{
 		funcMap: template.FuncMap{
+			"deferredField": deferredField,
+
 			"default":   defaultFunc,
 			"upper":     strings.ToUpper,
 			"lower":     strings.ToLower,
@@ -260,31 +263,79 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	// error, as Jinja does. default(...) and "is defined" still work.
 	out := buf.String()
 	if strings.Contains(out, noValue) && !strings.Contains(templateStr, noValue) {
-		return "", fmt.Errorf("undefined variable in %q", templateStr)
+		return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
 	}
 	return restoreLoops(restoreBlocks(out, values), loops), nil
 }
 
 const noValue = "<no value>"
 
-var rawBlock = regexp.MustCompile(`(?s)\{%\s*raw\s*%\}(.*?)\{%\s*endraw\s*%\}`)
+var rawBlock = regexp.MustCompile(`(?s)^\{%\s*raw\s*%\}(.*?)\{%\s*endraw\s*%\}`)
 
-// extractRaw swaps raw blocks for placeholders
+// Skip whole expressions and statements when looking for comments or raw
+// text. A delimiter in a string literal is part of the expression.
 func extractRaw(text string) (string, []string) {
-	if !strings.Contains(text, "raw") {
+	if !strings.Contains(text, "{#") && !strings.Contains(text, "raw") {
 		return text, nil
 	}
+	var out strings.Builder
 	var raws []string
-	out := rawBlock.ReplaceAllStringFunc(text, func(block string) string {
-		raws = append(raws, rawBlock.FindStringSubmatch(block)[1])
-		return fmt.Sprintf("\x01%d\x01", len(raws)-1)
-	})
-	return out, raws
+	start := 0
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] != '{' {
+			continue
+		}
+		switch text[i+1] {
+		case '#':
+			if end := strings.Index(text[i+2:], "#}"); end >= 0 {
+				out.WriteString(text[start:i])
+				start = i + end + 4
+				i = start - 1
+			}
+		case '%', '{':
+			if loc := rawBlock.FindStringSubmatchIndex(text[i:]); loc != nil {
+				out.WriteString(text[start:i])
+				fmt.Fprintf(&out, "\x02%d\x02", len(raws))
+				raws = append(raws, text[i+loc[2]:i+loc[3]])
+				start = i + loc[1]
+				i = start - 1
+			} else if end := exprBlockEnd(text, i+2); end >= 0 {
+				i = end - 1
+			}
+		}
+	}
+	out.WriteString(text[start:])
+	return out.String(), raws
+}
+
+// Keep offsets into the original source while hiding delimiters inside
+// expressions and quoted statement arguments from the control-tag regexes.
+func controlText(text string) string {
+	if !strings.Contains(text, "{%") {
+		return text
+	}
+	masked := []byte(text)
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] != '{' || (text[i+1] != '{' && text[i+1] != '%') {
+			continue
+		}
+		end := exprBlockEnd(text, i+2)
+		if end < 0 {
+			break
+		}
+		for j := i + 2; j < end-2; j++ {
+			if masked[j] == '{' && text[j+1] == '%' || masked[j] == '}' && text[j-1] == '%' {
+				masked[j] = ' '
+			}
+		}
+		i = end - 1
+	}
+	return string(masked)
 }
 
 func restoreRaw(text string, raws []string) string {
 	for i, r := range raws {
-		text = strings.Replace(text, fmt.Sprintf("\x01%d\x01", i), r, 1)
+		text = strings.Replace(text, fmt.Sprintf("\x02%d\x02", i), r, 1)
 	}
 	return text
 }
@@ -337,7 +388,7 @@ func replaceExprBlocks(text string, fn func(block string) string) string {
 	}
 }
 
-// exprBlockEnd is the index just past the }} that closes a block whose
+// exprBlockEnd is the index just past the }} or %} that closes a block whose
 // content starts at from, or -1
 func exprBlockEnd(text string, from int) int {
 	depth := 0
@@ -357,11 +408,22 @@ func exprBlockEnd(text string, from int) int {
 			depth++
 		case c == '}' && depth > 0:
 			depth--
-		case c == '}' && i+1 < len(text) && text[i+1] == '}':
+		case (c == '}' && text[from-1] == '{' || c == '%' && text[from-1] == '%') && i+1 < len(text) && text[i+1] == '}':
 			return i + 2
 		}
 	}
 	return -1
+}
+
+// Skip quoted strings and match complete Go field chains.
+var goField = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60|[\s{(]\.[a-zA-Z_]\w*(?:\.\w+)*`)
+
+func deferredField(vars map[string]any, path string) (any, error) {
+	value, found, _ := expression.LookupPath(path, vars)
+	if !found {
+		return nil, fmt.Errorf("%w: %s", expression.ErrUndefined, path)
+	}
+	return expression.Finalize(value)
 }
 
 // evalBlocks evaluates {{ }} blocks as Jinja expressions (comparisons,
@@ -377,6 +439,24 @@ func evalBlocks(text string, variables map[string]interface{}) (string, []string
 	var values []string
 	out := replaceExprBlocks(text, func(block string) string {
 		inner := strings.TrimSpace(block[2 : len(block)-2])
+		if expression.HasResolver(variables) && strings.Contains(inner, ".") {
+			// Resolve Go fields at execution time, so a skipped branch never
+			// forces a definition. Keep the field path literal in the cache.
+			rewritten := goField.ReplaceAllStringFunc(block, func(token string) string {
+				if token[0] == '"' || token[0] == '\'' || token[0] == '`' {
+					return token
+				}
+				path := token[2:]
+				root, _, _ := strings.Cut(path, ".")
+				if _, plain := variables[root]; plain || !expression.HasVariable(variables, root) {
+					return token
+				}
+				return token[:1] + "(deferredField . " + strconv.Quote(path) + ")"
+			})
+			if rewritten != block {
+				return rewritten
+			}
+		}
 		if inner == "" || strings.HasPrefix(inner, ".") {
 			return block
 		}
@@ -498,7 +578,19 @@ func (e *Engine) RenderFile(ctx context.Context, filePath string, variables map[
 		}
 	}
 
-	return e.Render(ctx, string(content), variables)
+	return e.Render(ctx, string(content), FileVariables(ctx, variables))
+}
+
+// FileVariables supplies the same header to template files and lookups.
+func FileVariables(ctx context.Context, vars map[string]any) map[string]any {
+	_, bound := expression.Scope(ctx)["ansible_managed"]
+	if bound || expression.HasVariable(vars, "ansible_managed") {
+		return vars
+	}
+	out := make(map[string]any, len(vars)+1)
+	maps.Copy(out, vars)
+	out["ansible_managed"] = "Ansible managed"
+	return out
 }
 
 // ValidateTemplate validates template syntax

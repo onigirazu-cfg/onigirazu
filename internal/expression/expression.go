@@ -14,6 +14,10 @@ import (
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/checker"
+	"github.com/expr-lang/expr/compiler"
+	"github.com/expr-lang/expr/conf"
+	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/vm"
 )
 
@@ -254,7 +258,11 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 		}, new(func(interface{}, interface{}) interface{})),
 		expr.Operator("%", "jinja_mod"),
 		expr.Function("jinja_index", func(params ...interface{}) (interface{}, error) {
-			return readEntry(jinjaIndex(params[0], params[1]))
+			v, ok := indexValue(params[0], params[1])
+			if lazy && !ok {
+				return nil, &EntryError{fmt.Sprint(params[1]), ErrUndefined}
+			}
+			return readEntry(v)
 		}),
 	}, append(extraFilterOptions(), filterFunctions()...)...)
 	if lazy {
@@ -262,17 +270,83 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 		options = append(options,
 			expr.Function("jinja_variable", variableValue),
 			expr.Function("jinja_equal", func(p ...any) (any, error) { return compareEntries(p[0], p[1]) }, new(func(any, any) bool)),
-			expr.Function("jinja_probe_index", func(p ...any) (any, error) { v, _ := readEntry(jinjaIndex(p[0], p[1])); return v, nil }),
+			expr.Function("jinja_optional", runOptional),
 			expr.Function("jinja_finalize", func(p ...any) (any, error) { return Finalize(p[0]) }),
-			expr.Function("jinja_probe", func(p ...any) (any, error) { v, _ := variableValue(p...); return v, nil }),
+			expr.Function("jinja_probe", func(p ...any) (any, error) { return optional(variableValue(p...)) }),
 			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
-	program, err := expr.Compile(notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression))))))), options...)
+	code := notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression)))))))
+	var program *vm.Program
+	var err error
+	if lazy {
+		program, err = compileOptional(code, options)
+	} else {
+		program, err = expr.Compile(code, options...)
+	}
 	if err != nil {
 		return nil, err
 	}
 	programs.Store(key, program)
 	return program, nil
+}
+
+// Compile guarded operands separately after all operator and variable
+// patches. Only bytecode is cached. Runtime values never become source.
+type optionalCompiler struct {
+	tree   *parser.Tree
+	config *conf.Config
+	err    error
+}
+
+func (c *optionalCompiler) Visit(node *ast.Node) {
+	call, ok := (*node).(*ast.CallNode)
+	if !ok || c.err != nil {
+		return
+	}
+	id, ok := call.Callee.(*ast.IdentifierNode)
+	if !ok || id.Value != "jinja_optional" || len(call.Arguments) != 3 {
+		return
+	}
+	if _, compiled := call.Arguments[2].(*ast.ConstantNode); compiled {
+		return
+	}
+	sub := *c.tree
+	sub.Node = call.Arguments[2]
+	program, err := compiler.Compile(&sub, c.config)
+	if err != nil {
+		c.err = err
+		return
+	}
+	call.Arguments[2] = &ast.ConstantNode{Value: program}
+}
+
+func compileOptional(code string, options []expr.Option) (*vm.Program, error) {
+	config := conf.CreateNew()
+	for _, opt := range options {
+		opt(config)
+	}
+	config.Check()
+	tree, err := checker.ParseCheck(code, config)
+	if err != nil {
+		return nil, err
+	}
+	c := optionalCompiler{tree: tree, config: config}
+	ast.Walk(&tree.Node, &c)
+	if c.err != nil {
+		return nil, c.err
+	}
+	return compiler.Compile(tree, config)
+}
+
+func runOptional(p ...any) (any, error) {
+	if len(p) != 3 {
+		return nil, fmt.Errorf("invalid optional operand")
+	}
+	program, ok := p[2].(*vm.Program)
+	if !ok {
+		return nil, fmt.Errorf("expected compiled operand")
+	}
+	return optional(expr.Run(program, map[string]any{lookupVars: p[0], orderKey: p[1]}))
 }
 
 // Items turns the value of a loop expression into loop items

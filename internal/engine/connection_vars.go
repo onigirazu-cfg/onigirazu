@@ -15,7 +15,7 @@ import (
 
 // resolveConnection freezes a host's connection settings before the play connects.
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
-	vars := e.layerHostVariables(&host, playVars, false)
+	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
 	ctx = e.lazyHostContext(ctx, &host, vars, playVars)
 	vars = e.mergeVariables(vars, expression.Scope(ctx))

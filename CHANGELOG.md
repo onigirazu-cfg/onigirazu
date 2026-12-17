@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `include_vars` evaluates entries on use with current variables. Other hosts in `hostvars` retain their task-start values, and `group_names` reflects the preceding `group_by`.
+- Template files and lookups honor a custom `ansible_managed`. Dynamic template actions see delegate variables. Go template fields can read deferred values, and quoted, raw and commented tags no longer change control flow.
+- `debug.var` reports missing paths without failing. Defaults and defined tests handle missing inputs through filters and operators while preserving type errors and cycles.
+- Play host patterns, serial batch sizes and notification names resolve aliases. Result conditions see the current attempt through aliases. File loops defer speculative path checks when definitions might trigger lookups.
+
 - List and mapping comparisons stop at the first difference. Membership, slicing, concatenation and filters such as `first` can use valid entries alongside failed ones. The `list` filter accepts strings and mappings.
 - Wrapped conditions reject mappings and undefined indirect names. Assertions accept computed lists of booleans.
 

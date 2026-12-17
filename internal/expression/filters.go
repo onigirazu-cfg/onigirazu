@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"path"
@@ -199,8 +200,11 @@ func filterFunctions() []expr.Option {
 			if len(p) < 2 {
 				return nil, fmt.Errorf("default needs a value")
 			}
-			v, err := readEntry(p[0])
-			if err != nil || v == nil {
+			v, err := optional(readEntry(p[0]))
+			if err != nil {
+				return nil, err
+			}
+			if v == nil {
 				return p[1], nil
 			}
 			return v, nil
@@ -360,7 +364,7 @@ func filterFunctions() []expr.Option {
 		fn("jinja_lookup", jinjaLookup),
 		fn("jinja_defined", func(p ...interface{}) (interface{}, error) {
 			vars, _ := p[0].(map[string]interface{})
-			return jinjaDefined(vars, str(p[1]), p[2]), nil
+			return jinjaDefined(vars, str(p[1]), p[2])
 		}),
 		fn("jinja_query", jinjaQuery),
 		fn("combine", jinjaCombine),
@@ -655,7 +659,7 @@ func selectItems(p []interface{}, reject, byAttr bool) (interface{}, error) {
 
 func jinjaTest(v interface{}, args []interface{}) (bool, error) {
 	if err, failed := v.(*EntryError); failed {
-		if len(args) > 0 && (args[0] == "defined" || args[0] == "undefined") {
+		if errors.Is(err, ErrUndefined) && len(args) > 0 && (args[0] == "defined" || args[0] == "undefined") {
 			return args[0] == "undefined", nil
 		}
 		return false, err

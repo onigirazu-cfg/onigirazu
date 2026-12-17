@@ -130,10 +130,6 @@ func (m *TemplateModule) executeLocal(ctx context.Context, host types.Host, args
 	allVars["onigirazu_hostname"] = host.Name
 	allVars["onigirazu_user"] = host.User
 	allVars["onigirazu_port"] = host.Port
-	// the header Ansible's template module offers; a playbook may set its own
-	if _, ok := allVars["ansible_managed"]; !ok {
-		allVars["ansible_managed"] = "Ansible managed"
-	}
 
 	// Render template
 	var renderedContent string
@@ -143,7 +139,7 @@ func (m *TemplateModule) executeLocal(ctx context.Context, host types.Host, args
 		// Playbook and ad-hoc task arguments have already been rendered.
 		renderedContent = content
 	} else if content != "" {
-		renderedContent, err = m.engine.Render(ctx, content, allVars)
+		renderedContent, err = m.engine.Render(ctx, content, template.FileVariables(ctx, allVars))
 		if err != nil {
 			result.Error = fmt.Sprintf("failed to render template content: %v", err)
 			result.Duration = time.Since(startTime)
@@ -300,10 +296,6 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 	allVars["onigirazu_hostname"] = host.Name
 	allVars["onigirazu_user"] = host.User
 	allVars["onigirazu_port"] = host.Port
-	// the header Ansible's template module offers; a playbook may set its own
-	if _, ok := allVars["ansible_managed"]; !ok {
-		allVars["ansible_managed"] = "Ansible managed"
-	}
 
 	// Render template
 	var renderedContent string
@@ -313,7 +305,7 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 		// Playbook and ad-hoc task arguments have already been rendered.
 		renderedContent = content
 	} else if content != "" {
-		renderedContent, err = m.engine.Render(ctx, content, allVars)
+		renderedContent, err = m.engine.Render(ctx, content, template.FileVariables(ctx, allVars))
 		if err != nil {
 			result.Error = fmt.Sprintf("failed to render template content: %v", err)
 			result.Duration = time.Since(startTime)

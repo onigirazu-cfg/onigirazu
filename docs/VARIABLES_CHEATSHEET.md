@@ -247,7 +247,9 @@ defaults and vars, inventory and `vars_files` values, also inside lists and maps
 (`ssh_port: "{{ custom_port | default(22) }}"` in a role's defaults). `-e` values and what
 `register`/`set_fact` stored are data and are not rendered again.
 
-Each task evaluates a definition once per host when it needs the value.
+Each host evaluates definitions on demand. A retry gets a fresh result
+scope so an alias used by `until`, `changed_when` or `failed_when` sees
+the current register and `_task.result`.
 Maps and lists share their entries through aliases. For example, given
 `app: {root: /opt/app, config_dir: "{{ alias.root }}/conf"}` and
 `alias: "{{ app }}"`, reading `alias.config_dir` produces `/opt/app/conf`.
@@ -278,9 +280,16 @@ registered output, `{{ message }}` produces the literal text `{{ 6 * 7 }}`.
 The same rule applies to facts, file lookups, loop items and inline template content.
 
 Tests such as `is defined` and `is undefined` resolve the requested value first.
-A missing name, a cycle or a failed definition counts as undefined. A dependent
-variable can use `default` or `is defined` to handle a missing value. Otherwise
-using it reports the underlying rendering error.
+A missing name, attribute or index remains undefined through a filter or
+operator. For example, `{{ (missing | length) | default('dd') }}` returns
+`dd`. A cycle or type error still fails the task, even with `default`,
+`is defined` or `select('defined')`.
+
+Like `vars_files`, `include_vars` supplies definitions. A later `set_fact`
+can change what a definition reads. The fact itself stays literal.
+For other hosts, `hostvars` uses one shared view of the values at the
+start of the task. After `group_by`, the next task sees the new group
+in both `group_names` and `hostvars[inventory_hostname].group_names`.
 
 ```yaml
 plays:

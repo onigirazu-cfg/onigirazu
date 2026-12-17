@@ -441,7 +441,7 @@ Render a Jinja2 template on the control machine and write it to the host.
 | `lstrip_blocks` | boolean | `false` | Remove spaces before a tag at the start of a line (`{%+` keeps them) |
 | `validate` | string | - | Command run on a copy of the new content before the file is written, `%s` = the copy; a non-zero exit fails the task and leaves the file as it was (`/usr/sbin/sshd -t -f %s`) |
 
-`{%-`/`-%}` strip whitespace, as in Ansible. `ansible_managed` is "Ansible managed" unless the playbook sets it. Returns `dest`, `size`, `checksum` and `backup_file` when a backup was made.
+`{%-`/`-%}` strip whitespace, as in Ansible. Both this module and `lookup('template', ...)` use "Ansible managed" for `ansible_managed` unless the playbook or inventory supplies a value, including a template. Returns `dest`, `size`, `checksum` and `backup_file` when a backup was made.
 
 #### Example
 
@@ -2238,7 +2238,7 @@ Print a message or a variable.
 | `msg` | any | - | Message (templated) |
 | `var` | string | - | Variable or expression to print: `result.stdout`, `result['stdout']`, `items \| length` |
 
-Supply at least one argument. `msg` wins when both are given. An undefined `var` prints "VARIABLE IS NOT DEFINED!".
+Supply at least one argument. `msg` wins when both are given. A missing name, map key or list index in `var` prints `null`. Accessing an attribute on a missing or scalar parent prints "VARIABLE IS NOT DEFINED!". Both succeed. A cycle or type error still fails the task.
 
 Write `var` as a bare expression, such as `var: a + 1` or `var: result.stdout`.
 If a playbook defines `field: port`, then `var: "{{ field }}"` prints the value
@@ -2367,6 +2367,9 @@ directly, for example `that: result.stdout == 'ready'`. Messages still accept te
 ### include_vars
 
 Load variables from YAML or JSON files on the control machine into the host's variables.
+With `file`, `dir` or `name`, templates are evaluated when a task uses the entry.
+Unused entries can refer to missing variables. If a definition reads a registered
+result, any template syntax in that result stays literal.
 
 #### Parameters
 
