@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestRedact(t *testing.T) {
@@ -204,5 +205,19 @@ func TestRedactPythonForms(t *testing.T) {
 		resetRedaction()
 		Redact(tc.value)
 		require.Equal(t, "***", Scrub(tc.rendered))
+	}
+}
+
+func TestRedactYAMLBOM(t *testing.T) {
+	defer resetRedaction()
+	for _, tc := range []struct{ prefix, secret, want string }{
+		{"", "\ufeffplum1", "\"(***)\"\n"},
+		{"\ufeff", "plum1", `"\uFEFF\x28***\x29"` + "\n"},
+	} {
+		resetRedaction()
+		Redact(tc.secret)
+		out, err := yaml.Marshal(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: tc.prefix + "(" + tc.secret + ")"})
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, Scrub(string(out)))
 	}
 }

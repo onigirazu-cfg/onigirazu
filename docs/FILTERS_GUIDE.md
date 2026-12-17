@@ -422,9 +422,10 @@ loop: "{{ query('fileglob', 'files/conf.d/*.conf') }}"
 ### Expression Syntax
 
 - Inline if: `{{ 'big' if n > 3 else 'small' }}`, also chained: `{{ 'big' if n > 9 else 'medium' if n > 3 else 'small' }}`
-- Arithmetic as in Jinja: `//` floor division (`{{ size // 1024 }}`), with the precedence of `*` and `/`, read from the left (`{{ total * 3 // 4 }}`), `%`, `**`; `*` repeats strings and lists (`{{ '-' * 20 }}`)
+- Arithmetic as in Jinja: `//` floor division (`{{ size // 1024 }}`), with the precedence of `*` and `/`, read from the left (`{{ total * 3 // 4 }}`), `%`, `**` (also read from the left: `{{ 2 ** 3 ** 2 }}` is 64); `*` repeats strings and lists (`{{ '-' * 20 }}`)
 - Indexes as in Jinja: `item.0` is `item[0]`, strings index to characters, negative indexes count from the end (`'abc'[-1]`), slices `l[1:]`, `s[:-1]`; a missing item is undefined, not an error
 - Python methods: strings `split`, `rsplit`, `strip`, `lstrip`, `rstrip`, `lower`, `upper`, `title`, `capitalize`, `startswith`, `endswith`, `replace`, `find`, `count`, `join`, `splitlines`, `isdigit`; dicts `get`, `items`, `keys`, `values`; lists `index`, `count` (`{{ opts.split() }}`, `{{ host.split('.')[0] }}`)
+- Dicts: `{'name': 'app-' ~ env, 'port': 443 if tls else 80}`, a computed key (`{env ~ '_port': 80}`) or `dict(name='app-' ~ env)`
 - Literal braces: `{{ '{{' }} .Field {{ '}}' }}` gives `{{ .Field }}` (docker `--format`); braces inside quotes and dict literals do not end a `{{ }}` block
 - String concatenation: `{{ name ~ '-' ~ version }}`, also inside parentheses and lists, as inline ifs (`('yes' if x else 'no')`) (`when: ('version ' ~ v) not in out.stdout`); `+` adds numbers and concatenates strings and lists (`(a | intersect(b) + ['Other']) | first`)
 - `{% set name = expression %}` in templates, for the rest of the template (inside a for loop, for that iteration)

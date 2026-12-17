@@ -21,6 +21,7 @@ func FuzzStringLiteral(f *testing.F) {
 	f.Add("\n\r\tβ", true)
 	f.Add("{{ k }} | length // 2 ~ !=", false)
 	f.Add("a\\", true)
+	f.Add("|0\\", true)
 	f.Fuzz(func(t *testing.T, s string, double bool) {
 		programs.Clear()
 		// UTF-8 up to 1024 bytes with only LF, CR and tab as controls.
@@ -42,6 +43,8 @@ func FuzzStringLiteral(f *testing.F) {
 			expr string
 			want any
 		}{
+			{"{'k': " + lit + " ~ v}.k", s + s}, {"dict(k=" + lit + " ~ v).k", s + s},
+			{"{'k': " + lit + " if true else 'x'}.k", s}, {"{'k': v == " + lit + " ~ ''}.k", true},
 			{lit, s}, {lit + " == v", true}, {lit + " ~ v", s + s}, {"[" + lit + ", v] | length", 2},
 			{"{'a': " + lit + "}.a", s}, {lit + " if true else 'x'", s}, {"(" + lit + " | string)", s}, {"'x' if " + lit + " != v else " + lit, s},
 		} {
@@ -94,18 +97,48 @@ func FuzzJSONRoundTrip(f *testing.F) {
 
 var longDigits = regexp.MustCompile(`[0-9]{5}`)
 
+var (
+	nonDecimal = regexp.MustCompile(`(?i)0[xob]|[0-9]\.?[e_]`)
+	digits     = regexp.MustCompile(`[0-9]+`)
+)
+
+func largeProduct(text string) bool {
+	stars := strings.Count(text, "*")
+	if stars == 0 {
+		return false
+	}
+	if nonDecimal.MatchString(text) || strings.Contains(text, "**") && (stars > 2 || strings.ContainsAny(text, "|(")) {
+		return true
+	}
+	product := 1
+	for range stars {
+		product *= 3
+		if product > 1e6 {
+			return true
+		}
+	}
+	for _, lit := range digits.FindAllString(text, -1) {
+		n, _ := strconv.Atoi(lit)
+		product *= max(2, n)
+		if product > 1e6 {
+			return true
+		}
+	}
+	return false
+}
+
 func FuzzEvalNoPanic(f *testing.F) {
-	for _, s := range []string{"", "{{ a + 1 }}", "m.key | default('x')", "xs[0] if ok else n", "[('", "s | upper", "3.5 // f", "missing is defined"} {
+	for _, s := range []string{"", "{{ a + 1 }}", "m.key | default('x')", "xs[0] if ok else n", "[('", "s | upper", "3.5 // f", "missing is defined", "a ** 2", "-2 ** -1", "2 **", "s<s*70*7*700*7*700<0<0"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
 		programs.Clear()
 		// Up to 512 bytes, excluding external operations and oversized arithmetic.
-		if len(text) > 512 || longDigits.MatchString(text) {
+		if len(text) > 512 || longDigits.MatchString(text) || largeProduct(text) {
 			t.Skip()
 		}
 		lower := strings.ToLower(text)
-		for _, word := range []string{"lookup", "query", "q(", "bitwarden", "vault", "secret", "pipe", "url", "file", "env", "pass" + "word", "sops", "pause", "**", ".."} {
+		for _, word := range []string{"lookup", "query", "q(", "bitwarden", "vault", "secret", "pipe", "url", "file", "env", "pass" + "word", "sops", "pause", ".."} {
 			if strings.Contains(lower, word) {
 				t.Skip()
 			}
@@ -125,7 +158,7 @@ type fuzzExpr struct {
 var precedence = map[string]int{
 	"if": 1, "or": 2, "and": 3, "not": 4,
 	"==": 5, "!=": 5, "<": 5, "<=": 5, ">": 5, ">=": 5,
-	"+": 6, "-": 6, "*": 7, "//": 7, "%": 7, "neg": 8,
+	"+": 6, "-": 6, "*": 7, "//": 7, "%": 7, "**": 8, "neg": 9,
 }
 
 func (e *fuzzExpr) render(minPrec int) string {
@@ -201,6 +234,20 @@ func (e *fuzzExpr) eval(t *testing.T) any {
 		n = x - y
 	case "*":
 		n = x * y
+	case "**":
+		if y < 0 {
+			t.Skip()
+		}
+		if x >= -1 && x <= 1 && y > 0 {
+			y = 2 - y%2
+		}
+		n = 1
+		for range y {
+			n *= x
+			if n < -1e9 || n > 1e9 {
+				t.Skip()
+			}
+		}
 	case "//", "%":
 		if y == 0 {
 			t.Skip()
@@ -225,6 +272,7 @@ func (e *fuzzExpr) eval(t *testing.T) any {
 
 func FuzzOperators(f *testing.F) {
 	for _, seed := range [][]byte{
+		{0, 8, 8, 0, 2, 0, 3, 0, 2, 4},
 		{0, 1, 0, 3, 4, 0, 2, 0, 5},
 		{0, 4, 6, 0, 7, 0, 2},
 		{0, 5, 0, 7, 6, 0, 3},
@@ -236,7 +284,7 @@ func FuzzOperators(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, program []byte) {
 		programs.Clear()
-		// Skip only division by zero and evaluated values outside ±1e9.
+		// Skip negative exponents, division by zero and evaluated values outside ±1e9.
 		vars := map[string]any{"x": 7, "y": -3}
 		next := func(n int) int {
 			if len(program) == 0 {
@@ -246,7 +294,7 @@ func FuzzOperators(f *testing.F) {
 			program = program[1:]
 			return int(b) % n
 		}
-		intOps := []string{"", "+", "-", "*", "//", "%", "neg", "if"}
+		intOps := []string{"", "+", "-", "*", "//", "%", "neg", "if", "**"}
 		boolOps := []string{"", "==", "!=", "<", "<=", ">", ">=", "and", "or", "not", "if"}
 		remaining := 24
 		var build func(bool, int, int) *fuzzExpr
@@ -290,6 +338,16 @@ func FuzzOperators(f *testing.F) {
 		tree := build(next(2) == 1, 1, 0)
 		want := tree.eval(t)
 		expr := tree.render(0)
+		switch next(5) {
+		case 1:
+			expr = "{'k': " + expr + "}.k"
+		case 2:
+			expr = "[{'k': " + expr + "}][0].k"
+		case 3:
+			expr = "{'a': {'k': " + expr + "}}.a.k"
+		case 4:
+			expr = "dict(k=" + expr + ").k"
+		}
 		got, err := Eval(expr, vars)
 		require.NoError(t, err, expr)
 		if n, ok := want.(int); ok {
