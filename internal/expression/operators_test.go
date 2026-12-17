@@ -162,7 +162,8 @@ func TestJinjaPowersAndNestedExpressions(t *testing.T) {
 			"{k ~ 'z': v ~ 'b', 'j': 'c' if x else 'd:e'}": map[string]any{"keyz": "valb", "j": "c"},
 			"{'k': 'a' ~ v,}":                  map[string]any{"k": "aval"},
 			"{}":                               map[string]any{},
-			"{k: 1}":                           map[string]any{"k": 1},
+			"{k: 1}":                           map[string]any{"key": 1},
+			"{k: v, 'k': k}":                   map[string]any{"key": "val", "k": "key"},
 			"dict(k='a' ~ v)":                  map[string]any{"k": "aval"},
 			"dict(k=1 if x else 2, j='b' ~ n)": map[string]any{"k": 1, "j": "b2"},
 			"dict()":                           map[string]any{},
@@ -184,18 +185,38 @@ func TestJinjaPowersAndNestedExpressions(t *testing.T) {
 			"{'k': not 'a' ~ 'b', 'j': n}.k":               false,
 			"dict(k='a' ~ 'b' == 'ab' and true).k":         true,
 			"dict(k='a' ~ 'b' not in 'xx').k":              true,
+			"v == 'va' ~ 'l'":                              true,
+			"v != 'va' ~ 'l'":                              false,
+			"d == 'va' ~ 'l'":                              false,
+			"'va' ~ 'l' == v and n == 2":                   true,
+			"{'k': (v == 'va' ~ 'l')}.k":                   true,
+			"[v == 'va' ~ 'l', 1][0]":                      true,
+			"(v == 'va' ~ 'l') | string":                   "True",
+			"'a' ~ n in ['a2']":                            true,
+			"not 'a' ~ 'b'":                                false,
+			"'a' ~ n * 3 ~ -1":                             "a6-1",
+			"'a' ~ 'b' + 'c' ~ n":                          "abc2",
+			"v is string ~ '!'":                            "True!",
+			"'x' if d == 'va' ~ 'l' else 'y' ~ n":          "y2",
+			"n is defined ~ v | upper":                     "TrueVAL",
 		} {
 			got, err := Eval(in, env)
 			if assert.NoError(t, err, "lazy=%t %s", HasResolver(env), in) {
 				assert.Equal(t, want, got, "lazy=%t %s", HasResolver(env), in)
 			}
 		}
-		for _, in := range []string{"'x' ** 2", "0 ** -1", "-2 ** 0.5", "2 ** 1024", "** 1", "1 **", "1 ** ** 2", "(2 ** 3", "2 ** ["} {
+		for _, in := range []string{"'x' ** 2", "0 ** -1", "-2 ** 0.5", "2 ** 1024", "1 + 2 ~ 3", "{nosuch: 1}", "{s: 1}", "{[1]: 1}", "** 1", "1 **", "1 ** ** 2", "(2 ** 3", "2 ** ["} {
 			_, err := Eval(in, env)
 			require.Error(t, err, in)
 		}
 		got, err := Condition(`'|0\\' != d and '|0\\' != 'q'`, env)
 		require.NoError(t, err)
 		require.True(t, got)
+		// a path that differs used to pass: (d == v) ~ '/x' is a nonempty string
+		for in, want := range map[string]bool{"d == v ~ '/x'": false, "d != v ~ '/x'": true, "'val/x' == v ~ '/x'": true, "'val/x' != v ~ '/x'": false} {
+			got, err := Condition(in, env)
+			require.NoError(t, err, in)
+			require.Equal(t, want, got, in)
+		}
 	}
 }

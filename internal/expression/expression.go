@@ -458,16 +458,10 @@ func Items(value interface{}) ([]interface{}, error) {
 // translate rewrites the Jinja parts of a condition into expr syntax.
 // String literals are left alone.
 func translate(condition string) string {
-	// inline if has the lowest precedence, then ~ (string concatenation)
 	if value, cond, otherwise, ok := inlineIf(condition); ok {
 		return "jinja_truthy(" + translate(cond) + ") ? (" + translate(value) + ") : (" + translate(otherwise) + ")"
 	}
-	if parts := splitTop(condition, "~"); len(parts) > 1 {
-		for i, part := range parts {
-			parts[i] = translate(part)
-		}
-		return "jinja_concat(" + strings.Join(parts, ", ") + ")"
-	}
+	condition = concatCalls(condition)
 	var b strings.Builder
 	last := 0
 	for _, loc := range quoted.FindAllStringIndex(condition, -1) {
@@ -745,7 +739,7 @@ func inlineIf(code string) (string, string, string, bool) {
 var (
 	dictCall   = regexp.MustCompile(`\bdict\s*$`)
 	keywordArg = regexp.MustCompile(`^\s*([a-zA-Z_]\w*)\s*=`)
-	plainKey   = regexp.MustCompile(`^(?:` + quoted.String() + `|[a-zA-Z_]\w*|[0-9]+(?:\.[0-9]+)?)$`)
+	plainKey   = regexp.MustCompile(`^(?:` + quoted.String() + `|[0-9]+(?:\.[0-9]+)?)$`)
 )
 
 // Rewrite nested groups before splitting their arguments or entries.
@@ -801,11 +795,11 @@ func nestedConcat(code string) string {
 						if open == '{' {
 							key = strconv.Quote(name) + ": "
 						}
-						pieces[k] = key + bracketPiece(value, true)
+						pieces[k] = key + bracketPiece(value)
 						continue
 					}
 				}
-				pieces[k] = bracketPiece(piece, false)
+				pieces[k] = bracketPiece(piece)
 			}
 			b.WriteString(code[last:before])
 			b.WriteByte(open)
@@ -838,24 +832,22 @@ func dictArguments(pieces []string) bool {
 func dictEntry(piece string) string {
 	for i := range topLevel(piece) {
 		if piece[i] == ':' {
-			key := strings.TrimSpace(bracketPiece(piece[:i], true))
+			key := strings.TrimSpace(bracketPiece(piece[:i]))
 			if !plainKey.MatchString(key) {
 				key = "(" + key + ")"
 			}
-			return key + ":" + bracketPiece(piece[i+1:], true)
+			return key + ":" + bracketPiece(piece[i+1:])
 		}
 	}
 	return piece
 }
 
-func bracketPiece(piece string, strict bool) string {
+// bracketPiece rewrites an inline if and ~ in one argument, item or entry
+func bracketPiece(piece string) string {
 	if value, cond, otherwise, ok := inlineIf(piece); ok {
-		return "jinja_truthy(" + bracketPiece(cond, strict) + ") ? (" + bracketPiece(value, strict) + ") : (" + bracketPiece(otherwise, strict) + ")"
+		return "jinja_truthy(" + bracketPiece(cond) + ") ? (" + bracketPiece(value) + ") : (" + bracketPiece(otherwise) + ")"
 	}
-	if strict && strings.Contains(piece, "~") {
-		return concatPrecedence(piece)
-	}
-	return concatRun(piece)
+	return concatCalls(piece)
 }
 
 func concatRun(piece string) string {
@@ -865,9 +857,13 @@ func concatRun(piece string) string {
 	return piece
 }
 
-// In map entries and keyword values, ~ binds between addition and
-// multiplication. Lex it as a comma to distinguish signs from subtraction.
-func concatPrecedence(piece string) string {
+// concatCalls turns ~ into jinja_concat calls. It binds tighter than + and -,
+// comparisons and not, and weaker than *: `a == b ~ c` is `a == (b ~ c)`.
+// Lex it as a comma to distinguish signs from subtraction.
+func concatCalls(piece string) string {
+	if !strings.Contains(piece, "~") {
+		return piece
+	}
 	tokens, err := lexer.Lex(file.NewSource(strings.ReplaceAll(piece, "~", ",")))
 	if err != nil {
 		return piece

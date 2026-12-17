@@ -45,6 +45,7 @@ func FuzzStringLiteral(f *testing.F) {
 		}{
 			{"{'k': " + lit + " ~ v}.k", s + s}, {"dict(k=" + lit + " ~ v).k", s + s},
 			{"{'k': " + lit + " if true else 'x'}.k", s}, {"{'k': v == " + lit + " ~ ''}.k", true},
+			{"v ~ 'x' == " + lit + " ~ 'x'", true}, {"v != " + lit + " ~ ''", false}, {"{v: 1} == {" + lit + ": 1}", true},
 			{lit, s}, {lit + " == v", true}, {lit + " ~ v", s + s}, {"[" + lit + ", v] | length", 2},
 			{"{'a': " + lit + "}.a", s}, {lit + " if true else 'x'", s}, {"(" + lit + " | string)", s}, {"'x' if " + lit + " != v else " + lit, s},
 		} {
@@ -338,7 +339,7 @@ func FuzzOperators(f *testing.F) {
 		tree := build(next(2) == 1, 1, 0)
 		want := tree.eval(t)
 		expr := tree.render(0)
-		switch next(5) {
+		switch next(6) {
 		case 1:
 			expr = "{'k': " + expr + "}.k"
 		case 2:
@@ -347,6 +348,9 @@ func FuzzOperators(f *testing.F) {
 			expr = "{'a': {'k': " + expr + "}}.a.k"
 		case 4:
 			expr = "dict(k=" + expr + ").k"
+		case 5:
+			expr = "'a' ~ " + tree.render(precedence["*"]) + " == 'a" + PyStr(want) + "'"
+			want = true
 		}
 		got, err := Eval(expr, vars)
 		require.NoError(t, err, expr)
