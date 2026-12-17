@@ -228,12 +228,11 @@ type Task struct {
 	RetriesExpr string `yaml:"-" json:"-"`
 	DelayExpr   string `yaml:"-" json:"-"`
 	// Listens are all the topics of a handler's listen (a string or a list)
-	Listens       []string `yaml:"-" json:"-"`
-	BecomeUser    string   `yaml:"become_user,omitempty"`
-	BecomeMethod  string   `yaml:"become_method,omitempty"`
-	RunOnce       bool     `yaml:"run_once,omitempty"`
-	DelegateTo    string   `yaml:"delegate_to,omitempty"`
-	DelegateFacts bool     `yaml:"delegate_facts,omitempty"`
+	Listens      []string `yaml:"-" json:"-"`
+	BecomeUser   string   `yaml:"become_user,omitempty"`
+	BecomeMethod string   `yaml:"become_method,omitempty"`
+	RunOnce      bool     `yaml:"run_once,omitempty"`
+	DelegateTo   string   `yaml:"delegate_to,omitempty"`
 	// block / rescue / always (a task with a block has no module)
 	Block  []Task `yaml:"block,omitempty"`
 	Rescue []Task `yaml:"rescue,omitempty"`
@@ -314,7 +313,6 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		"become_method":      true,
 		"run_once":           true,
 		"delegate_to":        true,
-		"delegate_facts":     true,
 		"block":              true,
 		"rescue":             true,
 		"always":             true,
@@ -509,7 +507,6 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	if delegateTo, ok := taskMap["delegate_to"].(string); ok {
 		t.DelegateTo = delegateTo
 	}
-	t.DelegateFacts, _ = yamlBool(taskMap["delegate_facts"])
 
 	// Handle tags: a list, or one string ("setup" or "setup, config")
 	if str, ok := taskMap["tags"].(string); ok {

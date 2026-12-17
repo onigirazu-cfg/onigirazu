@@ -1379,6 +1379,10 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 	}
 
+	if task.Module == "meta" {
+		return e.runMeta(ctx, task, host, playResult)
+	}
+
 	become, err := e.resolveBecome(ctx, task, taskVars)
 	if err != nil {
 		return failed(err)
@@ -1407,23 +1411,10 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	resolveRoleSource(task.Module, renderedArgs)
-	// delegate_to: the module runs on another host with this host's variables;
-	// the result stays recorded for this host
-	target := *host
-	if task.DelegateTo != "" {
-		delegate, err := e.renderEvaluation(ctx, task.DelegateTo, taskVars)
-		if err != nil {
-			return failed(fmt.Errorf("delegate_to: %w", err))
-		}
-		target, err = e.delegateHost(ctx, strings.TrimSpace(delegate), variables)
-		if err != nil {
-			return failed(fmt.Errorf("delegate_to: %w", err))
-		}
-	}
-
 	if task.Module == "setup" || task.Module == "gather_facts" {
+		target := *host
 		target.Become, target.BecomeUser, target.BecomeMethod = become.Become, become.User, become.Method
-		return e.runSetup(ctx, task, host, target, renderedArgs, playResult)
+		return e.runSetup(ctx, task, &target, renderedArgs, playResult)
 	}
 
 	// Perform security validation
@@ -1512,6 +1503,20 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	e.metricsManager.IncrementTasksExecuted()
 	e.metricsManager.IncrementModuleUsage(task.Module)
 	taskStartTime := time.Now()
+
+	// delegate_to: the module runs on another host with this host's variables;
+	// the result stays recorded for this host
+	target := *host
+	if task.DelegateTo != "" {
+		delegate, err := e.renderEvaluation(ctx, task.DelegateTo, taskVars)
+		if err != nil {
+			return failed(fmt.Errorf("delegate_to: %w", err))
+		}
+		target, err = e.delegateHost(ctx, strings.TrimSpace(delegate), variables)
+		if err != nil {
+			return failed(fmt.Errorf("delegate_to: %w", err))
+		}
+	}
 
 	moduleCtx := ctx
 	module := types.ShortModuleName(strings.TrimSpace(task.Module))
@@ -1836,8 +1841,7 @@ func (e *ExecutionEngine) finishTask(ctx context.Context, task *types.Task, host
 	}
 	// facts a module returns (win_disk_facts, bridged *_facts modules)
 	// become host variables, as in Ansible
-	// Delegated setup already stored the complete facts on the delegate.
-	if !real.Failed && !(task.DelegateFacts && (task.Module == "setup" || task.Module == "gather_facts")) {
+	if !real.Failed {
 		if facts, ok := real.Output["ansible_facts"].(map[string]interface{}); ok {
 			// under ansible_facts.<key> too (ansible_facts.packages)
 			all := map[string]interface{}{}

@@ -119,9 +119,29 @@ func force(v any) any {
 // Finalize materializes values at output boundaries and for operations
 // which consume entries. Preserve the original containers for later reads.
 func Finalize(value any) (any, error) {
+	return finalize(value, nil)
+}
+
+// FallbackVars exposes plain values to text/template. Record failures separately
+// so a bad entry does not prevent access to the rest of its container.
+func FallbackVars(vars map[string]any, failed func(any, any, error)) map[string]any {
+	pending, ok := vars[lazyKey].(scope)
+	if !ok {
+		return vars
+	}
+	all := make(map[string]any, len(vars)+len(pending))
+	maps.Copy(all, pending)
+	maps.Copy(all, vars)
+	delete(all, lazyKey)
+	value, _ := finalize(all, failed)
+	out, _ := value.(map[string]any)
+	return out
+}
+
+func finalize(value any, failed func(any, any, error)) (any, error) {
 	switch v := value.(type) {
 	case *IndexedMap:
-		return Finalize(v.Entries())
+		return finalize(v.Entries(), failed)
 	case *cell:
 		if v.expanding {
 			return nil, v.cycle()
@@ -134,14 +154,18 @@ func Finalize(value any) (any, error) {
 		case bool, int, int64, float64:
 			return PyStr(x), nil
 		}
-		return Finalize(x)
+		return finalize(x, failed)
 	case *EntryError:
 		return nil, v
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for _, k := range slices.Sorted(maps.Keys(v)) {
-			x, err := Finalize(v[k])
+			x, err := finalize(v[k], failed)
 			if err != nil {
+				if failed != nil {
+					failed(out, k, err)
+					continue
+				}
 				return nil, err
 			}
 			if x != Omit {
@@ -151,9 +175,14 @@ func Finalize(value any) (any, error) {
 		return out, nil
 	case []any:
 		out := make([]any, 0, len(v))
-		for _, item := range v {
-			x, err := Finalize(item)
+		for i, item := range v {
+			x, err := finalize(item, failed)
 			if err != nil {
+				if failed != nil {
+					failed(out, i, err)
+					out = append(out, nil) // preserve subsequent indexes
+					continue
+				}
 				return nil, err
 			}
 			if x != Omit {

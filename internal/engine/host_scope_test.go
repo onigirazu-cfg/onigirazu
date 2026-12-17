@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -188,7 +189,7 @@ func TestDelegatedFactActions(t *testing.T) {
 		source, module string
 		delegate       bool
 	}{
-		{"setup: {}", "setup", false},
+		{"setup: {filter: ansible_hostname}", "setup", false},
 		{"gather_facts: {}", "gather_facts", true},
 		{"action: {module: '{{ selector }}'}", "setup", true},
 		{"action: '{{ selector }}'", "gather_facts", false},
@@ -200,19 +201,16 @@ func TestDelegatedFactActions(t *testing.T) {
 			e.inventoryMgr = inv
 			const a, b = "a.example.com", "b.example.com"
 			require.NoError(t, inv.AddHost(b, map[string]any{"ansible_connection": "local"}, nil))
-			h := types.Host{Name: a, Vars: map[string]any{"ansible_connection": "local"}}
+			h := types.Host{Name: a, Port: 2222, Vars: map[string]any{"ansible_connection": "local"}}
 			var task types.Task
 			require.NoError(t, yaml.Unmarshal([]byte(fmt.Sprintf("%s\ndelegate_to: %s\ndelegate_facts: %t\nregister: result", tc.source, b, tc.delegate)), &task))
 			require.NoError(t, e.executeTask(t.Context(), &task, []types.Host{h}, map[string]any{"selector": tc.module, "options": "filter=ansible_kernel"}, &types.PlayResult{}))
-			owner, other := a, b
-			if tc.delegate {
-				owner, other = b, a
-			}
-			facts, _ := e.hostFactsOf(owner)
-			require.Equal(t, b, facts["onigirazu_hostname"])
-			_, ok := e.hostFactsOf(other)
+			facts, _ := e.hostFactsOf(a)
+			require.Equal(t, a, facts["onigirazu_hostname"])
+			require.Equal(t, h.Port, facts["onigirazu_port"])
+			_, ok := e.hostFactsOf(b)
 			require.False(t, ok)
-			require.Nil(t, e.getHostVar(other, "ansible_facts"))
+			require.Nil(t, e.getHostVar(b, "ansible_facts"))
 			require.NotNil(t, e.getHostVar(a, "result"))
 		})
 	}
@@ -241,18 +239,67 @@ func TestExtraMagicPrecedence(t *testing.T) {
 	}
 }
 
+func TestStaticMetaEndHost(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	h := types.Host{Name: "example.com"}
+	e.startPlayHandlers([]types.Host{h}, nil, nil)
+	task := types.Task{Module: "meta", Args: map[string]any{"free_form": "end_host"}, BecomeSet: true, BecomeExpr: "{{ missing }}"}
+	require.NoError(t, e.executeTaskOnHost(t.Context(), &task, &h, nil, &types.PlayResult{}))
+	require.True(t, e.hostEnded(h.Name))
+}
+
+func TestDebugEscapedKey(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	const path = `settings["C:\\Temp"]`
+	task := types.Task{Module: "debug", Args: map[string]any{"var": path}}
+	vars := map[string]any{"settings": map[string]any{`C:\Temp`: "ok"}}
+	r := &types.PlayResult{}
+	require.NoError(t, e.executeTaskOnHost(t.Context(), &task, &types.Host{Name: "example.com"}, vars, r))
+	require.Equal(t, "ok", r.Hosts[0].Tasks[0].Output[path])
+}
+
 func TestFallbackLazyEntries(t *testing.T) {
 	e, _ := becomeExprEngine(t)
 	v := map[string]any{"settings": map[string]any{"good": "ok", "bad": "{{ missing_sibling }}"}, "target": "greeting", "greeting": "{{ suffix }}", "suffix": "hello"}
+	v["services"], v["idx"] = []any{"{{ suffix }}", "{{ missing_service }}"}, 0
+	v["enabled"] = "{{ suffix }}"
+	v["broken"] = "{{ missing_top }}"
+	v["other"] = map[string]any{"bad": "{{ missing_other }}"}
 	ctx := e.lazyHostContext(t.Context(), &types.Host{Name: "example.com"}, v)
-	for code, want := range map[string]string{"{{ .settings.good }}": "ok", "{{ index . .target }}": "hello", "{{ upper .settings.good }}": "OK", `{{ index .settings "good" }}`: "ok"} {
+	read := false
+	expression.Scope(ctx)["unused"] = expression.Deferred("unused", func() (any, error) {
+		read = true
+		return "{{ suffix }}", nil
+	})
+	got, err := e.renderEvaluation(ctx, "{{ greeting }}", v)
+	require.NoError(t, err)
+	require.Equal(t, "hello", got)
+	require.False(t, read)
+	for code, want := range map[string]string{
+		"{{ index .services .idx }}":      "hello",
+		"{{ index . `greeting` }}":        "hello",
+		"{% if .enabled %}yes{% endif %}": "yes",
+		"{{ .settings.good }}":            "ok",
+		"{{ index . .target }}":           "hello",
+		"{{ upper .settings.good }}":      "OK",
+		`{{ index .settings "good" }}`:    "ok",
+		`{{ index . "unused" }}`:          "{{ suffix }}",
+	} {
 		got, err := e.renderEvaluation(ctx, code, v)
 		if err != nil || got != want {
 			t.Errorf("%s = %q, %v", code, got, err)
 		}
 	}
-	_, err := e.renderEvaluation(ctx, "{{ .settings.bad }}", v)
-	require.ErrorContains(t, err, "missing_sibling")
+	for code, cause := range map[string]string{
+		"{{ .settings.bad }}":                  "missing_sibling",
+		`{{ index . "broken" }}`:               "missing_top",
+		"{{ index .services 1 }}":              "missing_service",
+		"{% if .settings.bad %}yes{% endif %}": "missing_sibling",
+	} {
+		_, err := e.renderEvaluation(ctx, code, v)
+		require.ErrorContains(t, err, cause)
+		require.NotContains(t, err.Error(), "missing_other")
+	}
 }
 
 func TestIndirectDebugPaths(t *testing.T) {
@@ -260,7 +307,8 @@ func TestIndirectDebugPaths(t *testing.T) {
 	h := types.Host{Name: "example.com"}
 	task := types.Task{Module: "debug", Args: map[string]any{"var": "{{ debug_key }}"}}
 	vars := map[string]any{"settings": map[string]any{"foo": []any{"ok"}}}
-	for _, path := range []string{"settings.foo", "settings['foo'][0]"} {
+	vars["services"], vars["idx"] = []any{"ok"}, 0
+	for _, path := range []string{"settings.foo", "settings['foo'][0]", "services[ idx ]"} {
 		vars["debug_key"] = path
 		r := &types.PlayResult{}
 		require.NoError(t, e.executeTaskOnHost(t.Context(), &task, &h, vars, r))

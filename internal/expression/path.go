@@ -12,6 +12,9 @@ var (
 	pathStep   = regexp.MustCompile(`\.?([A-Za-z_]\w*)|\[(?:'([^']*)'|"([^"]*)"|(\d+))\]`)
 )
 
+// A debug path may also use a variable as an index, e.g. services[ idx ].
+var debugPath = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\s*(?:'[^']*'|"[^"]*"|\d+|[A-Za-z_]\w*)\s*\])*$`)
+
 // LookupPath walks a variable path with literal steps (a.b, a['b'], a[0]).
 // It tells a variable that holds None (value nil, found true) from one that
 // does not exist (found false). known is false for a path it cannot walk,
@@ -42,6 +45,10 @@ func DebugValue(code string, vars map[string]any) (any, error) {
 				return Finalize(x)
 			}
 		}
+	}
+	// Let the expression parser decode escapes in quoted keys.
+	if strings.Contains(code, `\`) {
+		return optional(Eval(code, vars))
 	}
 	value, found, known := LookupPath(code, vars)
 	var err error

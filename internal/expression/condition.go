@@ -47,10 +47,10 @@ func definition(ctx context.Context, path string) interface{} {
 	return follow(path)
 }
 
-// DebugName allows indirection only through a literal path in a definition.
+// DebugName allows indirection only through a path in a definition.
 func DebugName(ctx context.Context, code string) (string, error) {
 	if path, whole := Unwrap(code); whole {
-		if name, ok := definition(ctx, path).(string); ok && len(literalKeys(name)) != 0 {
+		if name, ok := definition(ctx, path).(string); ok && debugPath.MatchString(name) {
 			return name, nil
 		}
 		return "", ErrConditionSource

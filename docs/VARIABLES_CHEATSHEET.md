@@ -41,11 +41,6 @@ Every fact exists under two names: `onigirazu_*` and the Ansible name `ansible_*
 Extra variables (`-e`) take precedence over computed values such as
 `group_names`, even when the task defines its own variables.
 
-A delegated `setup` or `gather_facts` task collects facts from the delegate.
-The play host receives the facts by default. Set `delegate_facts: true` to
-store them on the delegate instead. The registered result stays on the play
-host in either case.
-
 Connection settings can refer to definitions from `apply -e @file` or a
 serve job. For example, inventory can set `ansible_port: "{{ selected_port }}"`
 and `inventory_port: "22"`, while the extra variables define

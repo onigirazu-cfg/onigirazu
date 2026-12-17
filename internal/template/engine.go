@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"text/template"
+	"text/template/parse"
 	"time"
 	"unicode"
 
@@ -250,10 +252,21 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	buf := bufferpool.GetBytesBuffer()
 	defer bufferpool.PutBytesBuffer(buf)
 
-	fallback, lookupErr := fallbackVars(ctx, converted, variables)
+	failures := fallbackErrors{}
+	fallback := expression.FallbackVars(variables, failures.record)
+	if len(failures) > 0 {
+		// Keep the cached template independent of this evaluation.
+		tmpl, err = tmpl.Clone()
+		if err != nil {
+			return "", err
+		}
+		tmpl.Funcs(template.FuncMap{"index": failures.index})
+		tmpl.Tree = tmpl.Tree.Copy()
+		indexFields(tmpl.Root)
+	}
 	if err := tmpl.Execute(buf, fallback); err != nil {
-		if lookupErr != nil {
-			return "", lookupErr
+		if errors.As(err, &failure) {
+			return "", err
 		}
 		if exprErr != nil {
 			return "", exprErr
@@ -265,9 +278,6 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	// error, as Jinja does. default(...) and "is defined" still work.
 	out := buf.String()
 	if strings.Contains(out, noValue) && !strings.Contains(templateStr, noValue) {
-		if lookupErr != nil {
-			return "", lookupErr
-		}
 		return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
 	}
 	return restoreLoops(restoreBlocks(out, values), loops), nil
@@ -420,73 +430,73 @@ func exprBlockEnd(text string, from int) int {
 	return -1
 }
 
-// text/template reads plain maps, including through index and control
-// tags. Expose only names present in the remaining Go template.
-var goRead = regexp.MustCompile(`\bindex\s+\.([\w.]*)\s+(?:"([^"]+)"|\.([\w.]+))|\.([a-zA-Z_]\w*(?:\.\w+)*)`)
-
-func fallbackVars(ctx context.Context, source string, vars map[string]any) (map[string]any, error) {
-	pending := expression.Scope(ctx)
-	if len(pending) == 0 {
-		return vars, nil
-	}
-	out := maps.Clone(vars)
-	var firstErr error
-	// Project only requested fields. Finalizing their parent would also
-	// evaluate unrelated siblings that may fail or perform lookups.
-	expose := func(keys []string) {
-		entry, ok := pending[keys[0]]
-		if _, plain := vars[keys[0]]; plain || !ok {
-			return
+// Route .a.b through the same runtime lookup as index . "a" "b".
+// Only executed branches read their entries, even inside a range or with.
+func indexFields(node parse.Node) {
+	switch n := node.(type) {
+	case *parse.ListNode:
+		if n != nil {
+			for _, child := range n.Nodes {
+				indexFields(child)
+			}
 		}
-		dst := out
-		for i, key := range keys {
-			if i > 0 {
-				entry, ok = expression.IndexPath(entry, []any{key}, true)
+	case *parse.IfNode:
+		indexFields(&n.BranchNode)
+	case *parse.RangeNode:
+		indexFields(&n.BranchNode)
+	case *parse.WithNode:
+		indexFields(&n.BranchNode)
+	case *parse.BranchNode:
+		indexFields(n.Pipe)
+		indexFields(n.List)
+		indexFields(n.ElseList)
+	case *parse.ActionNode:
+		indexFields(n.Pipe)
+	case *parse.PipeNode:
+		for _, cmd := range n.Cmds {
+			for i, arg := range cmd.Args {
+				field, ok := arg.(*parse.FieldNode)
 				if !ok {
-					return
+					indexFields(arg)
+					continue
 				}
-			}
-			if i == len(keys)-1 {
-				v, err := expression.Finalize(entry)
-				if err == nil {
-					dst[key] = v
-				} else if firstErr == nil {
-					firstErr = err
+				args := []parse.Node{parse.NewIdentifier("index"), &parse.DotNode{NodeType: parse.NodeDot}}
+				for _, key := range field.Ident {
+					args = append(args, &parse.StringNode{NodeType: parse.NodeString, Text: key, Quoted: strconv.Quote(key)})
 				}
-				return
+				cmd.Args[i] = &parse.PipeNode{NodeType: parse.NodePipe, Pos: field.Pos, Cmds: []*parse.CommandNode{{NodeType: parse.NodeCommand, Args: args}}}
 			}
-			child, ok := dst[key].(map[string]any)
-			if !ok {
-				child = map[string]any{}
-				dst[key] = child
-			}
-			dst = child
 		}
 	}
-	for _, m := range goRead.FindAllStringSubmatch(source, -1) {
-		if m[4] != "" {
-			expose(strings.Split(m[4], "."))
-			continue
-		}
-		// index .settings "key" or index . .target. A computed key is
-		// always one literal step, even when it contains dots or braces.
-		key := m[2]
-		if m[3] != "" {
-			expose(strings.Split(m[3], "."))
-			value, _, _ := expression.LookupPath(m[3], out)
-			var ok bool
-			key, ok = value.(string)
-			if !ok {
-				continue
+}
+
+type fallbackErrors map[uintptr]map[any]error
+
+func (f fallbackErrors) record(container, key any, err error) {
+	id := reflect.ValueOf(container).Pointer()
+	if f[id] == nil {
+		f[id] = map[any]error{}
+	}
+	f[id][key] = err
+}
+
+func (f fallbackErrors) index(v any, keys ...any) (any, error) {
+	for _, key := range keys {
+		switch v.(type) {
+		case map[string]any, []any:
+			if key != nil && reflect.TypeOf(key).Comparable() {
+				if err := f[reflect.ValueOf(v).Pointer()][key]; err != nil {
+					return nil, err
+				}
 			}
 		}
-		var path []string
-		if m[1] != "" {
-			path = strings.Split(m[1], ".")
+		var ok bool
+		v, ok = expression.IndexPath(v, []any{key}, true)
+		if !ok {
+			return nil, nil
 		}
-		expose(append(path, key))
 	}
-	return out, firstErr
+	return v, nil
 }
 
 // evalBlocks evaluates {{ }} blocks as Jinja expressions (comparisons,

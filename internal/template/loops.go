@@ -160,7 +160,7 @@ func restoreLoops(text string, loops []string) string {
 	return text
 }
 
-var goCondition = regexp.MustCompile(`\{%\s*(?:if|elif)\s+(?:eq|ne|lt|gt|le|ge|and|or|not)\s+\.`)
+var goCondition = regexp.MustCompile(`\{%\s*(?:if|elif)\s+(?:(?:eq|ne|lt|gt|le|ge|and|or|not)\s+)?\.`)
 var controlTag = regexp.MustCompile(`(?s)\{%\s*(if|elif|else|endif|set|for)\b(.*?)%\}`)
 
 // Select branches before expanding loops or interpolating expressions.
