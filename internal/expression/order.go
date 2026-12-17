@@ -86,6 +86,9 @@ func orderedDict(p ...interface{}) (interface{}, error) {
 	m := map[string]interface{}{}
 	keys := []string{}
 	for i := 1; i < len(p); i += 2 {
+		if p[i] == nil {
+			return nil, fmt.Errorf("undefined dict key")
+		}
 		k := fmt.Sprint(p[i])
 		if _, ok := m[k]; !ok {
 			keys = append(keys, k)

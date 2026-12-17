@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check your conditions:** `~` binds tighter than comparisons, `+` and `-`, as in Jinja. `when: path == dir ~ '/x'` compares with the joined path; it was read as `(path == dir) ~ '/x'`, a nonempty string, so the task always ran, also with `!=`. Such tasks are now skipped when the condition is false. `1 + 2 ~ 3` fails, as in Ansible.
+- **Check your dicts:** a bare name as a dict key is a variable, as in Jinja: `{k: 1}` uses the value of `k`, and fails when `k` is undefined. It used the letter `k`; write `{'k': 1}` for that.
 - `**` follows Jinja: whole numbers stay whole (`2 ** 3` gives 8, not 8.0), a chain is read from the left (`2 ** 3 ** 2` gives 64, not 512), and a sign belongs to the number (`-1 ** 2` gives 1). Zero to a negative power, a fractional power of a negative number and a result too large for a float fail instead of giving `inf` or `nan`.
 - `~`, inline `if` and `not` work inside dict literals (`{'k': 'a' ~ v, 'j': 1 if x else 2}`), as do computed keys (`{k ~ 'z': 1}`). `dict(k=v)` works, and keyword arguments take `~` and inline `if` (`sort(reverse=true if x else false)`).
 - A string that ends with a backslash no longer breaks an expression with another string after it (`'a\\' != x and y != 'b|c'`).

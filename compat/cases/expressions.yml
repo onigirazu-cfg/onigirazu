@@ -19,3 +19,22 @@
     - name: strings that end with a backslash, skipped
       debug: msg=never
       when: "'a\\\\' != tail and v != 'b|c'"
+    - name: "~ binds tighter than a comparison"
+      debug: msg=ran
+      when: "'kkey' == 'k' ~ k and v != 'va' ~ 'x'"
+    - name: "~ binds tighter than a comparison, skipped"
+      debug: msg=never
+      when: "v == 'k' ~ k"
+    - name: "~ binds tighter than a comparison, skipped too"
+      debug: msg=never
+      when: "'kkey' != 'k' ~ k"
+    - debug:
+        msg: "c {{ 'a' ~ n * 3 ~ -1 }} {{ 'a' ~ 'b' + 'c' ~ n }} {{ [v == 'va' ~ 'l', not 'a' ~ 'b'] | to_json }} {{ 'a' ~ n in ['a7'] }} {{ v is string ~ '!' }}"
+    - debug:
+        msg: "c {{ {'k': k, k: 1} | to_json }} {{ {k: v}[k] }}"
+    - debug:
+        msg: "{{ {nosuch: 1} }}"
+      ignore_errors: true
+    - debug:
+        msg: "c {{ 1 + 2 ~ 3 }}"
+      ignore_errors: true
