@@ -562,9 +562,9 @@ func chooseBranch(expr string, variables map[string]interface{}) (string, error)
 		return "", err
 	}
 	if holds {
-		return strings.TrimSpace(then), nil
+		return chooseBranch(strings.TrimSpace(then), variables)
 	}
-	return strings.TrimSpace(otherwise), nil
+	return chooseBranch(strings.TrimSpace(otherwise), variables)
 }
 
 // definedNone reports whether expr is None itself or a variable that exists

@@ -156,9 +156,11 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			return program, nil
 		}
 	}
+	fd := &floorDivPatch{}
 	options := append([]expr.Option{
 		expr.Env(map[string]interface{}{}),
 		expr.AllowUndefinedVariables(),
+		expr.Patch(fd),
 		expr.Patch(scopedFilterPatch{names: filters}),
 		expr.Function("jinja_scoped_filter", callScopedFilter),
 		expr.Patch(inPatch{}),
@@ -264,7 +266,7 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			return jinjaAdd(params[0], params[1])
 		}, new(func(interface{}, interface{}) interface{})),
 		expr.Operator("+", "jinja_add"),
-		// * repeats strings and lists; // is floor division (see floorDivToCalls)
+		// * repeats strings and lists; // is floor division
 		expr.Function("jinja_mul", func(params ...interface{}) (interface{}, error) {
 			return jinjaMul(params[0], params[1])
 		}, new(func(interface{}, interface{}) interface{})),
@@ -305,7 +307,7 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			expr.Function("jinja_finalize", func(p ...any) (any, error) { return Finalize(p[0]) }),
 			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
-	code := notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(floorDivToCalls(keepUnknownEscapes(expression)))))))
+	code := notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(markFloorDiv(keepUnknownEscapes(expression)))))))
 	code = operatorNames(code, lazy)
 	var program *vm.Program
 	var err error
@@ -316,6 +318,9 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 	}
 	if err != nil {
 		return nil, err
+	}
+	if fd.pending != 0 {
+		return nil, fmt.Errorf("invalid floor division")
 	}
 	programs.Store(key, program)
 	return program, nil
@@ -709,22 +714,33 @@ func InlineIf(code string) (string, string, string, bool) { return inlineIf(code
 
 // inlineIf splits Jinja's "a if cond else b"; without else, b is ""
 func inlineIf(code string) (string, string, string, bool) {
-	parts := splitTop(code, " if ")
-	if len(parts) != 2 {
+	if !strings.Contains(code, "if") {
 		return "", "", "", false
 	}
-	cond, otherwise := parts[1], `""`
-	if rest := splitTop(parts[1], " else "); len(rest) == 2 {
-		cond, otherwise = rest[0], rest[1]
+	space := func(c byte) bool { return strings.IndexByte(" \t\r\n", c) >= 0 }
+	split, end, otherwise := -1, len(code), `""`
+	for i := range topLevel(code) {
+		if i == 0 || !space(code[i-1]) {
+			continue
+		}
+		if i+2 < len(code) && code[i:i+2] == "if" && space(code[i+2]) {
+			split = i
+		} else if i+4 < len(code) && code[i:i+4] == "else" && space(code[i+4]) {
+			end, otherwise = i, strings.TrimSpace(code[i+4:])
+			break
+		}
 	}
-	return parts[0], cond, otherwise, true
+	if split < 0 {
+		return "", "", "", false
+	}
+	return strings.TrimSpace(code[:split]), strings.TrimSpace(code[split+2 : end]), otherwise, true
 }
 
 // nestedConcat turns ~ and inline ifs inside parentheses and square
 // brackets into jinja_concat calls and ?:, as translate does for the top
 // level: "('v ' ~ x) in y" becomes "(jinja_concat('v ', x)) in y"
 func nestedConcat(code string) string {
-	if !strings.Contains(code, "~") && !strings.Contains(code, " if ") && !strings.Contains(code, ",") {
+	if !strings.Contains(code, "~") && !strings.Contains(code, "if") && !strings.Contains(code, ",") {
 		return code
 	}
 	var b strings.Builder
@@ -812,30 +828,40 @@ func closingBracket(code string, open int) int {
 	return -1
 }
 
+func topLevel(code string) func(func(int) bool) {
+	return func(yield func(int) bool) {
+		depth := 0
+		var quote byte
+		for i := 0; i < len(code); i++ {
+			c := code[i]
+			switch {
+			case quote != 0:
+				if c == '\\' {
+					i++
+				} else if c == quote {
+					quote = 0
+				}
+			case c == '"' || c == '\'':
+				quote = c
+			case c == '(' || c == '[' || c == '{':
+				depth++
+			case c == ')' || c == ']' || c == '}':
+				depth--
+			case depth == 0 && !yield(i):
+				return
+			}
+		}
+	}
+}
+
 // splitTop splits code at sep outside quotes and brackets
 func splitTop(code, sep string) []string {
 	var parts []string
-	depth, start := 0, 0
-	var quote byte
-	for i := 0; i < len(code); i++ {
-		c := code[i]
-		switch {
-		case quote != 0:
-			if c == '\\' {
-				i++
-			} else if c == quote {
-				quote = 0
-			}
-		case c == '"' || c == '\'':
-			quote = c
-		case c == '(' || c == '[' || c == '{':
-			depth++
-		case c == ')' || c == ']' || c == '}':
-			depth--
-		case depth == 0 && strings.HasPrefix(code[i:], sep):
+	start := 0
+	for i := range topLevel(code) {
+		if strings.HasPrefix(code[i:], sep) {
 			parts = append(parts, code[start:i])
-			i += len(sep) - 1
-			start = i + 1
+			start = i + len(sep)
 		}
 	}
 	return append(parts, code[start:])

@@ -3,6 +3,8 @@ package expression
 import (
 	"fmt"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestJinjaOperators(t *testing.T) {
@@ -81,5 +83,49 @@ func TestSplitFilter(t *testing.T) {
 		if err != nil || fmt.Sprint(got) != want {
 			t.Errorf("%s = %v, %v; want %s", in, got, err, want)
 		}
+	}
+}
+
+func TestFloorDivisionPrecedence(t *testing.T) {
+	vars := map[string]any{"n": 7, "l": []any{1, 2, 3}, "jinja_fd": 1}
+	for _, env := range []map[string]any{vars, EvaluationVars(WithScope(t.Context(), vars), nil)} {
+		for in, want := range map[string]any{
+			"8001 * 3 // 4":        6000,
+			"3 * 5 // 2":           7,
+			"100 / 8 // 5":         2.0,
+			"1 // --1":             1,
+			"17 // 2 ** 2":         4,
+			"17 % 10 // 2":         3,
+			"17 // 2 % 3":          2,
+			"l | length // 2":      1,
+			"10 // l | length":     3,
+			"10 // (1 + 2) // 2":   1,
+			"10//n*2":              2,
+			"-7 // 2":              -4,
+			"10 - 7 // 2":          7,
+			"'q' ~ 9 // 2 ~ 'w'":   "q4w",
+			"[9 // 2, 8 * 3 // 4]": []any{4, 6},
+			"'//'":                 "//",
+			`"//" ~ 9 // 2`:        "//4",
+		} {
+			got, err := Eval(in, env)
+			require.NoError(t, err, in)
+			require.EqualValues(t, want, got, "lazy=%t %s", HasResolver(env), in)
+		}
+		for _, in := range []string{"5 // 'x'", "5 //", "jinja_fd", "2 * jinja_fd"} {
+			if got, err := Eval(in, env); err == nil {
+				t.Errorf("%s = %v, want error", in, got)
+			}
+		}
+	}
+}
+
+func TestUnclosedPostfix(t *testing.T) {
+	for _, in := range []string{"x | string(3", "x is divisibleby(7", `x is equalto '\`, "x | upper("} {
+		t.Run(in, func(t *testing.T) {
+			if got, err := Eval(in, map[string]any{"x": 7}); err == nil {
+				t.Errorf("got %v, want error", got)
+			}
+		})
 	}
 }

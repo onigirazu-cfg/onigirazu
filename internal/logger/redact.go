@@ -11,7 +11,10 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf16"
-	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/onigirazu-cfg/onigirazu/pkg/utils"
 )
 
 // Secrets never belong in a log line: values read from a secret backend
@@ -84,9 +87,10 @@ func Scrub(text string) string {
 }
 
 // escapedForms returns value as JSON (with and without HTML escaping, and
-// ASCII only as Python writes it) and %q write it, without the quotes
+// ASCII only as Python writes it), Python's repr, quoted YAML and %q write it,
+// without the quotes
 func escapedForms(value string) []string {
-	forms := []string{unquoted(strconv.Quote(value))}
+	forms := []string{unquoted(strconv.Quote(value)), utils.PyEscape(value, '\''), utils.PyEscape(value, 0)}
 	for _, escapeHTML := range []bool{true, false} {
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
@@ -96,14 +100,20 @@ func escapedForms(value string) []string {
 			forms = append(forms, form, asciiJSON(form))
 		}
 	}
+	for _, style := range []yaml.Style{yaml.SingleQuotedStyle, yaml.DoubleQuotedStyle} {
+		out, err := yaml.Marshal(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: style, Value: value})
+		if text := strings.TrimSuffix(string(out), "\n"); err == nil && len(text) >= 2 {
+			forms = append(forms, unquoted(text))
+		}
+	}
 	return forms
 }
 
-// asciiJSON writes the non-ASCII characters of a JSON string as \uXXXX
+// asciiJSON writes DEL and non-ASCII characters of a JSON string as \uXXXX
 func asciiJSON(s string) string {
 	var b strings.Builder
 	for _, c := range s {
-		if c < utf8.RuneSelf {
+		if c < 0x7f {
 			b.WriteRune(c)
 			continue
 		}

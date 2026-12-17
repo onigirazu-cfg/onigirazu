@@ -1,0 +1,26 @@
+- hosts: all
+  gather_facts: false
+  vars:
+    x: false
+    y: true
+    l: [1, 2, 3]
+    begin: "# BEGIN ANSIBLE MANAGED BLOCK"
+    end: "# END ANSIBLE MANAGED BLOCK"
+  tasks:
+    - debug: {msg: "{{ 8001 * 3 // 4 }} {{ 100 / 8 // 5 }} {{ 1 // --1 }} {{ -7 // 2 }} {{ l | length // 2 }} {{ 10 // l | length }}"}
+    - debug: {msg: "is {{ 'a' if x else 'b' if y else 'c' }} {{ ('a' if x else 'b' if x else 'c') ~ '!' }}"}
+    - debug: {msg: "is {{ {'k': 'a\"b\\c'} }}"}
+    - file: path=/root/compat state=directory mode="0755"
+    - copy: {dest: /root/compat/lines.txt, content: "[a]\n  foo\nPort 22\n", force: false}
+    - lineinfile: {path: /root/compat/lines.txt, line: foo}
+    - lineinfile: {path: /root/compat/lines.txt, regexp: "^#Port", line: "Port 22"}
+    - copy: {dest: /root/compat/gone.txt, content: "foo\n  foo\nbar\n", force: false}
+    - lineinfile: {path: /root/compat/gone.txt, line: foo, state: absent}
+    - copy: {dest: /root/compat/stray.txt, content: "{{ end }}\na\n{{ begin }}\nold\n{{ end }}\nb\n", force: false}
+    - blockinfile: {path: /root/compat/stray.txt, block: new}
+    - copy: {dest: /root/compat/noend.txt, content: "a\n{{ begin }}\nold\n", force: false}
+    - blockinfile: {path: /root/compat/noend.txt, block: new}
+    - copy: {dest: /root/compat/empty.txt, content: "a\n{{ begin }}\nold\n{{ end }}\nb\n", force: false}
+    - blockinfile: {path: /root/compat/empty.txt, block: ""}
+    - copy: {dest: /root/compat/absent.txt, content: "a\n{{ begin }}\nold\n{{ end }}\n", force: false}
+    - blockinfile: {path: /root/compat/absent.txt, state: absent}

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Registered secrets are also masked as Python's repr writes them, for example a value with a quote and a backslash inside a dict that `debug` prints, and in quoted YAML (`to_yaml`, `to_nice_yaml`). A DEL character written as `\u007f` by `to_json` no longer defeats the mask.
+
 - Conditions, `assert.that` and `debug.var` keep host output separate from expression source. Use bare expressions for mixed conditions. Dynamic filters and tests require known names.
 - MCP and listen pass job variables as JSON. Package verification quotes version prefixes for the shell.
 
@@ -21,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Go 1.26.10 closes govulncheck GO-2026-6809 (crypto/x509 distrusts compromised intermediate certificates)
 
 ### Fixed
+
+- `//` has the precedence of `*`, `/` and `%` and is read from the left: `8001 * 3 // 4` gives 6000 (it gave 0 with no error), `100 / 8 // 5` gives 2.0. Filters next to it (`l | length // 2`), `1 // --1` and powers work too, and an incomplete division fails instead of returning its left side.
+- `lineinfile` compares whole lines, as Ansible does: an indented or padded copy no longer counts as the line, and `state: absent` no longer removes it. When `regexp` matches nothing and the line is already in the file, it is not added again on every run.
+- `blockinfile` finds its block by whole marker lines, the last ones in the file, as Ansible does: a stray `END` marker above the block no longer stops updates without a word, a missing marker gives a new block, and a longer marker (`# BEGIN app2`) is no longer taken for `# BEGIN app`. An empty `block` removes the block instead of writing empty markers, `state: absent` leaves no extra newline, further newlines at the end of `block` are kept, a number as `block` is text, and an unknown `state` fails.
+- Chained inline ifs (`'a' if x else 'b' if y else 'c'`) work, also over several lines.
+- A filter or test call that is not closed (`{{ x | upper( }}`) is an ordinary error; it crashed the program or lost its argument.
+- Non-printable characters inside printed lists and dicts are escaped as Python does.
 
 - Go templates now read variables on demand, avoiding false cycles in chains of definitions and excluding internal keys from `len .`.
 - Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.

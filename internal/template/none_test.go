@@ -101,3 +101,35 @@ func TestWrappedInParens(t *testing.T) {
 		}
 	}
 }
+
+func TestChainedInlineIf(t *testing.T) {
+	e := NewEngine()
+	for in, want := range map[string]string{
+		"'a' if x else None if y else 'c'":                 "",
+		"'a' if x else 'b' if y else 'c'":                  "b",
+		"'a' if x if y else 'd'":                           "",
+		"'a' if y if x else 'd'":                           "d",
+		"'a' if y if x":                                    "",
+		"(1 // 0 if x else ('b' if y else 1 // 0))":        "b",
+		"['a'\tif\nx\r else\t'b' if y else 'c']":           "['b']",
+		"range(1 if x else 2 if y else 3) | list":          "[0, 1]",
+		"'a'\nif\tx\relse\n'b' if y else 'c'":              "b",
+		"' if else ' if y else 1 // 0 if missing else 'c'": " if else ",
+	} {
+		got, err := e.Render(t.Context(), "{{ "+in+" }}", map[string]any{"x": false, "y": true})
+		if err != nil || got != want {
+			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestChainedConditionsOnce(t *testing.T) {
+	calls := 0
+	vars := expression.WithFilters(nil, map[string]func(...any) (any, error){
+		"tick": func(...any) (any, error) { calls++; return calls == 2, nil },
+	})
+	got, err := NewEngine().Render(t.Context(), `{{ missing if 1 | tick else None if 2 | tick else missing }}`, vars)
+	if err != nil || got != "" || calls != 2 {
+		t.Errorf("got %q, %v after %d calls", got, err, calls)
+	}
+}

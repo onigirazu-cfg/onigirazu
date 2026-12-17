@@ -263,6 +263,10 @@ func (m *LineinfileModule) Validate(args map[string]interface{}) error {
 	return nil
 }
 
+func sameLine(a, b string) bool {
+	return strings.TrimRight(a, "\r\n") == strings.TrimRight(b, "\r\n")
+}
+
 // removeLines removes lines matching the pattern or exact line
 func (m *LineinfileModule) removeLines(lines []string, line string, pattern *regexp.Regexp) ([]string, bool) {
 	newLines := []string{}
@@ -273,7 +277,7 @@ func (m *LineinfileModule) removeLines(lines []string, line string, pattern *reg
 		if pattern != nil {
 			match = pattern.MatchString(l)
 		} else {
-			match = strings.TrimSpace(l) == strings.TrimSpace(line)
+			match = sameLine(l, line)
 		}
 
 		if !match {
@@ -291,12 +295,14 @@ func (m *LineinfileModule) ensureLine(lines []string, line string, pattern *rege
 	// The line regexp matches (the last one, as in Ansible; the first with
 	// firstmatch), or else the line itself
 	lineIndex := -1
+	exact := false
 	for i, l := range lines {
 		match := false
 		if pattern != nil {
 			match = pattern.MatchString(l)
+			exact = exact || sameLine(l, line)
 		} else {
-			match = strings.TrimSpace(l) == strings.TrimSpace(line)
+			match = sameLine(l, line)
 		}
 		if match {
 			lineIndex = i
@@ -313,7 +319,7 @@ func (m *LineinfileModule) ensureLine(lines []string, line string, pattern *rege
 			src := lines[lineIndex]
 			newLine = string(pattern.ExpandString(nil, pythonTemplate(line), src, pattern.FindStringSubmatchIndex(src)))
 		}
-		if strings.TrimSpace(lines[lineIndex]) == strings.TrimSpace(newLine) {
+		if sameLine(lines[lineIndex], newLine) {
 			return lines, false, nil
 		}
 		lines[lineIndex] = newLine
@@ -321,7 +327,7 @@ func (m *LineinfileModule) ensureLine(lines []string, line string, pattern *rege
 	}
 
 	// backrefs: no matching line leaves the file as it is
-	if backrefs && pattern != nil {
+	if exact || backrefs && pattern != nil {
 		return lines, false, nil
 	}
 
