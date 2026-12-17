@@ -702,18 +702,18 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 // executePlay executes a single play
 func (e *ExecutionEngine) executePlay(ctx context.Context, play *types.Play) (*types.PlayResult, error) {
 	// hosts: and serial: may be templates of -e and play vars
-	if strings.Contains(play.Hosts, "{{") || isTemplate(play.Serial) {
+	if hasTemplate(play.Hosts) || hasTemplate(play.Serial) {
 		vars := e.mergeVariables(e.mergeVariables(e.variables, play.Vars), e.extraVars)
 		playCtx := e.lazyHostContext(ctx, &types.Host{}, vars, play.Vars)
 		rendered := *play
-		if strings.Contains(play.Hosts, "{{") {
+		if hasTemplate(play.Hosts) {
 			out, err := e.templateEngine.Render(playCtx, play.Hosts, vars)
 			if err != nil {
 				return nil, fmt.Errorf("play '%s': hosts: %w", play.Name, err)
 			}
 			rendered.Hosts = strings.TrimSpace(out)
 		}
-		if serial, ok := play.Serial.(string); ok && strings.Contains(serial, "{{") {
+		if serial, ok := play.Serial.(string); ok && hasTemplate(serial) {
 			out, err := e.templateEngine.Render(playCtx, serial, vars)
 			if err != nil {
 				return nil, fmt.Errorf("play '%s': serial: %w", play.Name, err)
@@ -2344,7 +2344,7 @@ func (e *ExecutionEngine) renderLoopItems(ctx context.Context, items []interface
 func hasTemplate(value interface{}) bool {
 	switch v := value.(type) {
 	case string:
-		return strings.Contains(v, "{{") || strings.Contains(v, "{%")
+		return expression.HasTemplate(v)
 	case map[string]interface{}:
 		for _, x := range v {
 			if hasTemplate(x) {

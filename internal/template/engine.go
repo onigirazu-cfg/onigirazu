@@ -189,10 +189,73 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	variables = expression.EvaluationVars(ctx, e.ExpressionVariables(variables))
 	// no template syntax at all: most arguments; the passes below are
 	// regular expressions over the whole text
-	if !strings.Contains(templateStr, "{") {
+	if !strings.Contains(templateStr, "{") && !strings.HasPrefix(templateStr, "#jinja2:") {
 		return templateStr, nil
 	}
 	opts := blockOptionsFrom(ctx)
+	if strings.HasPrefix(templateStr, "#jinja2:") {
+		templateStr, opts = blockHeader(templateStr, opts)
+		ctx = WithBlockOptions(ctx, opts.trim, opts.lstrip)
+	}
+	// Jinja drops one newline at the end of a template, and Ansible then adds
+	// what the result lacks of the newlines the template ended with: one lost
+	// after a block comes back, and a value ending in a newline gets no second
+	source := strings.TrimSuffix(templateStr, "\n")
+	source, literals, err := extractLiterals(source, opts)
+	if err != nil {
+		return "", err
+	}
+	out, err := e.renderBlocks(ctx, source, variables, opts)
+	if err != nil {
+		return "", err
+	}
+	for i, literal := range literals {
+		out = strings.ReplaceAll(out, fmt.Sprintf("\x02%d\x02", i), literal)
+	}
+	if out != "" || hasTopLevelExpression(source) {
+		if missing := endNewlines(templateStr) - endNewlines(out); missing > 0 {
+			out += strings.Repeat("\n", missing)
+		}
+	}
+	return out, nil
+}
+
+func endNewlines(s string) int { return len(s) - len(strings.TrimRight(s, "\n")) }
+
+// An empty expression still prints a value. Comments and raw blocks have
+// already been replaced with placeholders, and skipped branches print nothing.
+func hasTopLevelExpression(text string) bool {
+	depth := 0
+	for i := 0; i+1 < len(text); {
+		if text[i] != '{' || (text[i+1] != '{' && text[i+1] != '%') {
+			i++
+			continue
+		}
+		statement := text[i+1] == '%'
+		if !statement && depth == 0 {
+			return true
+		}
+		end := exprBlockEnd(text, i+2)
+		if end < 0 {
+			break
+		}
+		if statement {
+			fields := strings.Fields(strings.Trim(text[i+2:end-2], "+-"))
+			if len(fields) > 0 {
+				switch fields[0] {
+				case "if", "for":
+					depth++
+				case "endif", "endfor":
+					depth--
+				}
+			}
+		}
+		i = end
+	}
+	return false
+}
+
+func (e *Engine) renderBlocks(ctx context.Context, templateStr string, variables map[string]interface{}, opts blockOptions) (string, error) {
 	// lstrip_blocks: spaces and tabs before a block tag at the start of a
 	// line go; {%+ keeps them
 	if opts.lstrip {
@@ -202,16 +265,6 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	// Jinja whitespace control: {%- / {{- strip before, -%} / -}} after
 	templateStr = trimBefore.ReplaceAllString(templateStr, "$1")
 	templateStr = trimAfter.ReplaceAllString(templateStr, "$1")
-	// {% raw %}...{% endraw %}: the text inside stays as it is
-	templateStr, raws := extractRaw(templateStr)
-	if len(raws) > 0 {
-		out, err := e.Render(ctx, templateStr, variables)
-		if err != nil {
-			return "", err
-		}
-		return restoreRaw(out, raws), nil
-	}
-
 	templateStr, variables, err := selectBlocks(templateStr, variables, opts.trim)
 	if err != nil {
 		return "", err
@@ -283,44 +336,6 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 
 const noValue = "<no value>"
 
-var rawBlock = regexp.MustCompile(`(?s)^\{%\s*raw\s*%\}(.*?)\{%\s*endraw\s*%\}`)
-
-// Skip whole expressions and statements when looking for comments or raw
-// text. A delimiter in a string literal is part of the expression.
-func extractRaw(text string) (string, []string) {
-	if !strings.Contains(text, "{#") && !strings.Contains(text, "raw") {
-		return text, nil
-	}
-	var out strings.Builder
-	var raws []string
-	start := 0
-	for i := 0; i+1 < len(text); i++ {
-		if text[i] != '{' {
-			continue
-		}
-		switch text[i+1] {
-		case '#':
-			if end := strings.Index(text[i+2:], "#}"); end >= 0 {
-				out.WriteString(text[start:i])
-				start = i + end + 4
-				i = start - 1
-			}
-		case '%', '{':
-			if loc := rawBlock.FindStringSubmatchIndex(text[i:]); loc != nil {
-				out.WriteString(text[start:i])
-				fmt.Fprintf(&out, "\x02%d\x02", len(raws))
-				raws = append(raws, text[i+loc[2]:i+loc[3]])
-				start = i + loc[1]
-				i = start - 1
-			} else if end := exprBlockEnd(text, i+2); end >= 0 {
-				i = end - 1
-			}
-		}
-	}
-	out.WriteString(text[start:])
-	return out.String(), raws
-}
-
 // Keep offsets into the original source while hiding delimiters inside
 // expressions and quoted statement arguments from the control-tag regexes.
 func controlText(text string) string {
@@ -344,13 +359,6 @@ func controlText(text string) string {
 		i = end - 1
 	}
 	return string(masked)
-}
-
-func restoreRaw(text string, raws []string) string {
-	for i, r := range raws {
-		text = strings.Replace(text, fmt.Sprintf("\x02%d\x02", i), r, 1)
-	}
-	return text
 }
 
 var (
@@ -655,6 +663,10 @@ func FileVariables(ctx context.Context, vars map[string]any) map[string]any {
 
 // ValidateTemplate validates template syntax
 func (e *Engine) ValidateTemplate(templateStr string) error {
+	templateStr, _, err := extractLiterals(templateStr, blockOptions{trim: true})
+	if err != nil {
+		return err
+	}
 	converted, err := e.convertJinja2Syntax(templateStr)
 	if err != nil {
 		return fmt.Errorf("failed to convert template syntax: %w", err)

@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -50,7 +50,7 @@ func resolveRoleFiles(tasks []types.Task, rolePath string) {
 		if !ok || src == "" || filepath.IsAbs(src) {
 			continue
 		}
-		if strings.Contains(src, "{{") {
+		if expression.HasTemplate(src) {
 			// "{{ role_path }}/files/x" or "{{ playbook_dir }}/…" is a whole
 			// path, rendered later as it is; "{{ name }}.j2" is a file of the role
 			if wholePathTemplate.MatchString(src) {
@@ -96,7 +96,7 @@ func resolvePlayFiles(tasks []types.Task, dir string) {
 			key = "file"
 		}
 		src, ok := t.Args[key].(string)
-		if !ok || src == "" || filepath.IsAbs(src) || strings.Contains(src, "{{") {
+		if !ok || src == "" || filepath.IsAbs(src) || expression.HasTemplate(src) {
 			continue
 		}
 		for _, candidate := range []string{filepath.Join(dir, src), filepath.Join(dir, sub, src)} {

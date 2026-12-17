@@ -3,7 +3,9 @@ package modules
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -727,5 +729,179 @@ func TestFileAbsentKeepsFullDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("directory still there")
+	}
+}
+
+func TestDirectoryParents(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(root, "a ' b")
+	path := filepath.Join(parent, "c", "d")
+	args := map[string]interface{}{"path": path, "state": "directory", "mode": "0750"}
+	for _, check := range []bool{true, false} {
+		args["_check_mode"] = check
+		r, err := NewFileModule().Execute(context.Background(), types.Host{Name: "localhost", Address: "127.0.0.1"}, args)
+		if err != nil || !r.Success || !r.Changed {
+			t.Fatalf("check=%v: %v %s", check, err, r.Error)
+		}
+		if check {
+			if _, err := os.Stat(parent); !os.IsNotExist(err) {
+				t.Fatal("check mode created parent")
+			}
+		}
+	}
+	for dir, want := range map[string]os.FileMode{root: 0700, parent: 0750, filepath.Dir(path): 0750, path: 0750} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s: got %o want %o", dir, info.Mode().Perm(), want)
+		}
+	}
+}
+
+func TestDirectoryParentOwnershipAndUmask(t *testing.T) {
+	root := t.TempDir()
+	control := filepath.Join(root, "control")
+	if err := os.Mkdir(control, 0777); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Record chown calls without requiring privileges or local accounts.
+	log := filepath.Join(root, "calls")
+	if err := os.WriteFile(filepath.Join(root, "chown"), []byte("#!/bin/sh\nprintf '%s %s\\n' \"$2\" \"$3\" >> "+shellQuote(log)+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	parent := filepath.Join(root, "parent")
+	path := filepath.Join(parent, "leaf")
+	args := map[string]interface{}{"path": path, "state": "directory", "owner": "1234", "group": "5678"}
+	r, err := NewFileModule().Execute(context.Background(), types.Host{Name: "localhost", Address: "127.0.0.1"}, args)
+	if err != nil || !r.Success {
+		t.Fatalf("%v %s", err, r.Error)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil || strings.TrimSpace(string(calls)) != "1234:5678 "+parent+"\n1234:5678 "+path {
+		t.Fatalf("chown calls %q, %v", calls, err)
+	}
+	for _, dir := range []string{parent, path} {
+		got, err := os.Stat(dir)
+		if err != nil || got.Mode().Perm() != want.Mode().Perm() {
+			t.Fatalf("%s: %v, %v, want %o", dir, got, err, want.Mode().Perm())
+		}
+	}
+}
+
+func TestDirectoryConcurrentCreation(t *testing.T) {
+	root := t.TempDir()
+	// Another process wins the race between test -d and mkdir.
+	if err := os.WriteFile(filepath.Join(root, "mkdir"), []byte("#!/bin/sh\n/bin/mkdir \"$1\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	args := map[string]interface{}{"path": filepath.Join(root, "leaf"), "state": "directory"}
+	r, err := NewFileModule().Execute(context.Background(), types.Host{Address: "localhost"}, args)
+	if err != nil || !r.Success || r.Changed {
+		t.Fatalf("changed=%v: %v %s", r.Changed, err, r.Error)
+	}
+}
+
+func TestDirectoryExactMode(t *testing.T) {
+	root := t.TempDir()
+	// GNU chmod preserves inherited setgid unless the mode has an extra leading zero.
+	if err := os.WriteFile(filepath.Join(root, "chmod"), []byte("#!/bin/sh\n[ \"$1\" = \"$EXPECTED\" ] || exit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	for _, mode := range []string{"0750", "2750"} {
+		t.Setenv("EXPECTED", "0"+mode)
+		args := map[string]interface{}{"path": filepath.Join(root, mode), "state": "directory", "mode": mode}
+		r, err := NewFileModule().Execute(context.Background(), types.Host{Address: "localhost"}, args)
+		if err != nil || !r.Success || !r.Changed {
+			t.Errorf("mode=%s: %v %s", mode, err, r.Error)
+		}
+	}
+}
+
+func TestNewParentAttributes(t *testing.T) {
+	root := t.TempDir()
+	log := filepath.Join(root, "log")
+	for _, name := range []string{"selinuxenabled", "chcon", "chown"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\necho \"${0##*/} $*\" >> "+shellQuote(log)+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	for _, mod := range []string{"file", "copy", "template"} {
+		t.Run(mod, func(t *testing.T) {
+			parent := filepath.Join(root, mod)
+			args := map[string]any{"owner": "1234", "group": "5678", "setype": "example_t", "mode": "0700"}
+			host := types.Host{Address: "localhost"}
+			ctx := context.Background()
+			var r types.TaskResult
+			var err error
+			if mod == "file" {
+				args["path"], args["state"] = filepath.Join(parent, "leaf"), "directory"
+				r, err = NewFileModule().Execute(ctx, host, args)
+			} else {
+				args["dest"], args["content"] = filepath.Join(parent, "leaf"), "x\n"
+				if mod == "copy" {
+					args["directory_mode"] = "0711"
+					r, err = NewCopyModule().Execute(ctx, host, args)
+				} else {
+					r, err = NewTemplateModule().Execute(ctx, host, args)
+				}
+				data, readErr := os.ReadFile(filepath.Join(parent, "leaf"))
+				if readErr != nil || string(data) != "x\n" {
+					t.Errorf("content=%q, %v", data, readErr)
+				}
+			}
+			if err != nil || !r.Success {
+				t.Errorf("%v %s", err, r.Error)
+			}
+			calls, _ := os.ReadFile(log)
+			for _, cmd := range []string{"chown -- 1234:5678 ", "chcon -t example_t -- "} {
+				if !strings.Contains(string(calls), cmd+parent+"\n") {
+					t.Errorf("missing %s%s in %s", cmd, parent, calls)
+				}
+			}
+			if mod == "copy" {
+				if st, err := os.Stat(parent); err != nil || st.Mode().Perm() != 0711 {
+					t.Errorf("parent %v %v", st, err)
+				}
+			}
+		})
+	}
+}
+
+func TestArchiveParentMode(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "top", "file")
+	if err := os.Mkdir(filepath.Dir(data), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(data, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, "a.tar")
+	if err := exec.Command("tar", "-cf", archive, "-C", root, "top/file").Run(); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	args := map[string]any{"src": archive, "dest": dest, "mode": "0711"}
+	r, err := NewUnarchiveModule().Execute(context.Background(), types.Host{Address: "localhost"}, args)
+	if err != nil || !r.Success {
+		t.Fatalf("%v %s", err, r.Error)
+	}
+	for _, name := range []string{"top", "top/file"} {
+		if st, err := os.Stat(filepath.Join(dest, name)); err != nil || st.Mode().Perm() != 0711 {
+			t.Errorf("%s: %v %v", name, st, err)
+		}
 	}
 }

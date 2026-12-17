@@ -144,7 +144,7 @@ func (e *Engine) renderLoop(ctx context.Context, name, valueName, source, body s
 			"index": i + 1, "index0": i, "length": len(entries),
 			"first": i == 0, "last": i == len(entries)-1,
 		}
-		out, err := e.Render(ctx, body, vars)
+		out, err := e.renderBlocks(ctx, body, e.ExpressionVariables(vars), blockOptionsFrom(ctx))
 		if err != nil {
 			return "", err
 		}

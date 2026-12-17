@@ -83,6 +83,30 @@ func Assertion(ctx context.Context, code string, vars map[string]any) (bool, err
 }
 
 func sourceCondition(ctx context.Context, code string, vars map[string]any, assertion bool) (bool, error) {
+	// Strip comments from the source only. Never render and reparse data.
+	if strings.Contains(code, "{#") {
+		var out strings.Builder
+		for {
+			start := indexOutsideQuotes(code, "{#")
+			if start < 0 {
+				break
+			}
+			before := code[:start]
+			comment, rest, ok := strings.Cut(code[start+2:], "#}")
+			if !ok {
+				return false, fmt.Errorf("missing end of Jinja comment")
+			}
+			if strings.HasPrefix(comment, "-") {
+				before = strings.TrimRight(before, " \t\r\n")
+			}
+			if strings.HasSuffix(comment, "-") {
+				rest = strings.TrimLeft(rest, " \t\r\n")
+			}
+			out.WriteString(before)
+			code = rest
+		}
+		code = strings.TrimSpace(out.String() + code)
+	}
 	vars = EvaluationVars(ctx, vars)
 	if HasControlBlock(code) {
 		return false, fmt.Errorf("condition %q: %w", code, ErrConditionSource)

@@ -272,10 +272,12 @@ Manage files, directories and links.
 | `force` | boolean | `false` | Replace an existing non-link path with the link |
 | `modification_time`, `access_time` | string | - | With `state: touch`: `preserve` on both leaves an existing file untouched |
 
+For new directories, `seuser`, `serole`, `setype` and `selevel` set individual SELinux context fields on enabled hosts. Use `_default` for the policy default of a field. Omitted fields keep their existing values.
+
 #### States
 
 - `file`: the path must exist; only its attributes are set (fails otherwise)
-- `directory`: create the directory (with parents)
+- `directory`: create missing parents and apply the requested mode, owner and group to each new directory. An explicit mode replaces inherited setgid bits. Existing parents keep their attributes. Without a mode, creation uses the host umask.
 - `touch`: create an empty file or update its timestamps (an existing file is reported unchanged)
 - `present`: create the file if it is missing; with `content`, write that content when it differs
 - `absent`: remove the file or directory
@@ -327,7 +329,7 @@ Directories, as in Ansible: `src: dir/` copies the directory's contents into `de
 directory itself (`dest/dir/...`); `mode`, `owner` and `group` apply to every file, empty directories are
 skipped, and the result has `files` and how many changed. A file copied to a `dest` ending in `/` or to an
 existing directory keeps its name in there. `content` with a `dest` ending in `/` fails. A missing parent
-directory of `dest` is created (Ansible fails there). `remote_src` copies single files only.
+directory of `dest` is created (Ansible fails there for single files). New directories use `directory_mode` or the host umask, the requested owner and group, and the SELinux settings described under `file`. Existing parents keep their attributes. `remote_src` copies single files only.
 
 #### Example
 
@@ -457,9 +459,17 @@ Render a Jinja2 template on the control machine and write it to the host.
 | `owner` | string | - | File owner |
 | `group` | string | - | File group |
 | `force` | boolean | `false` | Rewrite the file even when the content is unchanged |
-| `trim_blocks` | boolean | `true` | Remove the newline after a `{% ... %}` tag |
+| `trim_blocks` | boolean | `true` | Remove the first newline after a block or comment |
 | `lstrip_blocks` | boolean | `false` | Remove spaces before a tag at the start of a line (`{%+` keeps them) |
 | `validate` | string | - | Command run on a copy of the new content before the file is written, `%s` = the copy; a non-zero exit fails the task and leaves the file as it was (`/usr/sbin/sshd -t -f %s`) |
+
+In templates, task arguments and variable values, `{# ... #}` removes a comment without evaluating its contents. Comments can span lines. In a bare condition, quoted comment markers are literal text. Use `{% raw %}` and `{% endraw %}` around literal text such as `${#array[@]}`. An unclosed comment is an error.
+
+`{#-` and `-#}` strip adjacent whitespace. `{#+` preserves indentation and `+#}` preserves the following newline. A first line such as `#jinja2: lstrip_blocks: True, trim_blocks: False` overrides the block options.
+
+The renderer restores missing final newlines after a block or expression. For example, `"{{ value }}\n"` ends in one newline when the value has none or already ends in one. Extra newlines in the value are preserved. A list or mapping stays native only when the expression fills the entire argument.
+
+New parent directories use the host umask, the requested owner and group, and the SELinux settings described under `file`. File permissions apply only to the output file.
 
 `{%-`/`-%}` strip whitespace, as in Ansible. Both this module and `lookup('template', ...)` use "Ansible managed" for `ansible_managed` unless the playbook or inventory supplies a value, including a template. Returns `dest`, `size`, `checksum` and `backup_file` when a backup was made.
 
@@ -959,7 +969,9 @@ Extract a tar (any compression tar understands) or zip archive into an existing 
 | `dest` | string | - | Directory to extract into; it must exist |
 | `remote_src` | boolean | `false` | `src` is on the host |
 | `creates` | string | - | Skip when this path exists |
-| `owner`, `group` | string | - | Owner of the extracted files (recursive) |
+| `owner`, `group` | string | - | Owner and group of archive members and top-level folders |
+| `mode` | string | - | Octal mode for archive members and top-level folders |
+| `seuser`, `serole`, `setype`, `selevel` | string | - | SELinux context fields as described under `file` |
 | `extra_opts` | list | - | Extra options for `tar` / `unzip` |
 | `list_files` | boolean | `false` | Return the archive's members in `files` |
 
@@ -1741,7 +1753,7 @@ The Uncomplicated Firewall. Also `community.general.ufw`. One of `state`, `rule`
 | `log` | boolean | `false` | Log matching packets |
 | `comment` | string | - | Rule comment |
 
-A rule that exists is not added again. Returns `rule` and `commands`.
+A rule that exists is not added again. Check mode compares rule tuples only for the address families that the dry run rewrites. Deleting an absent rule reports no change. Returns `rule` and `commands`.
 
 ```yaml
 - ufw: {rule: allow, port: "22", proto: tcp}

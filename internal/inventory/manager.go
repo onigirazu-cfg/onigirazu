@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/template"
@@ -569,18 +570,18 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 				hostName, groupName, host.Vars, host.User, host.Address)
 
 			// Process Onigirazu-style variables from host.Vars
-			if onigirazuHost, ok := host.Vars["onigirazu_host"].(string); ok && onigirazuHost != "" && !strings.Contains(onigirazuHost, "{{") && !strings.Contains(onigirazuHost, "{%") {
+			if onigirazuHost, ok := host.Vars["onigirazu_host"].(string); ok && onigirazuHost != "" && !expression.HasTemplate(onigirazuHost) {
 				m.logger.Debug("Setting host.Address from onigirazu_host: %s", onigirazuHost)
 				host.Address = onigirazuHost
 			}
-			if onigirazuUser, ok := host.Vars["onigirazu_user"].(string); ok && onigirazuUser != "" && !strings.Contains(onigirazuUser, "{{") && !strings.Contains(onigirazuUser, "{%") {
+			if onigirazuUser, ok := host.Vars["onigirazu_user"].(string); ok && onigirazuUser != "" && !expression.HasTemplate(onigirazuUser) {
 				m.logger.Debug("Setting host.User from onigirazu_user: %s", onigirazuUser)
 				host.User = onigirazuUser
 			}
 			if onigirazuPort, ok := host.Vars["onigirazu_port"].(int); ok && onigirazuPort > 0 {
 				host.Port = onigirazuPort
 			}
-			if keyFile, ok := host.Vars["onigirazu_ssh_private_key_file"].(string); ok && keyFile != "" && !strings.Contains(keyFile, "{{") && !strings.Contains(keyFile, "{%") {
+			if keyFile, ok := host.Vars["onigirazu_ssh_private_key_file"].(string); ok && keyFile != "" && !expression.HasTemplate(keyFile) {
 				m.logger.Debug("Found onigirazu_ssh_private_key_file: %s", keyFile)
 				// Expand ~ to home directory
 				if strings.HasPrefix(keyFile, "~/") {
@@ -594,7 +595,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 			} else {
 				m.logger.Debug("No onigirazu_ssh_private_key_file found in Vars for host %s", hostName)
 			}
-			if password, ok := host.Vars["onigirazu_password"].(string); ok && password != "" && !strings.Contains(password, "{{") && !strings.Contains(password, "{%") {
+			if password, ok := host.Vars["onigirazu_password"].(string); ok && password != "" && !expression.HasTemplate(password) {
 				host.Password = password
 			}
 
@@ -1275,7 +1276,7 @@ func renderInventoryConnections(vars, hostVars, runtime map[string]interface{}, 
 	var out map[string]interface{}
 	for _, name := range connectionVarNames {
 		s, ok := vars[name].(string)
-		if !ok || !(strings.Contains(s, "{{") || strings.Contains(s, "{%")) {
+		if !ok || !expression.HasTemplate(s) {
 			continue
 		}
 		if runtime[name] == s {

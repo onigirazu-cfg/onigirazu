@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,8 +63,10 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	src, _ := args["src"].(string)
 	dest, _ := args["dest"].(string)
 	remoteSrc := getBoolArg(args, "remote_src", false)
-	owner := getStringArg(args, "owner", "")
-	group := getStringArg(args, "group", "")
+	attrs, err := pathAttributes(args, getStringArg(args, "mode", ""))
+	if err != nil {
+		return fail(err.Error())
+	}
 	result.Output["src"] = src
 	result.Output["dest"] = dest
 
@@ -140,14 +143,24 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	if _, err := runShellOnHost(ctx, host, args, extract); err != nil {
 		return fail(fmt.Sprintf("failed to extract %s: %v", src, err))
 	}
-	if owner != "" || group != "" {
-		spec := owner
-		if group != "" {
-			spec += ":" + group
-		}
-		for _, top := range topLevel(members) {
-			if _, err := runOnHost(ctx, host, args, "chown", "-R", spec, filepath.Join(dest, top)); err != nil {
-				return fail(fmt.Sprintf("failed to set the owner of %s: %v", top, err))
+	// Only archive members and their top-level folders receive attributes.
+	// Do not recurse into unrelated files already present in dest.
+	if attrs != "" {
+		// Bound command size and avoid one SSH command per member.
+		paths := slices.Concat(members, topLevel(members))
+		for batch := range slices.Chunk(paths, 64) {
+			var targets []string
+			for _, name := range batch {
+				if !filepath.IsLocal(name) || filepath.Clean(name) == "." {
+					return fail("invalid archive member")
+				}
+				targets = append(targets, filepath.Join(dest, name))
+			}
+			script := "for d in " + shellJoin(targets...) + `; do
+				[ ! -L "$d" ] || continue
+				` + attrs + `done`
+			if _, err := runShellOnHost(ctx, host, args, script); err != nil {
+				return fail(fmt.Sprintf("failed to set archive attributes: %v", err))
 			}
 		}
 	}

@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Indirect variables now respect play variables over inventory and `set_fact` values over task variables.
 - `ansible_facts` starts empty and keeps existing facts across setup calls. Delegated tasks gather facts on the target and honor `delegate_facts`. Use `meta: clear_facts` to remove gathered and cacheable facts.
 
+- Jinja comments in templates, task arguments and variables now respect whitespace controls and skip evaluation of their contents. Conditions ignore comments outside quoted strings.
+- Rendered text ends with the newlines Ansible gives it: the one after a final `{% endif %}` is no longer lost, and `"{{ value }}\n"` adds no empty line when the value already ends in a newline. Empty top-level expressions retain the final newline. Files rendered by earlier versions can change once.
+- `file` with `state: directory` applies mode, owner and group to newly created parents and leaves existing parents alone. Explicit modes clear inherited setgid unless requested.
+- New parent directories for `file`, `copy` and `template` honor ownership and SELinux settings. `copy` supports `directory_mode`. `unarchive` applies attributes to archive members and top-level folders without changing unrelated files.
+- `ufw` check mode compares only the address families rewritten in the dry run and reports no change when deleting an absent rule.
 - Go templates now read variables on demand, avoiding false cycles in chains of definitions and excluding internal keys from `len .`.
 - Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.
 - Connection settings follow chains of definitions from `apply -e` and configured serve variables. Extra variables override computed values such as `group_names` even with task variables.

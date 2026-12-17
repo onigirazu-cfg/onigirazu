@@ -31,7 +31,7 @@ func (e *ExecutionEngine) throttleSlots(ctx context.Context, task *types.Task, v
 	if value == "" {
 		return nil, nil
 	}
-	if strings.Contains(value, "{{") {
+	if hasTemplate(value) {
 		variables = e.mergeVariables(variables, nil)
 		ctx = e.lazyHostContext(ctx, &types.Host{}, variables)
 		rendered, err := e.renderEvaluation(ctx, value, variables)
