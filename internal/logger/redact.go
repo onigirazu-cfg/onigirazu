@@ -100,10 +100,22 @@ func escapedForms(value string) []string {
 			forms = append(forms, form, asciiJSON(form))
 		}
 	}
-	for _, style := range []yaml.Style{yaml.SingleQuotedStyle, yaml.DoubleQuotedStyle} {
-		out, err := yaml.Marshal(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: style, Value: value})
-		if text := strings.TrimSuffix(string(out), "\n"); err == nil && len(text) >= 2 {
-			forms = append(forms, unquoted(text))
+	// yaml.v3 escapes every character when the scalar starts with a BOM.
+	// Register both spellings, independent of where the value occurs.
+	for _, prefix := range []string{"x", "\ufeff"} {
+		for _, style := range []yaml.Style{yaml.SingleQuotedStyle, yaml.DoubleQuotedStyle} {
+			out, err := yaml.Marshal(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: style, Value: prefix + value})
+			text := strings.TrimSuffix(string(out), "\n")
+			if err != nil || len(text) < 2 {
+				continue
+			}
+			written := prefix
+			if prefix == "\ufeff" {
+				written = `\uFEFF`
+			}
+			if form, ok := strings.CutPrefix(unquoted(text), written); ok && form != "" {
+				forms = append(forms, form)
+			}
 		}
 	}
 	return forms

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/file"
+	"github.com/expr-lang/expr/parser/lexer"
 )
 
 // jinjaMul is Jinja's *: a string or list times a number repeats it,
@@ -30,7 +32,9 @@ func jinjaMul(a, b interface{}) (interface{}, error) {
 	}
 	if ai, ok := asInt(a); ok {
 		if bi, ok := asInt(b); ok {
-			return ai * bi, nil
+			if product, ok := intProduct(ai, bi); ok {
+				return product, nil
+			}
 		}
 	}
 	if af, ok := number(a); ok {
@@ -160,4 +164,179 @@ func keepUnknownEscapes(s string) string {
 		b.WriteByte(c)
 	}
 	return b.String()
+}
+
+func intProduct(a, b int) (int, bool) {
+	p := a * b
+	// MinInt / -1 overflows too, so division cannot detect that case.
+	if a == -1 {
+		return p, b != math.MinInt
+	}
+	return p, a == 0 || p/a == b
+}
+
+func jinjaPow(a, b any) (any, error) {
+	a, b = comparisonScalar(a), comparisonScalar(b)
+	// YAML reads whole numbers above MaxInt64 as uint64
+	for _, v := range []*any{&a, &b} {
+		if u, ok := (*v).(uint64); ok {
+			*v = float64(u)
+		}
+	}
+	if x, ok := asInt(a); ok {
+		if y, ok := asInt(b); ok && y >= 0 {
+			if y == 0 || x == 1 {
+				return 1, nil
+			}
+			if x == 0 {
+				return 0, nil
+			}
+			if x == -1 {
+				return 1 - 2*(y%2), nil
+			}
+			n := 1
+			for ; y > 0; y-- {
+				n, ok = intProduct(n, x)
+				if !ok {
+					break
+				}
+			}
+			if ok {
+				return n, nil
+			}
+		}
+	}
+	x, ok1 := number(a)
+	y, ok2 := number(b)
+	if !ok1 || !ok2 {
+		return nil, fmt.Errorf("cannot raise %T to the power of %T", a, b)
+	}
+	if x == 0 && y < 0 {
+		return nil, fmt.Errorf("cannot raise zero to a negative power")
+	}
+	if x < 0 && y != math.Trunc(y) {
+		return nil, fmt.Errorf("negative base with fractional exponent")
+	}
+	n := math.Pow(x, y)
+	if math.IsInf(n, 0) && !math.IsInf(x, 0) && !math.IsInf(y, 0) {
+		return nil, fmt.Errorf("result too large")
+	}
+	return n, nil
+}
+
+func primaryToken(t lexer.Token) bool {
+	return t.Is(lexer.Identifier) || t.Is(lexer.Number) || t.Is(lexer.String) || t.Is(lexer.Bytes) ||
+		t.Is(lexer.Operator, "contains", "matches", "startsWith", "endsWith", "let")
+}
+
+// Record insertions at token boundaries so long left-associative chains
+// and nested groups are written only once.
+func powersToCalls(code string) (string, error) {
+	if !strings.Contains(code, "**") {
+		return code, nil
+	}
+	tokens, err := lexer.Lex(file.NewSource(code))
+	if err != nil {
+		return code, nil
+	}
+	opens, closes := make([]int, len(tokens)), make([]int, len(tokens))
+	i := 0
+	current := func() lexer.Token { return tokens[i] }
+	atEnd := func() bool { return current().Is(lexer.EOF) || current().Is(lexer.Bracket, ")", "]", "}") }
+	var sequence func()
+	group := func() {
+		i++
+		sequence()
+		if current().Is(lexer.Bracket, ")", "]", "}") {
+			i++
+		}
+	}
+	operand := func() bool {
+		for current().Is(lexer.Operator, "-", "+", "!") {
+			i++
+		}
+		t := current()
+		switch {
+		case primaryToken(t):
+			i++
+		case t.Is(lexer.Bracket, "(", "[", "{"):
+			group()
+		default:
+			return false
+		}
+		for {
+			switch {
+			case current().Is(lexer.Operator, ".", "?."):
+				optional := current().Value == "?."
+				i++
+				if optional && current().Is(lexer.Bracket, "[") {
+					group()
+				} else if !current().Is(lexer.EOF) && !current().Is(lexer.Operator, "**") {
+					i++
+				} else {
+					return false
+				}
+			case current().Is(lexer.Bracket, "(", "["):
+				group()
+			default:
+				return true
+			}
+		}
+	}
+	chain := func() bool {
+		start := i
+		if !operand() {
+			return false
+		}
+		for current().Is(lexer.Operator, "**") {
+			i++
+			if !operand() {
+				err = fmt.Errorf("invalid power")
+				return false
+			}
+			opens[start]++
+			closes[i-1]++
+		}
+		return true
+	}
+	sequence = func() {
+		afterValue := false
+		for err == nil && !atEnd() {
+			if !afterValue && chain() {
+				afterValue = true
+				continue
+			}
+			if current().Is(lexer.Operator, "**") {
+				err = fmt.Errorf("invalid power")
+				return
+			}
+			if !atEnd() {
+				i++
+			}
+			afterValue = false
+		}
+	}
+	sequence()
+	if err != nil || !current().Is(lexer.EOF) {
+		return "", fmt.Errorf("invalid power")
+	}
+	src := []rune(code)
+	var out strings.Builder
+	last := 0
+	for j, t := range tokens {
+		if t.Is(lexer.EOF) {
+			break
+		}
+		out.WriteString(string(src[last:t.From]))
+		out.WriteString(strings.Repeat("jinja_pow(", opens[j]))
+		if t.Is(lexer.Operator, "**") {
+			out.WriteString(", ")
+		} else {
+			out.WriteString(string(src[t.From:t.To]))
+		}
+		out.WriteString(strings.Repeat(")", closes[j]))
+		last = t.To
+	}
+	out.WriteString(string(src[last:]))
+	return out.String(), nil
 }

@@ -21,8 +21,14 @@ func isIdentByte(c byte) bool {
 func skipQuoteBack(s string, end int) int {
 	q := s[end]
 	for i := end - 1; i >= 0; i-- {
-		if s[i] == q && (i == 0 || s[i-1] != '\\') {
-			return i
+		if s[i] == q {
+			j := i
+			for j > 0 && s[j-1] == '\\' {
+				j--
+			}
+			if (i-j)%2 == 0 {
+				return i
+			}
 		}
 	}
 	return 0
@@ -76,17 +82,8 @@ func callEnd(s string, open int) int {
 // nextOutsideQuotes finds the first occurrence of sep outside quotes at or
 // after from; -1 when there is none
 func nextOutsideQuotes(s, sep string, from int) int {
-	for i := from; i < len(s); i++ {
-		switch s[i] {
-		case '\'', '"':
-			q := s[i]
-			for i++; i < len(s) && (s[i] != q || s[i-1] == '\\'); i++ {
-			}
-			continue
-		}
-		if strings.HasPrefix(s[i:], sep) {
-			return i
-		}
+	if i := indexOutsideQuotes(s[from:], sep); i >= 0 {
+		return from + i
 	}
 	return -1
 }
@@ -307,7 +304,10 @@ func notToBang(s string) string {
 			switch s[k] {
 			case '\'', '"':
 				q := s[k]
-				for k++; k < len(s) && (s[k] != q || s[k-1] == '\\'); k++ {
+				for k++; k < len(s) && s[k] != q; k++ {
+					if s[k] == '\\' {
+						k++
+					}
 				}
 			case '(', '[', '{':
 				depth++
@@ -318,7 +318,7 @@ func notToBang(s string) string {
 				}
 				depth--
 			default:
-				if depth == 0 && (strings.HasPrefix(s[k:], " and ") || strings.HasPrefix(s[k:], " or ")) {
+				if depth == 0 && (s[k] == ',' || strings.HasPrefix(s[k:], " and ") || strings.HasPrefix(s[k:], " or ")) {
 					end = k
 					break scan
 				}

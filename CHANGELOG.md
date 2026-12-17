@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Registered secrets are also masked as Python's repr writes them, for example a value with a quote and a backslash inside a dict that `debug` prints, and in quoted YAML (`to_yaml`, `to_nice_yaml`). A DEL character written as `\u007f` by `to_json` no longer defeats the mask.
+- A registered secret that starts with a byte order mark (U+FEFF), and any secret inside a text that starts with one, is masked in `to_yaml` and `to_nice_yaml` too.
 
 - Conditions, `assert.that` and `debug.var` keep host output separate from expression source. Use bare expressions for mixed conditions. Dynamic filters and tests require known names.
 - MCP and listen pass job variables as JSON. Package verification quotes version prefixes for the shell.
@@ -24,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `**` follows Jinja: whole numbers stay whole (`2 ** 3` gives 8, not 8.0), a chain is read from the left (`2 ** 3 ** 2` gives 64, not 512), and a sign belongs to the number (`-1 ** 2` gives 1). Zero to a negative power, a fractional power of a negative number and a result too large for a float fail instead of giving `inf` or `nan`.
+- `~`, inline `if` and `not` work inside dict literals (`{'k': 'a' ~ v, 'j': 1 if x else 2}`), as do computed keys (`{k ~ 'z': 1}`). `dict(k=v)` works, and keyword arguments take `~` and inline `if` (`sort(reverse=true if x else false)`).
+- A string that ends with a backslash no longer breaks an expression with another string after it (`'a\\' != x and y != 'b|c'`).
 - `//` has the precedence of `*`, `/` and `%` and is read from the left: `8001 * 3 // 4` gives 6000 (it gave 0 with no error), `100 / 8 // 5` gives 2.0. Filters next to it (`l | length // 2`), `1 // --1` and powers work too, and an incomplete division fails instead of returning its left side.
 - `lineinfile` compares whole lines, as Ansible does: an indented or padded copy no longer counts as the line, and `state: absent` no longer removes it. When `regexp` matches nothing and the line is already in the file, it is not added again on every run.
 - `blockinfile` finds its block by whole marker lines, the last ones in the file, as Ansible does: a stray `END` marker above the block no longer stops updates without a word, a missing marker gives a new block, and a longer marker (`# BEGIN app2`) is no longer taken for `# BEGIN app`. An empty `block` removes the block instead of writing empty markers, `state: absent` leaves no extra newline, further newlines at the end of `block` are kept, a number as `block` is text, and an unknown `state` fails.

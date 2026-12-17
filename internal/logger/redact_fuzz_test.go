@@ -14,7 +14,7 @@ import (
 )
 
 func seedSecrets(f *testing.F) {
-	for _, s := range []string{"plum", "fig'jam", "m\"int\\leaf", "lime<&>", "café😀", "pear\nrose", "kiwi\t\x01"} {
+	for _, s := range []string{"\ufeff0", "plum", "fig'jam", "m\"int\\leaf", "lime<&>", "café😀", "pear\nrose", "kiwi\t\x01"} {
 		f.Add(s)
 	}
 }
@@ -57,9 +57,14 @@ func FuzzRedactRendered(f *testing.F) {
 		}
 		// YAML writes a value with line breaks as an indented block
 		if !strings.ContainsAny(secret, "\r\n\u0085\u2028\u2029") {
-			got, err := expression.Eval("v | to_nice_yaml", map[string]any{"v": v})
-			require.NoError(t, err)
-			check("to_nice_yaml", got.(string))
+			for _, expr := range []string{"v | to_nice_yaml", "v | to_yaml"} {
+				got, err := expression.Eval(expr, map[string]any{"v": v})
+				require.NoError(t, err)
+				check(expr, got.(string))
+				got, err = expression.Eval(expr, map[string]any{"v": map[string]any{"k": "\ufeff" + text}})
+				require.NoError(t, err)
+				require.Contains(t, logger.Scrub(got.(string)), `\x28***\x29`, expr)
+			}
 		}
 	})
 }

@@ -274,6 +274,9 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 		expr.Function("jinja_floordiv", func(params ...interface{}) (interface{}, error) {
 			return jinjaFloorDiv(params[0], params[1])
 		}),
+		expr.Function("jinja_pow", func(params ...any) (any, error) {
+			return jinjaPow(params[0], params[1])
+		}, new(func(any, any) any)),
 		// % formats a string (Jinja's "%s" % x) or is Python's modulo: the
 		// result has the divisor's sign
 		expr.Function("jinja_mod", func(params ...interface{}) (interface{}, error) {
@@ -307,10 +310,13 @@ func compileWithFilters(expression string, filters map[string]func(...interface{
 			expr.Function("jinja_finalize", func(p ...any) (any, error) { return Finalize(p[0]) }),
 			expr.Patch(calls), expr.Patch(variablePatch{calls}))
 	}
-	code := notToBang(testsToCalls(pipesToCalls(translate(nestedConcat(markFloorDiv(keepUnknownEscapes(expression)))))))
-	code = operatorNames(code, lazy)
+	code := translate(nestedConcat(markFloorDiv(keepUnknownEscapes(expression))))
+	code, err := powersToCalls(testsToCalls(pipesToCalls(code)))
+	if err != nil {
+		return nil, err
+	}
+	code = operatorNames(notToBang(code), lazy)
 	var program *vm.Program
-	var err error
 	if lazy {
 		program, err = compileOperands(code, options)
 	} else {
@@ -736,68 +742,160 @@ func inlineIf(code string) (string, string, string, bool) {
 	return strings.TrimSpace(code[:split]), strings.TrimSpace(code[split+2 : end]), otherwise, true
 }
 
-// nestedConcat turns ~ and inline ifs inside parentheses and square
-// brackets into jinja_concat calls and ?:, as translate does for the top
-// level: "('v ' ~ x) in y" becomes "(jinja_concat('v ', x)) in y"
+var (
+	dictCall   = regexp.MustCompile(`\bdict\s*$`)
+	keywordArg = regexp.MustCompile(`^\s*([a-zA-Z_]\w*)\s*=`)
+	plainKey   = regexp.MustCompile(`^(?:` + quoted.String() + `|[a-zA-Z_]\w*|[0-9]+(?:\.[0-9]+)?)$`)
+)
+
+// Rewrite nested groups before splitting their arguments or entries.
 func nestedConcat(code string) string {
-	if !strings.Contains(code, "~") && !strings.Contains(code, "if") && !strings.Contains(code, ",") {
+	if !strings.ContainsAny(code, "~,{") && !strings.Contains(code, "if") && !strings.Contains(code, "dict") {
 		return code
 	}
 	var b strings.Builder
+	last := 0
 	var quote byte
 	for i := 0; i < len(code); i++ {
 		c := code[i]
 		switch {
 		case quote != 0:
-			if c == '\\' && i+1 < len(code) {
-				b.WriteByte(c)
+			if c == '\\' {
 				i++
-				c = code[i]
 			} else if c == quote {
 				quote = 0
 			}
 		case c == '"' || c == '\'':
 			quote = c
-		case c == '(' || c == '[':
+		case c == '(' || c == '[' || c == '{':
 			end := closingBracket(code, i)
 			if end < 0 {
-				b.WriteString(code[i:])
-				return b.String()
+				return b.String() + code[last:]
 			}
 			pieces := splitTop(nestedConcat(code[i+1:end]), ",")
-			for k, piece := range pieces {
-				pieces[k] = bracketPiece(piece)
-			}
-			// A tuple uses list indexing and iteration. Keep argument lists
-			// intact, including calls with a space before the parenthesis.
 			open, closeBracket := c, code[end]
-			if c == '(' && len(pieces) > 1 {
-				prefix := strings.TrimSpace(code[:i])
-				if prefix == "" || !isIdentByte(prefix[len(prefix)-1]) || prefix == "in" || strings.HasSuffix(prefix, " in") {
-					open, closeBracket = '[', ']'
+			prefix := strings.TrimSpace(code[:i])
+			call := c == '(' && prefix != "" && isIdentByte(prefix[len(prefix)-1]) && prefix != "in" && !strings.HasSuffix(prefix, " in")
+			if c == '(' && !call && len(pieces) > 1 {
+				open, closeBracket = '[', ']'
+			}
+			before := i
+			if call {
+				if loc := dictCall.FindStringIndex(code[last:i]); loc != nil {
+					start := last + loc[0]
+					prev := strings.TrimSpace(code[:start])
+					if !strings.HasSuffix(prev, ".") && !strings.HasSuffix(prev, "|") && dictArguments(pieces) {
+						before = start
+						open, closeBracket = '{', '}'
+					}
 				}
 			}
+			for k, piece := range pieces {
+				if c == '{' {
+					pieces[k] = dictEntry(piece)
+					continue
+				}
+				if call {
+					if name, value, ok := keywordValue(piece); ok {
+						key := name + "="
+						if open == '{' {
+							key = "'" + name + "': "
+						}
+						pieces[k] = key + bracketPiece(value, true)
+						continue
+					}
+				}
+				pieces[k] = bracketPiece(piece, false)
+			}
+			b.WriteString(code[last:before])
 			b.WriteByte(open)
 			b.WriteString(strings.Join(pieces, ","))
 			b.WriteByte(closeBracket)
-			i = end
-			continue
+			i, last = end, end+1
 		}
-		b.WriteByte(c)
 	}
+	b.WriteString(code[last:])
 	return b.String()
 }
 
-// bracketPiece rewrites an inline if and ~ in one argument or item inside
-// brackets, as translate does for the whole expression
-func bracketPiece(piece string) string {
-	if value, cond, otherwise, ok := inlineIf(piece); ok {
-		return "jinja_truthy(" + bracketPiece(cond) + ") ? (" + bracketPiece(value) + ") : (" + bracketPiece(otherwise) + ")"
+func keywordValue(piece string) (string, string, bool) {
+	m := keywordArg.FindStringSubmatch(piece)
+	if len(m) != 2 || strings.HasPrefix(piece[len(m[0]):], "=") {
+		return "", "", false
 	}
+	return m[1], piece[len(m[0]):], true
+}
+
+func dictArguments(pieces []string) bool {
+	for i, piece := range pieces {
+		if _, _, ok := keywordValue(piece); !ok {
+			return i == len(pieces)-1 && strings.TrimSpace(piece) == ""
+		}
+	}
+	return true
+}
+
+func dictEntry(piece string) string {
+	for i := range topLevel(piece) {
+		if piece[i] == ':' {
+			key := strings.TrimSpace(bracketPiece(piece[:i], true))
+			if !plainKey.MatchString(key) {
+				key = "(" + key + ")"
+			}
+			return key + ":" + bracketPiece(piece[i+1:], true)
+		}
+	}
+	return piece
+}
+
+func bracketPiece(piece string, strict bool) string {
+	if value, cond, otherwise, ok := inlineIf(piece); ok {
+		return "jinja_truthy(" + bracketPiece(cond, strict) + ") ? (" + bracketPiece(value, strict) + ") : (" + bracketPiece(otherwise, strict) + ")"
+	}
+	if strict && strings.Contains(piece, "~") {
+		return concatPrecedence(piece)
+	}
+	return concatRun(piece)
+}
+
+func concatRun(piece string) string {
 	if parts := splitTop(piece, "~"); len(parts) > 1 {
 		return "jinja_concat(" + strings.Join(parts, ", ") + ")"
 	}
 	return piece
+}
+
+// In map entries and keyword values, ~ binds between addition and
+// multiplication. Lex it as a comma to distinguish signs from subtraction.
+func concatPrecedence(piece string) string {
+	tokens, err := lexer.Lex(file.NewSource(strings.ReplaceAll(piece, "~", ",")))
+	if err != nil {
+		return piece
+	}
+	src := []rune(piece)
+	var b strings.Builder
+	depth, last := 0, 0
+	var prev lexer.Token
+	for _, t := range tokens {
+		switch {
+		case t.Is(lexer.Bracket, "(", "[", "{"):
+			depth++
+		case t.Is(lexer.Bracket, ")", "]", "}"):
+			depth--
+		case depth == 0 && !prev.Is(lexer.Operator, ".", "?."):
+			afterValue := primaryToken(prev) || prev.Is(lexer.Bracket, ")", "]", "}")
+			if t.Is(lexer.Operator, "==", "!=", "<", ">", "<=", ">=", "in", "and", "or") ||
+				t.Is(lexer.Operator, "not") && !prev.Is(lexer.Identifier, "is") ||
+				afterValue && t.Is(lexer.Operator, "+", "-") {
+				b.WriteString(concatRun(string(src[last:t.From])))
+				b.WriteString(" " + t.Value + " ")
+				last = t.To
+			}
+		}
+		prev = t
+	}
+	b.WriteString(concatRun(string(src[last:])))
+	return b.String()
 }
 
 // closingBracket is the index of the bracket that closes the one at open,
@@ -925,7 +1023,9 @@ func jinjaAdd(a, b interface{}) (interface{}, error) {
 	}
 	if ai, ok := asInt(a); ok {
 		if bi, ok := asInt(b); ok {
-			return ai + bi, nil
+			if sum := ai + bi; (bi >= 0 && sum >= ai) || (bi < 0 && sum < ai) {
+				return sum, nil
+			}
 		}
 	}
 	if af, ok := number(a); ok {
