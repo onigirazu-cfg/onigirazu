@@ -321,7 +321,7 @@ list items too.
 | Group | Filters |
 |-------|---------|
 | Strings | `format(args...)` (Python `%` formatting: `'%-10s|' \| format(name)`; also `'%s items' % n`), `upper`, `lower`, `title`, `capitalize`, `trim`, `replace(old, new)`, `split(sep, maxsplit)` (no separator: runs of whitespace), `wordcount`, `center(width)`, `quote` (shell quoting), `basename`, `dirname`, `splitext` ([root, ext]), `hash(alg)` (md5, sha1 (default), sha224, sha256, sha384, sha512) |
-| Regular expressions | `regex_replace(pattern, repl)` (`\1` back references), `regex_search(pattern)` (match or none), `regex_findall(pattern)`, `regex_escape` |
+| Regular expressions | `regex_replace(pattern, repl)` (replacement as in Python: `\1`, `\g<name>`, `$` is plain text), `regex_search(pattern)` (match or none), `regex_findall(pattern)`, `regex_escape` |
 | Conversion | `int`, `float`, `string`, `bool`, `list`, `abs`, `round` |
 | Data formats | `to_json`, `to_nice_json`, `from_json`, `to_yaml`, `to_nice_yaml`, `from_yaml`, `b64encode`, `b64decode` |
 | Lists | `length`/`count`, `first`, `last`, `join(sep)`, `unique`, `sort` (`reverse=`, `case_sensitive=`, `attribute=` with dotted and comma separated keys; case-insensitive by default, as in Jinja), `reverse`, `flatten`, `sum`, `min`, `max`, `range(n)`, `zip(other...)`, `product(other...)` |
@@ -419,7 +419,28 @@ key: "{{ lookup('file', 'files/id_ed25519.pub') }}"
 loop: "{{ query('fileglob', 'files/conf.d/*.conf') }}"
 ```
 
+### JSON and YAML output
+
+| Filter | Default order | Indentation |
+| --- | --- | --- |
+| `to_json` | Written order | One line by default. `indent=2` adds newlines and two spaces per level. |
+| `to_nice_json` | Sorted | Four spaces by default. Use `indent=2` for two. |
+| `to_yaml` | Sorted | Block style with four spaces by default. Use `indent=2` for two. |
+| `to_nice_yaml` | Sorted | Four spaces by default. Use `indent=2` for two. |
+
+All four accept a boolean `sort_keys` at every nesting level. Use `sort_keys=true` to sort or
+`sort_keys=false` to keep known order. For example, `{{ {'b': 1, 'a': 2} | to_nice_json(indent=2, sort_keys=false) }}`
+prints `b` first. Dict literals and `dict(...)` retain order within an expression. `combine` keeps
+existing keys in place and appends new ones. `dict2items`, `items2dict`, `.keys()` and `.items()`
+preserve that order. YAML variables and stored facts have no recorded order and print sorted.
+
 ### Expression Syntax
+
+In playbook `{{ }}` blocks, strings keep backslashes after YAML parsing. In single-quoted YAML,
+`'{{ multi.split(''\n'') }}'` looks for a backslash followed by `n`. Use `"{{ multi.split('\n') }}"`
+for a real newline. A `regex_replace` group reference is `'\1'` in the playbook expression.
+In a template file, a bare expression or a `{% %}` statement, use `'\\1'` because Python decodes
+`'\1'` as an octal escape. Run `onigirazu validate` to locate affected playbook literals.
 
 - Inline if: `{{ 'big' if n > 3 else 'small' }}`, also chained: `{{ 'big' if n > 9 else 'medium' if n > 3 else 'small' }}`
 - Arithmetic as in Jinja: `//` floor division (`{{ size // 1024 }}`), with the precedence of `*` and `/`, read from the left (`{{ total * 3 // 4 }}`), `%`, `**` (also read from the left: `{{ 2 ** 3 ** 2 }}` is 64); `*` repeats strings and lists (`{{ '-' * 20 }}`)
@@ -431,8 +452,7 @@ loop: "{{ query('fileglob', 'files/conf.d/*.conf') }}"
 - String concatenation: `{{ name ~ '-' ~ version }}`, also inside parentheses and lists, as inline ifs (`('yes' if x else 'no')`) (`when: ('version ' ~ v) not in out.stdout`); `+` adds numbers and concatenates strings and lists (`(a | intersect(b) + ['Other']) | first`)
 - `{% set name = expression %}` in templates, for the rest of the template (inside a for loop, for that iteration)
 - `True`, `False` and `None` as in Jinja; `and`, `or`, `not`, `in`
-- Values inside text print as Ansible prints them (Python's `str`): `enabled={{ flag }}` gives `enabled=True`, lists `['a', 1]`, dicts `{'k': 'v'}`; `{{ flag | lower }}` gives `true`. A value that is the whole argument keeps its type. `to_json` writes `{"k": [1, 2]}` as Ansible does, `to_nice_json` indents by 4 with sorted keys, `from_json` keeps whole numbers whole. As in Ansible, `to_json` keeps the order in which a dict literal was written, and `combine` keeps existing keys in place and appends new ones (also with `recursive`); `dict2items` and `.items()` keep that order too. `to_nice_json`, `to_yaml` and `to_nice_yaml` sort keys, as Ansible does
-- Unlike Ansible, dicts that come from YAML, facts or another variable have no recorded order: `to_json` prints their keys sorted
+- Values inside text print as Ansible prints them (Python's `str`): `enabled={{ flag }}` gives `enabled=True`, lists `['a', 1]`, dicts `{'k': 'v'}`; `{{ flag | lower }}` gives `true`. A value that is the whole argument keeps its type. `from_json` keeps whole numbers whole.
 - A variable set to `null`/`None` is defined (`x is defined` is true, `x is none` is true) and prints as an empty string, as in Ansible; an undefined name in `{{ }}` fails the task. Unlike Ansible, `default(...)` also replaces `None`
 - Dictionary methods `d.keys()` and `d.values()`
 - Precedence as in Jinja: a filter applies to the operand right before it

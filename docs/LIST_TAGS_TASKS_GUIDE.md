@@ -301,6 +301,8 @@ for play in data['plays']:
    onigirazu apply playbook.yml --list-tags
    ```
 
+   `onigirazu validate` warns on stderr when a string in `{{ }}` keeps backslashes that would decode differently in a bare expression. Each warning includes the source file and line, including in referenced roles and literal includes. Warnings do not fail validation.
+
 ## See Also
 
 - [Tag Filtering Guide](TAG_FILTERING.md)

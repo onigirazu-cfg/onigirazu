@@ -75,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- As in Ansible, strings inside `{{ }}` in playbook text keep backslashes as written. `'\\' | length` gives 2 and `split('\n')` in single-quoted YAML does not split on newlines. Use double-quoted YAML such as `"{{ multi.split('\n') }}"` to let YAML decode the escape, or use a bare expression or template file. Run `onigirazu validate` to find affected strings. Template files, `{% %}` statements and bare conditions now decode `\x41`, octal and `\u`/`\U` escapes as Python does. Write a `regex_replace` group reference there as `'\\1'` because `'\1'` now means character 1.
+- `regex_replace` reads its replacement as Python's `re.sub` does: `\\` is one backslash, `$` is plain text (it was a group reference), `\g<name>` and `\g<1>` are groups, and a missing group or an unknown letter escape such as `\q` fails instead of giving empty text.
+- `to_json` keeps the written order of dicts built in an expression. Use `to_json(sort_keys=true)` for the previous sorted output. `to_nice_json`, `to_nice_yaml` and `to_yaml` accept `sort_keys=false` and `indent=`. You can also indent `to_json` output.
+
 - Releases require full tests or a verified Release Gate run for the tag commit; Release Gate, manual releases and Coverage Gate share a 45% overall coverage threshold
 
 - `serve` and `listen` now keep managed resources that left the playbook by default. To restore removal or restoration in serve, set `destroy_orphans: true` with `kind: apply` and `approval: required` on the job. Listen has no opt-in; CLI `apply` defaults are unchanged.
@@ -98,7 +102,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `win_reboot` over SSH no longer waits until the host deadline after a successful reboot: the pooled connection from before the reboot is dropped before each check, and each check gives up after 30 seconds
 - Defaults and vars of a role in `roles:` or `import_role` are visible to the rest of the play, as in Ansible; a later role could not read an earlier role's defaults
-- `to_json` keeps the key order of dict literals and `combine`, as Ansible does; it sorted keys, so a file written from it changed on every run against an Ansible-written one
 - Templates accept bare Jinja test arguments (`x is sameas true`); tasks fail with the variable's render error when conditions, filters or loops use a variable that could not be rendered.
 - `run_once` on `include_tasks` and `include_role` runs the include on the first host of each `serial` batch only, as in Ansible (it ran on every host); `run_once` on `import_tasks`, `import_role` and a `block` passes on to each of their tasks (it was ignored)
 - Delegated task-end events report the inventory host to observers, including loop items, so live progress tracks each host in a batch correctly.

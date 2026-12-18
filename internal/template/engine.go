@@ -40,7 +40,7 @@ func init() {
 	// lookup('template', ...) in expressions renders with this engine
 	expression.RenderTemplate = func(text string, vars map[string]interface{}) (string, error) {
 		ctx := context.Background()
-		return NewEngine().Render(ctx, text, FileVariables(ctx, vars))
+		return NewEngine().Render(WithFileText(ctx), text, FileVariables(ctx, vars))
 	}
 }
 
@@ -225,7 +225,7 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	if opts.trim {
 		templateStr = blockTagNewline.ReplaceAllString(templateStr, "$1")
 	}
-	templateStr, values, exprErr := evalBlocks(templateStr, variables)
+	templateStr, values, exprErr := evalBlocks(ctx, templateStr, variables)
 	var failure *expression.EntryError
 	if errors.As(exprErr, &failure) {
 		return "", exprErr
@@ -506,7 +506,7 @@ func indexFields(node parse.Node) {
 // output is never parsed as a template. Blocks the evaluator cannot handle,
 // such as Go template syntax ({{ .var }}, {{ add .a 1 }}) or undefined
 // names, stay for the Go template path. For loops are expanded before this.
-func evalBlocks(text string, variables map[string]interface{}) (string, []string, error) {
+func evalBlocks(ctx context.Context, text string, variables map[string]interface{}) (string, []string, error) {
 	if !strings.Contains(text, "{{") && !strings.Contains(text, "{%") {
 		return text, nil, nil
 	}
@@ -519,6 +519,9 @@ func evalBlocks(text string, variables map[string]interface{}) (string, []string
 		}
 		// A top-level inline if is decided here, once, so a None branch can
 		// be told from an undefined one without evaluating the condition again.
+		if ctx.Value(fileTextKey{}) == nil {
+			inner = expression.KeepBackslashes(inner)
+		}
 		chosen, err := chooseBranch(inner, variables)
 		var value interface{}
 		if err == nil {
@@ -635,7 +638,7 @@ func (e *Engine) RenderFile(ctx context.Context, filePath string, variables map[
 		}
 	}
 
-	return e.Render(ctx, string(content), FileVariables(ctx, variables))
+	return e.Render(WithFileText(ctx), string(content), FileVariables(ctx, variables))
 }
 
 // FileVariables supplies the same header to template files and lookups.

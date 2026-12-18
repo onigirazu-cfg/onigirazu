@@ -41,8 +41,8 @@ func TestJinjaOperators(t *testing.T) {
 
 func TestJinjaStringEscapes(t *testing.T) {
 	cases := map[string]string{
-		`'Foo Bar' | regex_replace('(\w+) (\w+)', '\2 \1')`: "Bar Foo",
-		`'a1b22' | regex_findall('\d+') | length`:           "2",
+		`'Foo Bar' | regex_replace('(\w+) (\w+)', '\\2 \\1')`: "Bar Foo",
+		`'a1b22' | regex_findall('\d+') | length`:             "2",
 		`'it\'s'`:                      "it's",
 		`'a\nb' | length`:              "3",
 		`"x\\y" | length`:              "3",

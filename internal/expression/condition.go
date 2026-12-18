@@ -94,7 +94,7 @@ func sourceCondition(ctx context.Context, code string, vars map[string]any, asse
 		}
 		return Condition(code, vars)
 	}
-	value, err := Eval(inner, vars)
+	value, err := Eval(KeepBackslashes(inner), vars)
 	if err != nil {
 		return false, fmt.Errorf("condition %q: %w", code, err)
 	}

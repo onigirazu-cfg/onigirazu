@@ -119,10 +119,12 @@ func force(v any) any {
 
 // Finalize materializes values at output boundaries and for operations
 // which consume entries. Preserve the original containers for later reads.
-func Finalize(value any) (any, error) {
+func Finalize(value any) (any, error) { return (*mapOrder)(nil).finalize(value) }
+
+func (o *mapOrder) finalize(value any) (any, error) {
 	switch v := value.(type) {
 	case *IndexedMap:
-		return Finalize(v.Entries())
+		return o.finalize(v.Entries())
 	case *cell:
 		if v.expanding {
 			return nil, v.cycle()
@@ -135,13 +137,13 @@ func Finalize(value any) (any, error) {
 		case bool, int, int64, float64:
 			return PyStr(x), nil
 		}
-		return Finalize(x)
+		return o.finalize(x)
 	case *EntryError:
 		return nil, v
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for _, k := range slices.Sorted(maps.Keys(v)) {
-			x, err := Finalize(v[k])
+			x, err := o.finalize(v[k])
 			if err != nil {
 				return nil, err
 			}
@@ -149,11 +151,12 @@ func Finalize(value any) (any, error) {
 				out[k] = x
 			}
 		}
+		o.copyOrder(v, out)
 		return out, nil
 	case []any:
 		out := make([]any, 0, len(v))
 		for _, item := range v {
-			x, err := Finalize(item)
+			x, err := o.finalize(item)
 			if err != nil {
 				return nil, err
 			}
@@ -353,7 +356,7 @@ func callNode(name string, args ...ast.Node) *ast.CallNode {
 func consume(n ast.Node) ast.Node {
 	switch n.(type) {
 	case *ast.SliceNode, *ast.CallNode, *ast.ArrayNode, *ast.ConditionalNode, *ast.ChainNode, *ast.BinaryNode, *ast.BuiltinNode:
-		return callNode("jinja_finalize", n)
+		return callNode("jinja_finalize", &ast.IdentifierNode{Value: orderKey}, n)
 	}
 	return n
 }
@@ -441,8 +444,10 @@ func (p variablePatch) Visit(node *ast.Node) {
 			return
 		case "jinja_ordered":
 			switch literalArg(args, 1) {
-			case "dict2items":
+			case "dict2items", "keys":
 				return
+			case "items2dict":
+				args = args[3:]
 			case "jinja_method":
 				if literalArg(args, 3) == "get" {
 					args = args[4:]

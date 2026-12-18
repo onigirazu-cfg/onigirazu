@@ -15,6 +15,10 @@ import (
 )
 
 func FuzzStringLiteral(f *testing.F) {
+	for _, seed := range []string{`\\`, `\n`, "\n", `\\.`, `\2\1`, `\\2\\1`, `it\'s`, `q\"q`, `\x41`, `\t`, `\101`, `\u00e9`, `\U0001F600`, `\N{BULLET}`, `\\u00e9`, `a\\b`, `k\\`, `p\\q`, `x\ny`, `\777`, `\8`, `\d`, "a\\\nb", `\x4`} {
+		f.Add(seed, false)
+		f.Add(seed, true)
+	}
 	f.Add("", false)
 	f.Add("v if k else 'x'", true)
 	f.Add("a\\b'c\"d", false)
@@ -36,6 +40,16 @@ func FuzzStringLiteral(f *testing.F) {
 		q := "'"
 		if double {
 			q = "\""
+		}
+		raw := q + s + q
+		if literalEnd(raw) == len(raw) {
+			canonical := KeepBackslashes(raw)
+			decoded, err := decodeLiterals(canonical)
+			require.NoError(t, err)
+			require.Equal(t, canonical, decoded)
+			got, err := Eval(canonical, nil)
+			require.NoError(t, err)
+			require.Equal(t, s, got)
 		}
 		lit := q + strings.NewReplacer("\\", "\\\\", q, "\\"+q, "\n", "\\n", "\t", "\\t", "\r", "\\r").Replace(s) + q
 		vars := map[string]any{"v": s, "k": "key"}
@@ -365,5 +379,22 @@ func FuzzOperators(f *testing.F) {
 			}
 		}
 		require.Equal(t, want, got, expr)
+	})
+}
+
+func FuzzSortedSerialization(f *testing.F) {
+	f.Add(1, 2)
+	f.Add(0, -1)
+	f.Fuzz(func(t *testing.T, a, b int) {
+		programs.Clear()
+		x, y := strconv.Itoa(a), strconv.Itoa(b)
+		for _, filter := range []string{"to_json", "to_nice_json", "to_yaml", "to_nice_yaml"} {
+			suffix := " | " + filter + "(sort_keys=true)"
+			got, err := Eval("{'k': "+x+", 'j': {'z': "+y+", 'b': 2}}"+suffix, nil)
+			require.NoError(t, err)
+			want, err := Eval("{'j': {'b': 2, 'z': "+y+"}, 'k': "+x+"}"+suffix, nil)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
 	})
 }

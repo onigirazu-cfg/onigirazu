@@ -25,12 +25,12 @@ func TestFilters221(t *testing.T) {
 		`{{ 'http://u:p@h.example:8080/p?q=1#f' | urlsplit('hostname') }}`: "h.example",
 		`{{ 'http://u:p@h.example:8080/p?q=1#f' | urlsplit('port') }}`:     8080,
 		`{{ 'a%20b' | urldecode }}`:                                        "a b",
-		`{{ 'C:\\dir\\f.txt' | win_basename }}`:                            "f.txt",
-		`{{ 'C:\\dir\\f.txt' | win_dirname }}`:                             "C:\\dir",
-		`{{ ('C:\\dir' | win_splitdrive)[0] }}`:                            "C:",
+		`{{ 'C:\dir\f.txt' | win_basename }}`:                              "f.txt",
+		`{{ 'C:\dir\f.txt' | win_dirname }}`:                               "C:\\dir",
+		`{{ ('C:\dir' | win_splitdrive)[0] }}`:                             "C:",
 		`{{ l | type_debug }}`:                                             "list",
 		`{{ 'x' | type_debug }}`:                                           "str",
-		`{{ 'a: 1\n---\nb: 2' | from_yaml_all | length }}`:                 2,
+		"{{ 'a: 1\n---\nb: 2' | from_yaml_all | length }}":                 2,
 		`{{ [{'n': 'a', 'v': 1}, {'n': 'b', 'v': 2}] | rekey_on_member('n') | length }}`: 2,
 		`{{ '%Y' | strftime(0, utc=True) }}`:                                             "1970",
 		`{{ 'hello' | to_uuid }}`:                                                        "e76ab201-8286-5535-ab8a-9bfd70298ee3",
@@ -45,7 +45,7 @@ func TestFilters221(t *testing.T) {
 			t.Errorf("%s = %v (%T), %v; want %v", code, got, got, err, want)
 		}
 	}
-	if c, _ := Eval(`{{ 'line one\nline two' | comment }}`, nil); !strings.Contains(c.(string), "# line one\n# line two\n") {
+	if c, _ := Eval("{{ 'line one\nline two' | comment }}", nil); !strings.Contains(c.(string), "# line one\n# line two\n") {
 		t.Errorf("comment: %q", c)
 	}
 }
