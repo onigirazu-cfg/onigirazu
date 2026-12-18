@@ -221,6 +221,7 @@ type Task struct {
 	// IncludedRole is the role of an include_role/import_role task, loaded
 	// by the parser
 	IncludedRole *Role `yaml:"-" json:"-"`
+	IncludeError error `yaml:"-" json:"-"`
 	// Diff asks modules for the before/after of what they change (--diff)
 	Diff bool `yaml:"-" json:"-"`
 	// RetriesExpr and DelayExpr are retries/delay given as templates,

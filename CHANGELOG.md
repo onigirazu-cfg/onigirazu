@@ -25,6 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Changing a delegate alias keeps resources on earlier delegate targets while any task still delegates that kind of work.
+- A skipped include protects resources on all hosts because its tasks could delegate anywhere.
+- Interrupting a parallel run waits for active tasks before saving managed state.
+- Tasks in `health_check` claim resources, so moving a task there keeps its output.
+- When older state lists one file twice with the same capture time, restoration uses the first entry.
+- Skipping an `include_role` no longer fails on a missing task file in a dependency.
+- Tasks tagged `always` still run when another tag on the task appears in `--skip-tags`, including alongside `all`.
+- `unarchive` leaves files excluded by tar’s `--exclude` alone when applying ownership and permissions.
+- `copy` reads an unquoted `directory_mode` such as `0750` as an octal mode.
+- A malformed `#jinja2:` header in inline `copy` content now fails the task.
+
 - Apply keeps files and other resources when a task that could manage them skips or fails, including on a shared delegate host. Plan and apply explain what they kept. Verification and limited runs leave existing claims in place.
 
 - **Check your conditions:** `~` binds tighter than comparisons, `+` and `-`, as in Jinja. `when: path == dir ~ '/x'` compares with the joined path; it was read as `(path == dir) ~ '/x'`, a nonempty string, so the task always ran, also with `!=`. Such tasks are now skipped when the condition is false. `1 + 2 ~ 3` fails, as in Ansible.
@@ -40,11 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Non-printable characters inside printed lists and dicts are escaped as Python does.
 - Role dependencies now expand task files, nested roles and handlers relative to their own directories.
 - Tasks resolve `environment` for each host and loop item. A mapping, an expression that returns one, or a list of either can supply the values.
-- Indirect variables now respect play variables over inventory and `set_fact` values over task variables.
-- `ansible_facts` starts empty and keeps existing facts across setup calls. Delegated tasks gather facts on the target and honor `delegate_facts`. Use `meta: clear_facts` to remove gathered and cacheable facts.
+- Indirect variables respect play variables over inventory and `set_fact` values over task variables. `hostvars` keeps the inventory value when a play sets the same name.
+- `ansible_facts` starts empty and keeps existing facts across setup calls. Delegated tasks gather facts on the target and honor `delegate_facts`. `meta: clear_facts` clears gathered and cached facts while keeping `set_fact` variables for this run.
 
-- Jinja comments in templates, task arguments and variables now respect whitespace controls and skip evaluation of their contents. Conditions ignore comments outside quoted strings.
-- Rendered text ends with the newlines Ansible gives it: the one after a final `{% endif %}` is no longer lost, and `"{{ value }}\n"` adds no empty line when the value already ends in a newline. Empty top-level expressions retain the final newline. Files rendered by earlier versions can change once.
+- Jinja comments in templates, task arguments and variables now respect whitespace controls and skip evaluation of their contents. Comments preserve all bytes printed by expressions. Conditions ignore comments outside quoted strings.
+- Rendered text ends with the newlines Ansible gives it: the one after a final `{% endif %}` is no longer lost, and `"{{ value }}\n"` adds no empty line when the value already ends in a newline. Empty expressions retain the final newline at the top level and inside active branches and loops with `trim_blocks: false`. Files rendered by earlier versions can change once.
 - `file` with `state: directory` applies mode, owner and group to newly created parents and leaves existing parents alone. Explicit modes clear inherited setgid unless requested.
 - New parent directories for `file`, `copy` and `template` honor ownership and SELinux settings. `copy` supports `directory_mode`. `unarchive` applies attributes to archive members and top-level folders without changing unrelated files.
 - `--skip-tags` understands `all`, `tagged` and `untagged`. Earlier versions ignored these words and ran every task.

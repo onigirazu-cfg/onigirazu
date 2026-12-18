@@ -45,7 +45,16 @@ Every task that runs claims its resources, changed or not. Origin is set on firs
 - `unknown`: nothing was captured (check mode, `no_log`)
 
 A delegated task claims resources on its `delegate_to` host. If two inventory hosts write the
-same file there, removing one task leaves the other claim in place. File names such as
+same file there, removing one task leaves the other claim in place. Tasks in `health_check`
+claim resources just like ordinary tasks. Moving a task there preserves its output.
+
+Two delegate names can refer to the same machine. While any task delegates work in a
+resource family, apply keeps earlier delegated resources in that family across all delegate
+names. This also applies when the task succeeds. An unresolved delegated action protects
+every family. Changing an alias can therefore leave stale records until the last relevant
+delegation is gone.
+
+File names such as
 `/etc/./app.conf` and `/etc/app.conf` refer to one record. A path containing a `..` component
 keeps its original spelling because the preceding directory might be a symlink.
 
@@ -65,7 +74,8 @@ This includes tasks in roles, dependencies, blocks and handlers. A false conditi
 loop, a skipped or failed item, an unnotified handler or an early end to a play can all delay
 cleanup. A failure still counts if ignored, rescued or hidden by `failed_when`. A module
 that normally manages resources but reports none also delays cleanup. An unresolved action
-or an include that never ran can affect every family. Cleanup never evaluates skipped arguments
+can affect every family. An include that did not run could delegate anywhere, so apply
+keeps every family on all hosts and delegate targets, including earlier targets. Cleanup never evaluates skipped arguments
 to guess which resource a task would have managed.
 
 The cost is that stale files can stay indefinitely while a possible owner keeps skipping or

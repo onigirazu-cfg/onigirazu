@@ -495,10 +495,11 @@ func TestRegistry_ExecuteTask_SuccessFalseIsFailure(t *testing.T) {
 }
 
 func TestNormalizeArgs_YAMLNumbers(t *testing.T) {
-	args := map[string]interface{}{"mode": 420, "owner": 1000, "group": "staff", "minute": 0, "version": 1.5,
+	args := map[string]interface{}{"mode": 420, "directory_mode": 488, "owner": 1000, "group": "staff", "minute": 0, "version": 1.5,
 		"force": true, "_become": true, "ports": []interface{}{80}}
 	normalizeArgs(args)
 	assert.Equal(t, "0644", args["mode"])
+	assert.Equal(t, "0750", args["directory_mode"])
 	assert.Equal(t, "1000", args["owner"])
 	assert.Equal(t, "staff", args["group"])
 	assert.Equal(t, "0", args["minute"])

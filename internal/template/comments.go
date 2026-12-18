@@ -7,19 +7,25 @@ import (
 	"unicode"
 )
 
-func blockHeader(text string, opts blockOptions) (string, blockOptions) {
+func blockHeader(text string, opts blockOptions) (string, blockOptions, error) {
 	header, body, _ := strings.Cut(text, "\n")
 	for _, option := range strings.Split(strings.TrimPrefix(header, "#jinja2:"), ",") {
-		name, value, _ := strings.Cut(option, ":")
-		on := strings.EqualFold(strings.TrimSpace(value), "true")
+		name, value, ok := strings.Cut(option, ":")
+		value = strings.TrimSpace(value)
+		on := strings.EqualFold(value, "true")
+		if !ok || (!on && !strings.EqualFold(value, "false")) {
+			return "", opts, fmt.Errorf("invalid #jinja2 header option")
+		}
 		switch strings.TrimSpace(name) {
 		case "trim_blocks":
 			opts.trim = on
 		case "lstrip_blocks":
 			opts.lstrip = on
+		default:
+			return "", opts, fmt.Errorf("unsupported #jinja2 header option")
 		}
 	}
-	return body, opts
+	return body, opts, nil
 }
 
 var rawBlock = regexp.MustCompile(`(?s)^\{%[-+]?\s*raw\s*(-?)%\}(.*?)\{%(-?)\s*endraw\s*[-+]?%\}`)

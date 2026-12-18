@@ -44,6 +44,13 @@ type familyKey struct{ host, family string }
 type holds map[familyKey]string
 
 func (h holds) add(host, module, key string) {
+	switch types.ShortModuleName(module) {
+	case "include", "include_tasks", "import_tasks", "include_role", "import_role":
+		// A skipped include can contain tasks delegated anywhere.
+		if host != "" {
+			host = "*"
+		}
+	}
 	family := Family(module)
 	if family == "" {
 		return
@@ -66,12 +73,27 @@ func (h holds) reason(r *Record) string {
 			return why
 		}
 	}
+	if r.Delegated {
+		return h.delegateReason(r.Type)
+	}
 	return ""
+}
+
+// An empty host indexes delegated declarations regardless of target name.
+func (h holds) delegateReason(family string) string {
+	if key := h[familyKey{"", family}]; key != "" {
+		return key
+	}
+	return h[familyKey{"", "*"}]
 }
 
 func (run Run) holds() holds {
 	held := holds{}
 	for _, d := range run.Scopes.Declarations {
+		// Delegate names can change without changing the machine.
+		if d.Delegate != "" {
+			held.add("", d.Module, d.Key)
+		}
 		for host := range d.Pending {
 			held.add(host, d.Module, d.Key)
 			if d.Delegate != "" {
@@ -98,13 +120,4 @@ func (run Run) holds() holds {
 		}
 	}
 	return held
-}
-
-func (run Run) hasDelegate(family string) bool {
-	for _, d := range run.Scopes.Declarations {
-		if d.Delegate != "" && (Family(d.Module) == family || Family(d.Module) == "*") {
-			return true
-		}
-	}
-	return false
 }

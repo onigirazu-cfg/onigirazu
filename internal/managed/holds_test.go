@@ -120,3 +120,41 @@ func TestUpgradeV12138(t *testing.T) {
 	require.Len(t, s.Resources, 1)
 	require.Equal(t, OriginCreated, s.Resources[0].Origin)
 }
+
+func TestDelegateAliasAndSkippedInclude(t *testing.T) {
+	for _, module := range []string{"copy", "include_tasks"} {
+		t.Run(module, func(t *testing.T) {
+			s := &State{}
+			write := task("writer", fileRes("/x", "absent"))
+			write.Module, write.Delegate = "copy", "localhost"
+			s.Update(run(true, nil, nil, write))
+			write.Delegate = "127.0.0.1"
+			d := Declaration{Module: module, Key: "writer", Delegate: write.Delegate}
+			if module == "include_tasks" {
+				d.Delegate = ""
+				d.Pending = map[string]bool{"h": true}
+				write = types.TaskResult{Module: module, Skipped: true}
+				s.Resources = append(s.Resources, &Record{Host: "other", Type: "package", ID: "pkg"})
+			}
+			r := run(true, nil, nil, write)
+			r.AllHosts, r.Scopes.AllPlays = true, true
+			r.Scopes.Hosts = map[string]bool{"h": true}
+			r.Scopes.Declarations = []Declaration{d}
+			require.Empty(t, s.Update(r))
+			require.Equal(t, []string{"writer"}, s.Find("localhost", "file", "/x").Tasks)
+			require.NotEmpty(t, r.Result.Kept)
+		})
+	}
+}
+
+func TestLegacyCaptureTie(t *testing.T) {
+	s := &State{Resources: []*Record{
+		{Host: "h", Type: "file", ID: "/dir/x", Origin: OriginAdopted, Before: map[string]any{"kind": "file", "content": "original"}, Tasks: []string{"first"}},
+		{Host: "h", Type: "file", ID: "/dir/./x", Origin: OriginAdopted, Before: map[string]any{"kind": "file", "content": "intermediate"}, Tasks: []string{"second"}},
+	}}
+	require.Equal(t, "original", s.Find("h", "file", "/dir/x").Before["content"])
+	orphans := s.Update(run(true, nil, nil))
+	require.Len(t, orphans, 1)
+	require.Equal(t, ActionRestore, orphans[0].Action())
+	require.Equal(t, "original", orphans[0].Before["content"])
+}

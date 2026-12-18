@@ -437,7 +437,7 @@ func normalizeArgs(args map[string]interface{}) {
 		switch v := value.(type) {
 		case int, int64, uint64:
 			n, _ := toInt(v)
-			if key == "mode" {
+			if key == "mode" || key == "directory_mode" {
 				args[key] = fmt.Sprintf("%04o", n)
 			} else {
 				args[key] = strconv.Itoa(n)

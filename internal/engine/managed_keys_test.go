@@ -59,3 +59,23 @@ func TestManagedDeclarationsArePerHostAndOccurrence(t *testing.T) {
 	assert.Len(t, ds[4].Pending, 1)
 	assert.Len(t, ds[5].Pending, 2)
 }
+
+func TestManagedScopesSnapshot(t *testing.T) {
+	e := &ExecutionEngine{playHosts: []string{"h"}}
+	tasks := []types.Task{{Module: "copy"}}
+	e.assignKeys(tasks, "play")
+	before := e.ManagedScopes()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.reached(&tasks[0], "h")
+	}()
+	for range 100 {
+		for host := range before.Declarations[0].Pending {
+			assert.Equal(t, "h", host)
+		}
+	}
+	<-done
+	assert.True(t, before.Declarations[0].Pending["h"])
+	assert.Empty(t, e.ManagedScopes().Declarations[0].Pending)
+}

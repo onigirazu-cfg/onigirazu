@@ -81,7 +81,8 @@ func TestClearGatheredFacts(t *testing.T) {
 	}
 	got := e.hostVariables(&hosts[0], nil)
 	require.Equal(t, "yesval", got["keep"])
-	require.NotContains(t, got, "drop")
+	require.Equal(t, "value", got["drop"])
+	require.Empty(t, got["ansible_facts"])
 }
 
 type gatherProbe struct{ *facts.Gatherer }
@@ -255,4 +256,54 @@ func TestListedRoleEnvironment(t *testing.T) {
 	for _, h := range hosts {
 		require.Equal(t, map[string]string{"A": "play", "B": h.Name}, e.hostVariables(&h, nil)["received"])
 	}
+}
+
+func TestPlayAndInventoryViews(t *testing.T) {
+	e, hosts := roleTestEngine(t)
+	hosts[0].Vars = map[string]any{"x": "inventory"}
+	play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
+  gather_facts: false
+  vars: {x: play, indirect: "{{ x }}"}
+  tasks:
+    - set_fact: {own: "{{ indirect }}", outside: "{{ hostvars.u24.x }}"}`})
+	_, err := e.executePlay(t.Context(), play)
+	require.NoError(t, err)
+	require.Equal(t, "play", e.getHostVar("u24", "own"))
+	require.Equal(t, "inventory", e.getHostVar("u24", "outside"))
+}
+
+func TestSkippedRoleDependencyInclude(t *testing.T) {
+	e, _ := roleTestEngine(t)
+	play := parseRolePlay(t, e, map[string]string{
+		"play.yml": `- hosts: all
+  gather_facts: false
+  tasks:
+    - include_role: {name: parent}
+      when: false
+    - set_fact: {healthy: true}`,
+		"roles/parent/meta/main.yml":  "dependencies: [dep]",
+		"roles/parent/tasks/main.yml": "- debug: {msg: parent}",
+		"roles/dep/tasks/main.yml":    "- include_tasks: missing.yml",
+	})
+	_, err := e.executePlay(t.Context(), play)
+	require.NoError(t, err)
+	require.Equal(t, true, e.getHostVar("u24", "healthy"))
+	play.Tasks[0].When = "true"
+	_, err = e.executePlay(t.Context(), play)
+	require.ErrorContains(t, err, "missing.yml")
+}
+
+func TestHealthCheckOwnership(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	e.inventoryMgr.(*MockInventoryManager).hosts = []types.Host{{Name: "localhost", Address: "localhost"}}
+	dest := filepath.Join(t.TempDir(), "owned")
+	play := &types.Play{Hosts: "all", HealthCheck: []types.Task{{Name: "write", Module: "copy", Args: map[string]any{"content": "ok", "dest": dest}}}}
+	result, err := e.executePlay(t.Context(), play)
+	require.NoError(t, err)
+	require.Len(t, result.Hosts, 1)
+	require.Len(t, result.Hosts[0].Tasks, 1)
+	check := result.Hosts[0].Tasks[0]
+	require.True(t, e.ManagedScopes().Keys[check.TaskKey])
+	require.Len(t, check.Resources, 1)
+	require.Equal(t, dest, check.Resources[0].ID)
 }

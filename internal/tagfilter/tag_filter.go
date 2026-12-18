@@ -77,13 +77,13 @@ func New(tagsStr, skipTagsStr string) (*Filter, error) {
 
 // ShouldRun determines if a task with given tags should be executed
 func (f *Filter) ShouldRun(taskTags []string) bool {
-	// Explicit skips also apply to tags inherited by always tasks.
+	if hasTag(taskTags, TagAlways) {
+		return !hasTag(f.SkipTags, TagAlways)
+	}
 	for _, tag := range f.SkipTags {
 		switch tag {
-		case "all": // everything but always
-			if !hasTag(taskTags, TagAlways) {
-				return false
-			}
+		case "all":
+			return false
 		case "tagged":
 			if len(taskTags) > 0 {
 				return false
@@ -97,9 +97,7 @@ func (f *Filter) ShouldRun(taskTags []string) bool {
 			return false
 		}
 	}
-	if hasTag(taskTags, TagAlways) {
-		return true
-	}
+
 	// never yields only to an explicit --tags naming one of the task's tags.
 	if f.Mode != ModeSpecific && hasTag(taskTags, TagNever) {
 		return false

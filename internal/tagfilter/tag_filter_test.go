@@ -578,8 +578,10 @@ func TestSkipSpecialTags(t *testing.T) {
 		runs []bool // always, tagged, untagged
 	}{
 		{"all", []bool{true, false, false}},
+		{"all,x", []bool{true, false, false}},
+		{"x", []bool{true, false, true}},
 		{"all,always", []bool{false, false, false}},
-		{"tagged", []bool{false, false, true}},
+		{"tagged", []bool{true, false, true}},
 		{"untagged", []bool{true, true, false}},
 	} {
 		f, err := New("", tc.skip)

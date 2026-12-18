@@ -481,7 +481,11 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 		}
 		if task.Module == "include_role" || task.Module == "import_role" {
 			if err := p.loadIncludedRole(ctx, &task, depth); err != nil {
-				return nil, err
+				if task.Module == "import_role" {
+					return nil, err
+				}
+				// Report dynamic role errors only after the host passes its condition.
+				task.IncludeError = err
 			}
 			out = append(out, task)
 			continue

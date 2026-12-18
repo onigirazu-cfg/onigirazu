@@ -126,11 +126,5 @@ func (e *ExecutionEngine) clearFacts(host string) {
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	e.setFacts(host, nil)
-	for key, cacheable := range e.setFactKeys[host] {
-		if cacheable {
-			delete(e.hostVars[host], key)
-			delete(e.setFactKeys[host], key)
-		}
-	}
 	e.factsGatherer.InvalidateCache(host)
 }

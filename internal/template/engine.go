@@ -194,8 +194,11 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	}
 	opts := blockOptionsFrom(ctx)
 	if strings.HasPrefix(templateStr, "#jinja2:") {
-		templateStr, opts = blockHeader(templateStr, opts)
-		ctx = WithBlockOptions(ctx, opts.trim, opts.lstrip)
+		var err error
+		templateStr, opts, err = blockHeader(templateStr, opts)
+		if err != nil {
+			return "", err
+		}
 	}
 	// Jinja drops one newline at the end of a template, and Ansible then adds
 	// what the result lacks of the newlines the template ended with: one lost
@@ -205,14 +208,12 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	if err != nil {
 		return "", err
 	}
-	out, err := e.renderBlocks(ctx, source, variables, opts)
+	renderer := blockRenderer{Engine: e, blockOptions: opts, literals: literals}
+	out, err := renderer.renderBlocks(ctx, source, variables)
 	if err != nil {
 		return "", err
 	}
-	for i, literal := range literals {
-		out = strings.ReplaceAll(out, fmt.Sprintf("\x02%d\x02", i), literal)
-	}
-	if out != "" || hasTopLevelExpression(source) {
+	if out != "" || renderer.printed && (!opts.trim || hasTopLevelExpression(source)) {
 		if missing := endNewlines(templateStr) - endNewlines(out); missing > 0 {
 			out += strings.Repeat("\n", missing)
 		}
@@ -255,17 +256,26 @@ func hasTopLevelExpression(text string) bool {
 	return false
 }
 
-func (e *Engine) renderBlocks(ctx context.Context, templateStr string, variables map[string]interface{}, opts blockOptions) (string, error) {
+// Loop bodies share the source literals and record whether a selected
+// expression printed a value, even an empty string.
+type blockRenderer struct {
+	*Engine
+	blockOptions
+	literals []string
+	printed  bool
+}
+
+func (e *blockRenderer) renderBlocks(ctx context.Context, templateStr string, variables map[string]interface{}) (string, error) {
 	// lstrip_blocks: spaces and tabs before a block tag at the start of a
 	// line go; {%+ keeps them
-	if opts.lstrip {
+	if e.lstrip {
 		templateStr = leadingBlockSpace.ReplaceAllString(templateStr, "$1")
 	}
 	templateStr = strings.ReplaceAll(templateStr, "{%+", "{%")
 	// Jinja whitespace control: {%- / {{- strip before, -%} / -}} after
 	templateStr = trimBefore.ReplaceAllString(templateStr, "$1")
 	templateStr = trimAfter.ReplaceAllString(templateStr, "$1")
-	templateStr, variables, err := selectBlocks(templateStr, variables, opts.trim)
+	templateStr, variables, err := selectBlocks(templateStr, variables, e.trim)
 	if err != nil {
 		return "", err
 	}
@@ -275,16 +285,17 @@ func (e *Engine) renderBlocks(ctx context.Context, templateStr string, variables
 	}
 	// trim_blocks (on by default, as in Ansible's template module): no
 	// newline after a block tag
-	if opts.trim {
+	if e.trim {
 		templateStr = blockTagNewline.ReplaceAllString(templateStr, "$1")
 	}
+	e.printed = e.printed || strings.Contains(templateStr, "{{")
 	templateStr, values, exprErr := evalBlocks(ctx, templateStr, variables)
 	var failure *expression.EntryError
 	if errors.As(exprErr, &failure) {
 		return "", exprErr
 	}
 	if !strings.Contains(templateStr, "{{") && !strings.Contains(templateStr, "{%") {
-		return restoreLoops(restoreBlocks(templateStr, values), loops), nil
+		return insertValues(templateStr, values, loops, e.literals), nil
 	}
 
 	// Convert Jinja2-style syntax to Go template syntax
@@ -293,6 +304,10 @@ func (e *Engine) renderBlocks(ctx context.Context, templateStr string, variables
 		return "", fmt.Errorf("failed to convert template syntax: %w", err)
 	}
 
+	// Put raw text and comments in the source before Go executes expressions.
+	for i, literal := range e.literals {
+		converted = strings.ReplaceAll(converted, fmt.Sprintf("\x02%d\x02", i), "{{"+strconv.Quote(literal)+"}}")
+	}
 	// Get or parse template from cache
 	tmpl, cached := e.templateCache.Get(ctx, converted)
 	if !cached {
@@ -331,7 +346,7 @@ func (e *Engine) renderBlocks(ctx context.Context, templateStr string, variables
 	if strings.Contains(out, noValue) && !strings.Contains(templateStr, noValue) {
 		return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
 	}
-	return restoreLoops(restoreBlocks(out, values), loops), nil
+	return insertValues(out, values, loops, nil), nil
 }
 
 const noValue = "<no value>"
@@ -622,11 +637,21 @@ func wrappedInParens(expr string) (string, bool) {
 	return expr[1 : len(expr)-1], depth == 0
 }
 
-func restoreBlocks(text string, values []string) string {
-	for i, v := range values {
-		text = strings.Replace(text, fmt.Sprintf("\x00%d\x00", i), v, 1)
+// Replace in one pass so inserted bytes are never scanned for markers.
+var valueMarker = regexp.MustCompile("\x00[0-9]+\x00|\x01[0-9]+\x01|\x02[0-9]+\x02")
+
+func insertValues(text string, values, loops, literals []string) string {
+	if len(values)+len(loops)+len(literals) == 0 {
+		return text
 	}
-	return text
+	return valueMarker.ReplaceAllStringFunc(text, func(mark string) string {
+		group := [3][]string{values, loops, literals}[mark[0]]
+		i, err := strconv.Atoi(mark[1 : len(mark)-1])
+		if err != nil || i >= len(group) {
+			return mark
+		}
+		return group[i]
+	})
 }
 
 // formatValue prints scalars as Go does and lists and maps as JSON

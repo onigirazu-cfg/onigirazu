@@ -128,7 +128,7 @@ type ExecutionEngine struct {
 	factsMu   sync.RWMutex
 	// host -> variables set at run time by register and set_fact
 	hostVars    map[string]map[string]interface{}
-	setFactKeys map[string]map[string]bool // host -> set_fact key -> cacheable
+	setFactKeys map[string]map[string]bool // host -> set_fact key -> present
 	mutex       sync.RWMutex
 
 	// Statistics
@@ -753,6 +753,7 @@ func (e *ExecutionEngine) executePlay(ctx context.Context, play *types.Play) (*t
 	e.assignKeys(play.PreTasks, playScope+"/pre_tasks")
 	e.assignKeys(play.Tasks, playScope+"/tasks")
 	e.assignKeys(play.PostTasks, playScope+"/post_tasks")
+	e.assignKeys(play.HealthCheck, playScope+"/health_check")
 	e.assignKeys(play.Handlers, playScope+"/handlers")
 	for _, role := range play.RoleObjects {
 		if role != nil {
@@ -1318,6 +1319,7 @@ func (e *ExecutionEngine) executeTaskParallel(ctx context.Context, task *types.T
 		// Check for context cancellation before submitting new tasks
 		select {
 		case <-ctx.Done():
+			wg.Wait()
 			e.logger.Debug("Parallel task execution canceled: %v", ctx.Err())
 			return fmt.Errorf("task execution canceled: %w", ctx.Err())
 		default:
@@ -1398,6 +1400,9 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 	}
 
+	if task.IncludeError != nil {
+		return failed(task.IncludeError)
+	}
 	if task.Module == "include_role" || task.Module == "include_tasks" {
 		return failed(fmt.Errorf("%s: dynamic include targets are unsupported", task.Module))
 	}
@@ -1868,7 +1873,7 @@ func (e *ExecutionEngine) finishTask(ctx context.Context, task *types.Task, host
 					value = includedDefinition{value}
 				}
 				if task.Module == "set_fact" {
-					e.storeTaskVar(ctx, owner, key, value, true, cacheable)
+					e.storeTaskVar(ctx, owner, key, value, true)
 				} else {
 					e.setTaskVar(ctx, owner, key, value)
 				}
@@ -2874,10 +2879,10 @@ func (e *ExecutionEngine) setHostVar(host, key string, value interface{}) {
 }
 
 func (e *ExecutionEngine) setTaskVar(ctx context.Context, host, key string, value any) {
-	e.storeTaskVar(ctx, host, key, value, false, false)
+	e.storeTaskVar(ctx, host, key, value, false)
 }
 
-func (e *ExecutionEngine) storeTaskVar(ctx context.Context, host, key string, value any, isFact, cacheable bool) {
+func (e *ExecutionEngine) storeTaskVar(ctx context.Context, host, key string, value any, isFact bool) {
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	if view, ok := ctx.Value(inventoryKey{}).(*taskInventory); ok {
@@ -2893,7 +2898,7 @@ func (e *ExecutionEngine) storeTaskVar(ctx context.Context, host, key string, va
 		if e.setFactKeys[host] == nil {
 			e.setFactKeys[host] = map[string]bool{}
 		}
-		e.setFactKeys[host][key] = cacheable
+		e.setFactKeys[host][key] = true
 	} else {
 		delete(e.setFactKeys[host], key)
 	}
@@ -3027,7 +3032,11 @@ func (e *ExecutionEngine) layerHostVariables(host *types.Host, variables map[str
 			vars[k] = v
 		}
 	}
-	for _, m := range []map[string]interface{}{e.playVariables, scope.vars, scope.params, hostVars, e.extraVars} {
+	// Inventory snapshots keep inventory precedence over play variables.
+	if view == nil {
+		maps.Copy(vars, e.playVariables)
+	}
+	for _, m := range []map[string]interface{}{scope.vars, scope.params, hostVars, e.extraVars} {
 		for k, v := range m {
 			if d, ok := v.(includedDefinition); ok {
 				v = d.value

@@ -905,3 +905,35 @@ func TestArchiveParentMode(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveExcludeAttributes(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"keep", "skip"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := filepath.Join(root, "a.tar")
+	if err := exec.Command("tar", "-cf", archive, "-C", root, "keep", "skip").Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, existing := range []bool{false, true} {
+		dest := t.TempDir()
+		path := filepath.Join(dest, "skip")
+		if existing {
+			if err := os.WriteFile(path, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := map[string]any{"src": archive, "dest": dest, "mode": "0711", "extra_opts": []any{"--exclude=skip"}}
+		r, err := NewUnarchiveModule().Execute(t.Context(), types.Host{Address: "localhost"}, args)
+		if err != nil || !r.Success {
+			t.Errorf("%v %s", err, r.Error)
+		}
+		if existing {
+			if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
+				t.Errorf("excluded: %v %v", st, err)
+			}
+		}
+	}
+}

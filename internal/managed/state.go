@@ -50,8 +50,9 @@ type Record struct {
 	TaskName string                 `json:"task_name,omitempty"`
 	Origin   string                 `json:"origin"`
 	Before   map[string]interface{} `json:"before,omitempty"`
-	// TargetKnown distinguishes captures made before delegate tracking.
-	TargetKnown    bool      `json:"target_known,omitempty"`
+	// Delegated stays true even if a direct task also claims this resource.
+	Delegated      bool      `json:"delegated,omitempty"`
+	TargetKnown    bool      `json:"target_known,omitempty"` // Captured after delegate tracking was introduced.
 	PreventDestroy bool      `json:"prevent_destroy,omitempty"`
 	FirstApplied   time.Time `json:"first_applied"`
 	LastApplied    time.Time `json:"last_applied"`
@@ -177,7 +178,10 @@ func (s *State) Find(host, typ, id string) *Record {
 	if len(s.index) != len(s.Resources) {
 		s.index = make(map[string]*Record, len(s.Resources))
 		for _, r := range s.Resources {
-			s.index[recordKey(r.Host, r.Type, r.ID)] = r
+			k := recordKey(r.Host, r.Type, r.ID)
+			if prev := s.index[k]; prev == nil || r.FirstApplied.Before(prev.FirstApplied) {
+				s.index[k] = r
+			}
 		}
 	}
 	return s.index[recordKey(host, typ, id)]
@@ -289,6 +293,7 @@ func (s *State) indexRecords() {
 			if r.FirstApplied.Before(prev.FirstApplied) {
 				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
 			}
+			prev.Delegated = prev.Delegated || r.Delegated
 			prev.PreventDestroy = prev.PreventDestroy || r.PreventDestroy
 			continue
 		}
@@ -365,7 +370,11 @@ func (s *State) Update(run Run) []*Record {
 		}
 		if why := held.reason(r); why != "" {
 			if run.Complete && (hr == nil || !hr.claimed[recordKey("", r.Type, r.ID)]) {
-				run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, a task that could manage it did not complete (%s)", r.Type, r.ID, r.Host, why))
+				reason := "a task that could manage it did not complete"
+				if r.Delegated && held.delegateReason(r.Type) == why {
+					reason = "a delegated task could still manage it"
+				}
+				run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, %s (%s)", r.Type, r.ID, r.Host, reason, why))
 			}
 			continue
 		}
@@ -383,7 +392,7 @@ func (s *State) Update(run Run) []*Record {
 		if len(r.Tasks) == 0 {
 			// Older versions recorded delegates under the inventory host.
 			// Never undo an unconfirmed capture on the wrong machine.
-			if !r.TargetKnown && run.hasDelegate(r.Type) {
+			if !r.TargetKnown && held.delegateReason(r.Type) != "" {
 				r.PreventDestroy = true
 			}
 			orphans = append(orphans, r)
@@ -421,6 +430,7 @@ func keepClaim(key string, r *Record, hr *hostRun, scopes Scopes) bool {
 }
 
 type claim struct {
+	delegated bool
 	key, task string
 	res       types.ManagedResource
 }
@@ -454,7 +464,7 @@ func (hr *hostRun) add(t types.TaskResult) {
 		}
 		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
 		hr.claimed[recordKey("", res.Type, res.ID)] = true
-		hr.claims = append(hr.claims, claim{key: t.TaskKey, task: t.TaskName, res: res})
+		hr.claims = append(hr.claims, claim{delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
 	}
 }
 
@@ -473,6 +483,7 @@ func (s *State) claim(host string, c claim, now time.Time) {
 	if !slices.Contains(r.Tasks, c.key) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
+	r.Delegated = r.Delegated || c.delegated
 	r.TargetKnown = true
 	r.TaskName = c.task
 	r.LastApplied = now

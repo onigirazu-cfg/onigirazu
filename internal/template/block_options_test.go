@@ -81,3 +81,26 @@ func TestLiteralIndentation(t *testing.T) {
 		assert.Equal(t, tc.want, got, tc.in)
 	}
 }
+
+func TestEmptyBlockValueNewline(t *testing.T) {
+	for _, src := range []string{`{% if true %}{{ "" }}{% endif %}`, `{% for x in [""] %}{{ x }}{% endfor %}`} {
+		got, err := NewEngine().Render(WithBlockOptions(t.Context(), false, false), src+"\n", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "\n", got)
+		got, err = NewEngine().Render(t.Context(), src+"\n", nil)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	}
+}
+
+func TestCommentValueBytes(t *testing.T) {
+	const value = "\x020\x02"
+	got, err := NewEngine().Render(t.Context(), "{{ value }}{# c #}", map[string]any{"value": value})
+	require.NoError(t, err)
+	require.Equal(t, value, got)
+}
+
+func TestMalformedInlineHeader(t *testing.T) {
+	_, err := NewEngine().RenderTaskArgs(t.Context(), map[string]any{"content": "#jinja2: broken\nbody"}, nil)
+	require.Error(t, err)
+}

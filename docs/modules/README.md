@@ -329,7 +329,7 @@ Directories, as in Ansible: `src: dir/` copies the directory's contents into `de
 directory itself (`dest/dir/...`); `mode`, `owner` and `group` apply to every file, empty directories are
 skipped, and the result has `files` and how many changed. A file copied to a `dest` ending in `/` or to an
 existing directory keeps its name in there. `content` with a `dest` ending in `/` fails. A missing parent
-directory of `dest` is created (Ansible fails there for single files). New directories use `directory_mode` or the host umask, the requested owner and group, and the SELinux settings described under `file`. Existing parents keep their attributes. `remote_src` copies single files only.
+directory of `dest` is created (Ansible fails there for single files). New directories use `directory_mode` (for example, `0750` or `"0750"`) or the host umask, the requested owner and group, and the SELinux settings described under `file`. Existing parents keep their attributes. `remote_src` copies single files only.
 
 #### Example
 
@@ -465,7 +465,7 @@ Render a Jinja2 template on the control machine and write it to the host.
 
 In templates, task arguments and variable values, `{# ... #}` removes a comment without evaluating its contents. Comments can span lines. In a bare condition, quoted comment markers are literal text. Use `{% raw %}` and `{% endraw %}` around literal text such as `${#array[@]}`. An unclosed comment is an error.
 
-`{#-` and `-#}` strip adjacent whitespace. `{#+` preserves indentation and `+#}` preserves the following newline. A first line such as `#jinja2: lstrip_blocks: True, trim_blocks: False` overrides the block options.
+`{#-` and `-#}` strip adjacent whitespace. `{#+` preserves indentation and `+#}` preserves the following newline. A first line such as `#jinja2: lstrip_blocks: True, trim_blocks: False` overrides the block options. A malformed header fails the task, including in inline `copy` content.
 
 The renderer restores missing final newlines after a block or expression. For example, `"{{ value }}\n"` ends in one newline when the value has none or already ends in one. Extra newlines in the value are preserved. A list or mapping stays native only when the expression fills the entire argument.
 
@@ -976,7 +976,8 @@ Extract a tar (any compression tar understands) or zip archive into an existing 
 | `list_files` | boolean | `false` | Return the archive's members in `files` |
 
 The task is `ok` when every member of the archive already exists in `dest`; otherwise
-the archive is extracted over it. Zip archives need `unzip` on the host.
+the archive is extracted over it. Tar members excluded by `--exclude` in `extra_opts` are left out of
+the existence check and attribute changes. Zip archives need `unzip` on the host.
 
 ```yaml
 - name: Install the app
@@ -2340,7 +2341,7 @@ Put the host into a group named by `key` for the rest of the run (created when m
 
 ### set_fact
 
-Set variables for the current host for the rest of the run. Values keep their types. With `cacheable: true`, the facts also appear in `ansible_facts` and can be removed with `meta: clear_facts` during the run.
+Set variables for the current host for the rest of the run. Values keep their types. With `cacheable: true`, the facts also appear in `ansible_facts`. Running `meta: clear_facts` clears the cached copy and keeps the variable for the rest of the run.
 
 #### Example
 
@@ -2509,7 +2510,7 @@ Engine actions.
 | Action | Effect |
 |--------|--------|
 | `flush_handlers` | Run notified handlers now |
-| `clear_facts` | Clear gathered and cacheable facts for the host. Ordinary `set_fact` values and registered results remain. |
+| `clear_facts` | Clear gathered and cacheable facts for the host. All `set_fact` variables and registered results remain for this run. |
 | `end_host` | Stop the play for this host |
 | `end_play` | Stop the play for all hosts |
 | `noop`, `clear_host_errors`, `refresh_inventory`, `reset_connection` | Accepted, no effect |

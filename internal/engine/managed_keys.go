@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -47,7 +48,11 @@ func (e *ExecutionEngine) ManagedScopes() ManagedScopes {
 	for k, v := range e.keptFor {
 		keptFor[k] = append([]string(nil), v...)
 	}
-	return ManagedScopes{Declarations: e.declarations, Keys: keys, Kept: append([]string(nil), e.keptScopes...), KeptFor: keptFor, Hosts: hosts,
+	declarations := slices.Clone(e.declarations)
+	for i := range declarations {
+		declarations[i].Pending = maps.Clone(declarations[i].Pending)
+	}
+	return ManagedScopes{Declarations: declarations, Keys: keys, Kept: append([]string(nil), e.keptScopes...), KeptFor: keptFor, Hosts: hosts,
 		AllPlays: e.playsTotal > 0 && e.playsTargeted == e.playsTotal}
 }
 
@@ -167,6 +172,8 @@ func (e *ExecutionEngine) SetAdopt(adopt bool) {
 }
 
 func (e *ExecutionEngine) declare(key, module, delegate string) int {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
 	pending := make(map[string]bool, len(e.playHosts))
 	for _, host := range e.playHosts {
 		pending[host] = true

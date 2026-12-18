@@ -110,6 +110,18 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	if zip {
 		list = "unzip -Z1 " + qa + " 2>/dev/null"
 	}
+	// Ask tar to apply its own exclusion patterns to both listings.
+	opts := stringList(args["extra_opts"])
+	if !zip {
+		for i, opt := range opts {
+			if strings.HasPrefix(opt, "--exclude=") || opt == "--exclude" && i+1 < len(opts) {
+				if opt == "--exclude" {
+					opt += "=" + opts[i+1]
+				}
+				list += " " + shellQuote(opt)
+			}
+		}
+	}
 	out, err := runShellOnHost(ctx, host, args, list)
 	if err != nil {
 		return fail(fmt.Sprintf("failed to read the archive %s: %v", src, err))
@@ -137,7 +149,7 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	if zip {
 		extract = fmt.Sprintf("unzip -o -q %s -d %s", qa, shellQuote(dest))
 	}
-	for _, opt := range stringList(args["extra_opts"]) {
+	for _, opt := range opts {
 		extract += " " + shellQuote(opt)
 	}
 	if _, err := runShellOnHost(ctx, host, args, extract); err != nil {
