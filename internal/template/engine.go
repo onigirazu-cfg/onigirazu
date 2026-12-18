@@ -47,7 +47,13 @@ func init() {
 func NewEngine() *Engine {
 	engine := &Engine{
 		funcMap: template.FuncMap{
-			"default":   defaultFunc,
+			"default": defaultFunc,
+			"requireDefined": func(v any) (any, error) {
+				if v == nil {
+					return nil, expression.ErrUndefined
+				}
+				return v, nil
+			},
 			"index":     expression.TemplateIndex,
 			"operand":   expression.TemplateOperand,
 			"receiver":  expression.TemplateReceiver,
@@ -337,19 +343,14 @@ func (e *blockRenderer) renderBlocks(ctx context.Context, templateStr string, va
 		if exprErr != nil {
 			return "", exprErr
 		}
+		if errors.Is(err, expression.ErrUndefined) {
+			return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
+		}
 		return "", fmt.Errorf("failed to execute template: %w", err)
 	}
 
-	// Go templates print a missing variable as "<no value>"; treat it as an
-	// error, as Jinja does. default(...) and "is defined" still work.
-	out := buf.String()
-	if strings.Contains(out, noValue) && !strings.Contains(templateStr, noValue) {
-		return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
-	}
-	return insertValues(out, values, loops, nil), nil
+	return insertValues(buf.String(), values, loops, nil), nil
 }
-
-const noValue = "<no value>"
 
 // Keep offsets into the original source while hiding delimiters inside
 // expressions and quoted statement arguments from the control-tag regexes.
@@ -473,6 +474,14 @@ func indexFields(node parse.Node) {
 		indexFields(n.ElseList)
 	case *parse.ActionNode:
 		indexFields(n.Pipe)
+		// Check only printed values, before Go turns nil into "<no value>".
+		// Literal text and assignments must pass through unchanged.
+		if len(n.Pipe.Decl) == 0 {
+			n.Pipe.Cmds = append(n.Pipe.Cmds, &parse.CommandNode{
+				NodeType: parse.NodeCommand, Pos: n.Pos,
+				Args: []parse.Node{parse.NewIdentifier("requireDefined").SetPos(n.Pos)},
+			})
+		}
 	case *parse.ChainNode:
 		indexFields(n.Node)
 	case *parse.TemplateNode:

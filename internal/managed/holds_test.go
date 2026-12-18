@@ -158,3 +158,37 @@ func TestLegacyCaptureTie(t *testing.T) {
 	require.Equal(t, ActionRestore, orphans[0].Action())
 	require.Equal(t, "original", orphans[0].Before["content"])
 }
+
+func TestClaimAcrossHostKeys(t *testing.T) {
+	for _, old := range []string{"", "localhost"} {
+		s := &State{}
+		write := task("writer", fileRes("/dir/./x", "absent"))
+		write.Module, write.Delegate = "copy", old
+		s.Update(run(true, nil, nil, write))
+		write = task("writer", fileRes("/dir/x", "file"))
+		write.Module = "copy"
+		if old == "" {
+			write.Delegate = "localhost"
+		}
+		r := run(true, nil, nil, write)
+		r.AllHosts, r.Scopes.AllPlays = true, true
+		r.Scopes.Hosts = map[string]bool{"h": true}
+		require.Empty(t, s.Update(r))
+	}
+}
+
+func TestLegacyCreatedCaptureTie(t *testing.T) {
+	for _, createdFirst := range []bool{false, true} {
+		created := &Record{Host: "h", Type: "file", ID: "owned", Origin: OriginCreated, Before: map[string]any{"kind": "absent"}}
+		adopted := &Record{Host: "h", Type: "file", ID: "./owned", Origin: OriginAdopted, Before: map[string]any{"kind": "file"}}
+		s := &State{Resources: []*Record{adopted, created}}
+		if createdFirst {
+			s.Resources[0], s.Resources[1] = created, adopted
+		}
+		require.Same(t, created, s.Find("h", "file", "owned"))
+		orphans := s.Update(run(true, nil, nil))
+		require.Len(t, orphans, 1)
+		require.Equal(t, ActionDestroy, orphans[0].Action())
+		require.Equal(t, "absent", orphans[0].Before["kind"])
+	}
+}

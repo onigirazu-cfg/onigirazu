@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,6 +173,15 @@ func (s *State) sort() {
 	})
 }
 
+// Captures from one apply share a timestamp. An absent file predates
+// the copy another spelling of the path found in that same run.
+func (r *Record) earlierCapture(prev *Record) bool {
+	if !r.FirstApplied.Equal(prev.FirstApplied) {
+		return r.FirstApplied.Before(prev.FirstApplied)
+	}
+	return r.Type == "file" && r.Before["kind"] == "absent" && prev.Origin == OriginAdopted
+}
+
 // Find returns the record of host/type/id
 func (s *State) Find(host, typ, id string) *Record {
 	// a map, not a scan: a run claims every resource of every host
@@ -179,7 +189,7 @@ func (s *State) Find(host, typ, id string) *Record {
 		s.index = make(map[string]*Record, len(s.Resources))
 		for _, r := range s.Resources {
 			k := recordKey(r.Host, r.Type, r.ID)
-			if prev := s.index[k]; prev == nil || r.FirstApplied.Before(prev.FirstApplied) {
+			if prev := s.index[k]; prev == nil || r.earlierCapture(prev) {
 				s.index[k] = r
 			}
 		}
@@ -290,7 +300,7 @@ func (s *State) indexRecords() {
 					prev.Tasks = append(prev.Tasks, task)
 				}
 			}
-			if r.FirstApplied.Before(prev.FirstApplied) {
+			if r.earlierCapture(prev) {
 				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
 			}
 			prev.Delegated = prev.Delegated || r.Delegated
@@ -345,7 +355,9 @@ func (s *State) Update(run Run) []*Record {
 			}
 		}
 	}
+	claimed := map[string]bool{}
 	for host, hr := range hosts {
+		maps.Copy(claimed, hr.claimed)
 		for _, d := range hr.claims {
 			if run.Adopt && originOf(d.res) != OriginAdopted {
 				continue
@@ -389,7 +401,8 @@ func (s *State) Update(run Run) []*Record {
 			}
 			r.Tasks = kept
 		}
-		if len(r.Tasks) == 0 {
+		// Different inventory and delegate keys can name the same machine.
+		if len(r.Tasks) == 0 && !claimed[recordKey("", r.Type, r.ID)] {
 			// Older versions recorded delegates under the inventory host.
 			// Never undo an unconfirmed capture on the wrong machine.
 			if !r.TargetKnown && held.delegateReason(r.Type) != "" {

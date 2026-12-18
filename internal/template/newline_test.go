@@ -40,7 +40,7 @@ func TestTrailingNewlines(t *testing.T) {
 		{"{% for i in [1] %}\n{{ i }}\n{% endfor %}", "1\n"},
 		{"a\n\n{{ '' }}\n", "a\n\n"},
 	} {
-		got, err := NewEngine().Render(context.Background(), c.in, vars)
+		got, err := NewEngine().Render(WithFileText(context.Background()), c.in, vars)
 		require.NoError(t, err, "%q", c.in)
 		assert.Equal(t, c.want, got, "%q", c.in)
 	}

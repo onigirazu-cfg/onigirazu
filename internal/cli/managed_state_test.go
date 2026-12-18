@@ -86,17 +86,18 @@ func TestDestroyOrphansOfUntargetedHost(t *testing.T) {
 	log := logger.NewWithWriter(false, io.Discard)
 	store := managed.NewFileStore(filepath.Join(t.TempDir(), "site.yml"))
 	res := types.ManagedResource{Type: "file", ID: "/a", Before: map[string]interface{}{"path": "/a", "kind": "absent"}}
+	shared := types.ManagedResource{Type: "file", ID: "/shared", Before: map[string]any{"path": "/shared", "kind": "absent"}}
 	both := &types.PlaybookResult{Plays: []types.PlayResult{{Hosts: []types.HostResult{
-		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
-		{Host: "old", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
-		{Host: "gone", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
+		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{shared}}}},
+		{Host: "old", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res, shared}}}},
+		{Host: "gone", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res, shared}}}},
 	}}}}
 	scopes := engine.ManagedScopes{Keys: map[string]bool{"p/a": true}, Hosts: map[string]bool{"web": true, "old": true, "gone": true}, AllPlays: true}
 	updateManagedState(context.Background(), store, both, scopes, true, true, false, false, log)
 
 	// the play matches only web now; "gone" left the inventory too
 	one := &types.PlaybookResult{Plays: []types.PlayResult{{Hosts: []types.HostResult{
-		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
+		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{shared}}}},
 	}}}}
 	scopes.Hosts = map[string]bool{"web": true}
 	// with --limit nothing is untargeted
@@ -115,6 +116,9 @@ func TestDestroyOrphansOfUntargetedHost(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, st.Find("gone", "file", "/a"))
 	assert.Nil(t, st.Find("old", "file", "/a"))
+	// Only /a is eligible for cleanup. Web still claims /shared.
+	assert.NotNil(t, st.Find("old", "file", "/shared"))
+	assert.NotNil(t, st.Find("gone", "file", "/shared"))
 }
 
 func TestDestroyOrphansMasksRegisteredSecret(t *testing.T) {

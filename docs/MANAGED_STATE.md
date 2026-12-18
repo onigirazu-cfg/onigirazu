@@ -48,6 +48,11 @@ A delegated task claims resources on its `delegate_to` host. If two inventory ho
 same file there, removing one task leaves the other claim in place. Tasks in `health_check`
 claim resources just like ordinary tasks. Moving a task there preserves its output.
 
+If any task claims a resource during a run, apply will neither remove nor restore a
+resource of the same type and ID on another host during that run. This protects a file
+when you add or remove `delegate_to`. It can also leave a stale record or keep a file
+at the same path on a different machine.
+
 Two delegate names can refer to the same machine. While any task delegates work in a
 resource family, apply keeps earlier delegated resources in that family across all delegate
 names. This also applies when the task succeeds. An unresolved delegated action protects
@@ -57,6 +62,9 @@ delegation is gone.
 File names such as
 `/etc/./app.conf` and `/etc/app.conf` refer to one record. A path containing a `..` component
 keeps its original spelling because the preceding directory might be a symlink.
+When older state records the same file twice, the earliest capture wins. If the times
+match, a capture showing that the file was absent takes precedence over an adopted
+file. Other ties keep the first entry in the state file.
 
 ## Orphans
 

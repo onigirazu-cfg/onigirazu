@@ -2,7 +2,9 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -500,6 +502,13 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 		}
 		included, err := p.loadIncludedTasks(ctx, path)
 		if err != nil {
+			// A role or enclosing block may still skip this include.
+			var pathErr *fs.PathError
+			if !task.IncludeStatic && !expression.HasTemplate(task.Include) && errors.As(err, &pathErr) {
+				task.Module, task.IncludeError = "include_tasks", err
+				out = append(out, task)
+				continue
+			}
 			return nil, err
 		}
 		included, err = p.expandIncludes(ctx, included, filepath.Dir(path), depth+1)

@@ -104,3 +104,12 @@ func TestMalformedInlineHeader(t *testing.T) {
 	_, err := NewEngine().RenderTaskArgs(t.Context(), map[string]any{"content": "#jinja2: broken\nbody"}, nil)
 	require.Error(t, err)
 }
+
+func TestRawNoValueGoTemplate(t *testing.T) {
+	const src = "{% raw %}<no value>{% endraw %}{{ .x }}"
+	got, err := NewEngine().Render(t.Context(), src, map[string]any{"x": "value"})
+	require.NoError(t, err)
+	require.Equal(t, "<no value>value", got)
+	_, err = NewEngine().Render(t.Context(), src, nil)
+	require.Error(t, err)
+}

@@ -2571,8 +2571,7 @@ func (e *ExecutionEngine) executeRole(ctx context.Context, role *types.Role, hos
 	if len(role.Tasks) > 0 {
 		e.logger.Debug("Executing %d main tasks for role '%s'", len(role.Tasks), role.Name)
 		if err := e.executeTaskListWithRetry(ctx, role.Tasks, hosts, roleVars, playResult); err != nil {
-			e.logger.Warn("Role main tasks failed: %v", err)
-			// Continue to handlers even if tasks fail
+			return fmt.Errorf("role main tasks failed: %w", err)
 		}
 	}
 
@@ -3017,9 +3016,6 @@ func (e *ExecutionEngine) layerHostVariables(host *types.Host, variables map[str
 	if withFacts {
 		vars["ansible_facts"] = map[string]any{}
 	}
-	if view == nil {
-		e.addMagicVars(vars)
-	}
 	if _, ok := vars["onigirazu_hostname"]; withFacts && !ok {
 		vars["onigirazu_hostname"] = host.Name
 	}
@@ -3035,6 +3031,7 @@ func (e *ExecutionEngine) layerHostVariables(host *types.Host, variables map[str
 	// Inventory snapshots keep inventory precedence over play variables.
 	if view == nil {
 		maps.Copy(vars, e.playVariables)
+		e.addMagicVars(vars)
 	}
 	for _, m := range []map[string]interface{}{scope.vars, scope.params, hostVars, e.extraVars} {
 		for k, v := range m {

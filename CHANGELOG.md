@@ -25,12 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Adding or removing `delegate_to` no longer undoes a task's work. A claim on any host prevents cleanup of the same resource on other hosts during that run.
 - Changing a delegate alias keeps resources on earlier delegate targets while any task still delegates that kind of work.
 - A skipped include protects resources on all hosts because its tasks could delegate anywhere.
 - Interrupting a parallel run waits for active tasks before saving managed state.
 - Tasks in `health_check` claim resources, so moving a task there keeps its output.
-- When older state lists one file twice with the same capture time, restoration uses the first entry.
-- Skipping an `include_role` no longer fails on a missing task file in a dependency.
+- When older state lists a file as both created and adopted at the same time, cleanup uses the created entry. Other ties keep the first entry.
+- Missing files in literal `include_tasks` only fail when the include runs, even in a role dependency.
+- Play variables no longer override `ansible_play_batch` or `ansible_play_hosts_all`.
+- Go templates preserve literal `<no value>` in raw blocks.
+- `unarchive` preserves spaces in member names when setting ownership and permissions.
 - Tasks tagged `always` still run when another tag on the task appears in `--skip-tags`, including alongside `all`.
 - `unarchive` leaves files excluded by tar’s `--exclude` alone when applying ownership and permissions.
 - `copy` reads an unquoted `directory_mode` such as `0750` as an octal mode.

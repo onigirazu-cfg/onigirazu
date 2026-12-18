@@ -219,7 +219,7 @@ func uploadArchive(ctx context.Context, host types.Host, args map[string]interfa
 func archiveMembers(listing string) []string {
 	var members []string
 	for _, line := range strings.Split(listing, "\n") {
-		line = strings.TrimPrefix(strings.TrimSpace(line), "./")
+		line = strings.TrimPrefix(line, "./")
 		line = strings.TrimSuffix(line, "/")
 		if line != "" && line != "." {
 			members = append(members, line)

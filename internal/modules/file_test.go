@@ -882,15 +882,16 @@ func TestNewParentAttributes(t *testing.T) {
 
 func TestArchiveParentMode(t *testing.T) {
 	root := t.TempDir()
-	data := filepath.Join(root, "top", "file")
-	if err := os.Mkdir(filepath.Dir(data), 0755); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "top"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(data, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"file", "space "} {
+		if err := os.WriteFile(filepath.Join(root, "top", name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	archive := filepath.Join(root, "a.tar")
-	if err := exec.Command("tar", "-cf", archive, "-C", root, "top/file").Run(); err != nil {
+	if err := exec.Command("tar", "-cf", archive, "-C", root, "top/file", "top/space ").Run(); err != nil {
 		t.Fatal(err)
 	}
 	dest := t.TempDir()
@@ -899,7 +900,7 @@ func TestArchiveParentMode(t *testing.T) {
 	if err != nil || !r.Success {
 		t.Fatalf("%v %s", err, r.Error)
 	}
-	for _, name := range []string{"top", "top/file"} {
+	for _, name := range []string{"top", "top/file", "top/space "} {
 		if st, err := os.Stat(filepath.Join(dest, name)); err != nil || st.Mode().Perm() != 0711 {
 			t.Errorf("%s: %v %v", name, st, err)
 		}

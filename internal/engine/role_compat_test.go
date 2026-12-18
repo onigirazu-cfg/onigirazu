@@ -307,3 +307,43 @@ func TestHealthCheckOwnership(t *testing.T) {
 	require.Len(t, check.Resources, 1)
 	require.Equal(t, dest, check.Resources[0].ID)
 }
+
+func TestPlayMagicPrecedence(t *testing.T) {
+	e, _ := roleTestEngine(t)
+	play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
+  gather_facts: false
+  vars: {ansible_play_batch: [wrong], ansible_play_hosts_all: [wrong]}
+  tasks:
+    - set_fact: {seen: "{{ ansible_play_batch | first }} {{ ansible_play_hosts_all | first }}"}`})
+	_, err := e.executePlay(t.Context(), play)
+	require.NoError(t, err)
+	require.Equal(t, "u24 u24", e.getHostVar("u24", "seen"))
+}
+
+func TestStaticDependencyInclude(t *testing.T) {
+	for _, tc := range []struct {
+		parent, dep string
+		wantErr     bool
+	}{
+		{"true", "false", false}, {"false", "true", false}, {"true", "true", true},
+	} {
+		e, _ := roleTestEngine(t)
+		play := parseRolePlay(t, e, map[string]string{
+			"play.yml": `- hosts: all
+  gather_facts: false
+  roles:
+    - role: parent
+      when: ` + tc.parent,
+			"roles/parent/meta/main.yml":  "dependencies: [dep]",
+			"roles/parent/tasks/main.yml": "- set_fact: {ran: true}",
+			"roles/dep/tasks/main.yml":    "- include_tasks: missing.yml\n  when: " + tc.dep,
+		})
+		_, err := e.executePlay(t.Context(), play)
+		if tc.wantErr {
+			require.ErrorContains(t, err, "missing.yml")
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.parent == "true", e.getHostVar("u24", "ran") == true)
+	}
+}
