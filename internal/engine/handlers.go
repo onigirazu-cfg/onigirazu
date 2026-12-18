@@ -255,6 +255,9 @@ func (e *ExecutionEngine) runIncludedRole(ctx context.Context, task *types.Task,
 	if len(targets) == 0 {
 		return whenErr
 	}
+	for _, h := range targets {
+		e.reached(task, h.Name)
+	}
 	parent := e.scope
 	e.scope = task.Key
 	defer func() { e.scope = parent }()

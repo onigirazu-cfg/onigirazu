@@ -1,0 +1,122 @@
+package managed
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
+)
+
+func TestFileIdentity(t *testing.T) {
+	s := &State{}
+	s.Update(run(true, nil, nil, task("old", fileRes("/dir/file", "absent"))))
+	require.Empty(t, s.Update(run(true, nil, nil, task("new", fileRes("/dir/./file", "file")))))
+	require.Len(t, s.Resources, 1)
+	require.Equal(t, OriginCreated, s.Find("h", "file", "/dir/./file").Origin)
+	require.Nil(t, s.Find("h", "file", "/dir/link/../file"))
+}
+
+func TestMaskedFailure(t *testing.T) {
+	s := &State{}
+	s.Update(run(true, nil, nil, task("old", fileRes("/x", "absent"))))
+	masked := task("old")
+	masked.Module = "copy"
+	require.Empty(t, s.Update(run(true, nil, nil, masked)))
+}
+
+func TestHeldFamily(t *testing.T) {
+	for _, tc := range []struct {
+		name, module string
+		result       *types.TaskResult
+		all          bool
+	}{
+		{"handler not notified", "template", nil, false},
+		{"include not reached", "include_tasks", nil, true},
+		{"role not reached", "include_role", nil, true},
+		{"dynamic module", "{{ module }}", nil, true},
+		{"dynamic action", types.DynamicAction, nil, true},
+		{"ignore_errors", "copy", &types.TaskResult{Failed: true, Ignored: true}, false},
+		{"rescue", "lineinfile", &types.TaskResult{Failed: true, Ignored: true}, false},
+		{"failed_when false", "copy", &types.TaskResult{ModuleFailed: true, Success: true}, false},
+		{"skipped loop item", "copy", &types.TaskResult{Skipped: true}, false},
+		{"empty loop", "unarchive", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &State{}
+			s.Update(run(true, nil, nil, task("before", fileRes("/old", "absent"), fileRes("/orphan", "file"), types.ManagedResource{Type: "package", ID: "pkg"})))
+			s.Find("h", "file", "/orphan").Tasks = nil
+			r := run(true, nil, nil, task("writer", fileRes("/new", "file")))
+			if tc.result == nil {
+				r.Scopes.Declarations = []Declaration{{Key: "play/role/writer", Module: tc.module, Pending: map[string]bool{"h": true}}}
+			} else {
+				item := *tc.result
+				item.TaskKey = "writer"
+				item.Module = tc.module
+				h := &r.Result.Plays[0].Hosts[0]
+				h.Tasks = append(h.Tasks, item)
+			}
+			orphans := s.Update(r)
+			if tc.all {
+				require.Empty(t, orphans)
+				require.Len(t, r.Result.Kept, 3)
+			} else {
+				require.Len(t, orphans, 1)
+				require.Equal(t, "package", orphans[0].Type)
+				require.Len(t, r.Result.Kept, 2)
+			}
+			require.Equal(t, []string{"before"}, s.Find("h", "file", "/old").Tasks)
+			require.Equal(t, []string{"writer"}, s.Find("h", "file", "/new").Tasks)
+			require.Len(t, s.Update(run(true, nil, nil, types.TaskResult{Module: "debug", Skipped: true})), 4)
+		})
+	}
+}
+
+func TestVerifyOnlyAndPartial(t *testing.T) {
+	s := &State{}
+	s.Update(run(true, nil, nil, task("writer", fileRes("/x", "absent"))))
+	gone := fileRes("/x", "file")
+	gone.Absent = true
+	for _, verify := range []bool{true, false} {
+		r := run(verify, nil, nil, task("delete", gone))
+		r.VerifyOnly = verify
+		require.Empty(t, s.Update(r))
+		require.Equal(t, []string{"writer"}, s.Find("h", "file", "/x").Tasks)
+	}
+}
+
+func TestSharedDelegate(t *testing.T) {
+	s := &State{}
+	write := task("writer", fileRes("/x", "absent"))
+	write.Module, write.Delegate = "copy", "localhost"
+	r := run(true, nil, nil, write)
+	r.AllHosts, r.Scopes.AllPlays = true, true
+	r.Scopes.Hosts = map[string]bool{"h": true, "other": true}
+	play := &r.Result.Plays[0]
+	play.Hosts = append(play.Hosts, types.HostResult{Host: "other", Tasks: []types.TaskResult{write}})
+	require.Empty(t, s.Update(r))
+	require.Len(t, s.Resources, 1)
+	require.Equal(t, "localhost", s.Resources[0].Host)
+	play.Hosts[0].Tasks = nil
+	require.Empty(t, s.Update(r))
+	play.Hosts[1].Tasks = nil
+	r.Scopes.Declarations = []Declaration{{Key: "writer", Module: "copy", Delegate: "localhost", Pending: map[string]bool{"other": true}}}
+	require.Empty(t, s.Update(r))
+	require.Len(t, r.Result.Kept, 1)
+	r.Scopes.Declarations = nil
+	require.Len(t, s.Update(r), 1)
+}
+
+func TestUpgradeV12138(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"serial":1,"resources":[
+ {"host":"h","type":"file","id":"/dir/./x","tasks":["old"],"origin":"created"},
+ {"host":"h","type":"file","id":"/dir/x","tasks":[],"origin":"adopted"}]}`), 0600))
+	s, err := Load(path)
+	require.NoError(t, err)
+	require.Empty(t, s.Update(run(true, nil, nil, task("old", fileRes("/dir/x", "file")))))
+	require.Len(t, s.Resources, 1)
+	require.Equal(t, OriginCreated, s.Resources[0].Origin)
+}

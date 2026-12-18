@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Apply keeps files and other resources when a task that could manage them skips or fails, including on a shared delegate host. Plan and apply explain what they kept. Verification and limited runs leave existing claims in place.
+
 - **Check your conditions:** `~` binds tighter than comparisons, `+` and `-`, as in Jinja. `when: path == dir ~ '/x'` compares with the joined path; it was read as `(path == dir) ~ '/x'`, a nonempty string, so the task always ran, also with `!=`. Such tasks are now skipped when the condition is false. `1 + 2 ~ 3` fails, as in Ansible.
 - **Check your dicts:** a bare name as a dict key is a variable, as in Jinja: `{k: 1}` uses the value of `k`, and fails when `k` is undefined. It used the letter `k`; write `{'k': 1}` for that.
 - `**` follows Jinja: whole numbers stay whole (`2 ** 3` gives 8, not 8.0), a chain is read from the left (`2 ** 3 ** 2` gives 64, not 512), and a sign belongs to the number (`-1 ** 2` gives 1). Zero to a negative power, a fractional power of a negative number and a result too large for a float fail instead of giving `inf` or `nan`.

@@ -33,7 +33,7 @@ need different prefixes.
 
 | Module | Resource |
 |---|---|
-| copy, template, file, lineinfile, blockinfile, replace | `file` (the path) |
+| copy, template, file, lineinfile, blockinfile, replace, ini_file | `file` (the path) |
 | apt, yum, dnf, package | `package` (one per name) |
 | service, systemd | `service` |
 | user, group | `user`, `group` |
@@ -44,21 +44,43 @@ Every task that runs claims its resources, changed or not. Origin is set on firs
 - `adopted`: it was there already
 - `unknown`: nothing was captured (check mode, `no_log`)
 
-A task with `state: absent` claims nothing and drops the record.
+A delegated task claims resources on its `delegate_to` host. If two inventory hosts write the
+same file there, removing one task leaves the other claim in place. File names such as
+`/etc/./app.conf` and `/etc/app.conf` refer to one record. A path containing a `..` component
+keeps its original spelling because the preceding directory might be a symlink.
 
 ## Orphans
 
-A resource no task claims any more is an orphan. A claim goes when its task was removed from the
-playbook, or when the task ran and manages something else now (another path, fewer loop items or
-package names). A claim stays when:
+A resource becomes an orphan when no task claims it anymore. After a complete run, apply drops
+claims for tasks that left the playbook or now manage something else. A task that removes a
+resource with `state: absent` normally drops its record.
 
-- the task is still in the playbook but did not run on the host (`when`, a loop with no items,
-  a handler nobody notified);
-- its role or `include_role` was skipped;
-- a task failed or was rolled back on the host;
-- the run was partial (`--tags`, `--skip-tags`, `--start-at-task`, stopped or canceled).
+Cleanup works separately for each host and each family of resources (files, packages, services,
+users and groups). If any task that could manage files on a host does not complete, apply keeps
+**all file claims** there. It can add new claims. It also leaves earlier file orphans alone.
+The same rule applies to each other family and to delegate hosts. A skipped `debug` task
+does not block cleanup.
 
-With `--limit` only the limited hosts are looked at. A host no play matches any more (its group
+This includes tasks in roles, dependencies, blocks and handlers. A false condition, an empty
+loop, a skipped or failed item, an unnotified handler or an early end to a play can all delay
+cleanup. A failure still counts if ignored, rescued or hidden by `failed_when`. A module
+that normally manages resources but reports none also delays cleanup. An unresolved action
+or an include that never ran can affect every family. Cleanup never evaluates skipped arguments
+to guess which resource a task would have managed.
+
+The cost is that stale files can stay indefinitely while a possible owner keeps skipping or
+failing. Plan and apply explain each deferred removal once, for example
+
+```
+kept: file /etc/app.conf on web1, a task that could manage it did not complete (play:web/tasks/config)
+```
+
+A later complete run can clean up once all possible owners complete or leave the playbook.
+Use `--no-destroy` to leave all orphans in place. Partial runs (`--tags`, `--skip-tags`,
+`--limit`, `--start-at-task`, stopped or canceled) never drop claims. Neither `verify` nor
+`apply --verify-only` changes managed state or cleans up resources.
+
+A host no play matches any more (its group
 changed, `hosts:` narrowed) has all its resources orphaned once a complete run without `--limit`
 reaches every play; apply connects to it and cleans up. A host that is gone from the inventory too
 keeps its records (apply says so; `state rm` forgets them).
@@ -88,7 +110,7 @@ After the plays, apply removes or puts back the orphans of the hosts it ran on, 
   `--auto-approve` skips the question; without a terminal (CI, cron) apply goes ahead.
 - `--no-destroy` keeps them; plan keeps listing them.
 - Nothing is removed on a host where a task failed or was rolled back, nor in a partial run
-  (`--tags`, `--skip-tags`, `--start-at-task`, stopped or canceled).
+  (`--tags`, `--skip-tags`, `--limit`, `--start-at-task`, stopped or canceled).
 - A directory onigirazu created is removed only when empty; otherwise it is left in place and
   forgotten.
 - A resource that could not be removed or put back stays an orphan and apply exits non-zero.

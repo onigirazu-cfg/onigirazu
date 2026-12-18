@@ -931,11 +931,14 @@ Examples:
 				result.ExecutionID = executionID // before any early return hands it to onResult
 			}
 			var mrun *managedRun
-			if result != nil {
-				complete := tags == "" && skipTags == "" && startAtTask == "" && ctx.Err() == nil && !runControl.Stopped()
+			if result != nil && !verifyOnly {
+				complete := limit == "" && tags == "" && skipTags == "" && startAtTask == "" && ctx.Err() == nil && !runControl.Stopped()
 				mrun = updateManagedState(saveCtx, mstore, result, executionEngine.ManagedScopes(), complete, limit == "",
 					cfg.IsCheckMode(), adopt, log)
 				if onResult == nil && outputFormat != "json" && outputFormat != "yaml" {
+					for _, line := range result.Kept {
+						fmt.Fprintln(resultOut, line)
+					}
 					printOrphans(resultOut, result.Orphans)
 				}
 			}
@@ -964,7 +967,7 @@ Examples:
 			}
 
 			// resources that left the playbook: removed or put back
-			if !noDestroy && !cfg.IsCheckMode() && result != nil && !result.Failed {
+			if !verifyOnly && !noDestroy && !cfg.IsCheckMode() && result != nil && !result.Failed {
 				known := func(host string) bool {
 					hosts, err := inventoryManager.GetHosts(host)
 					return err == nil && len(hosts) > 0

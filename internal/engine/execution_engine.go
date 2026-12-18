@@ -25,6 +25,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/facts"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/managed"
 	"github.com/onigirazu-cfg/onigirazu/internal/metrics"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
@@ -82,10 +83,12 @@ type ExecutionEngine struct {
 
 	// managed state: task keys assigned in this run, scopes skipped whole,
 	// and the scope roles are keyed under (the play, or an include_role)
-	taskKeys   map[string]bool
-	keptScopes []string
-	keptFor    map[string][]string
-	scope      string
+	declarations []managed.Declaration
+	includes     map[uint64]int
+	taskKeys     map[string]bool
+	keptScopes   []string
+	keptFor      map[string][]string
+	scope        string
 	// hosts every play matched, and how many plays got that far
 	// adopt: capture targets in check mode (apply --check --adopt)
 	adopt         bool
@@ -525,6 +528,8 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.rolloutApplied = nil
 	e.rolloutReports = nil
 	e.taskKeys = nil
+	e.declarations = nil
+	e.includes = nil
 	e.keptScopes = nil
 	e.keptFor = nil
 	e.targetedHosts = map[string]bool{}
@@ -744,6 +749,16 @@ func (e *ExecutionEngine) executePlay(ctx context.Context, play *types.Play) (*t
 	e.hostsVersion++
 	e.playsTargeted++
 	e.mutex.Unlock()
+	playScope := e.scope
+	e.assignKeys(play.PreTasks, playScope+"/pre_tasks")
+	e.assignKeys(play.Tasks, playScope+"/tasks")
+	e.assignKeys(play.PostTasks, playScope+"/post_tasks")
+	e.assignKeys(play.Handlers, playScope+"/handlers")
+	for _, role := range play.RoleObjects {
+		if role != nil {
+			e.assignRoleKeys(role, playScope)
+		}
+	}
 	batches, canary, err := e.rolloutBatches(play, len(hosts))
 	if err != nil {
 		return nil, fmt.Errorf("play '%s': %w", play.Name, err)
@@ -889,10 +904,6 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 	}
 	e.freeStrategy, e.playThrottle = free, play.Throttle
 	defer func() { e.freeStrategy, e.playThrottle = false, "" }()
-	e.assignKeys(play.PreTasks, playScope+"/pre_tasks")
-	e.assignKeys(play.Tasks, playScope+"/tasks")
-	e.assignKeys(play.PostTasks, playScope+"/post_tasks")
-	e.assignKeys(play.Handlers, playScope+"/handlers")
 	e.startPlayHandlers(hosts, play.Handlers, playVars)
 	e.inheritedTags = play.Tags
 	defer func() { e.inheritedTags = nil }()
@@ -1387,6 +1398,9 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 	}
 
+	if task.Module == "include_role" || task.Module == "include_tasks" {
+		return failed(fmt.Errorf("%s: dynamic include targets are unsupported", task.Module))
+	}
 	if task.Module == "meta" {
 		return e.runMeta(ctx, task, host, playResult)
 	}
@@ -1397,6 +1411,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	// Render task arguments with templates
+	dynamicAction := task.Module == types.DynamicAction
 	renderedTask, err := modules.RenderAction(ctx, e.templateEngine, task, taskVars)
 	if err != nil {
 		return failed(fmt.Errorf("failed to render task arguments: %w", err))
@@ -1649,6 +1664,8 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		result.Failed = true
 		result.Error = err.Error()
 	}
+	result.ModuleFailed = result.Failed
+	result.Dynamic = dynamicAction
 	templatedNotify := slices.ContainsFunc(task.Notify, func(name string) bool { return hasTemplate(name) })
 	resultConditions := task.ChangedWhen != "" || task.FailedWhen != ""
 	if !resultBound && (resultConditions || templatedNotify || len(task.RegisterVars) > 0 || task.IgnoreErrorsExpr != "") {
@@ -1707,6 +1724,13 @@ func (e *ExecutionEngine) finishTask(ctx context.Context, task *types.Task, host
 	// no_log: register and set_fact get the real result; logs, the play
 	// result, state and the returned error get a placeholder
 	result.TaskKey = task.Key
+	result.Delegate = task.DelegateTo
+	if result.Module == "" {
+		result.Module = task.Module
+	}
+	if !result.Skipped && !result.Failed && !result.ModuleFailed {
+		e.reached(task, host.Name)
+	}
 	// an unnamed task is called after its module, as Ansible does
 	// "" -> "debug", " (item 2)" -> "debug (item 2)",
 	// "debug task (item 2)" -> "debug (item 2)"
@@ -2499,7 +2523,9 @@ func (e *ExecutionEngine) executeRole(ctx context.Context, role *types.Role, hos
 	}
 
 	e.logger.Debug("Starting role execution: %s", role.Name)
-	e.assignRoleKeys(role, e.scope)
+	if len(role.Tasks) > 0 && role.Tasks[0].Key == "" {
+		e.assignRoleKeys(role, e.scope)
+	}
 
 	// Merge role variables with play variables
 	// Priority: RoleVars > PlayVars > Defaults (handled by roleLoader)

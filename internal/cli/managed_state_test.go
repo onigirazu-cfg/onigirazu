@@ -143,3 +143,23 @@ func TestDestroyOrphansMasksRegisteredSecret(t *testing.T) {
 	assert.Contains(t, out.String(), "  failed file /failed/*** on "+host+": busy ***\n")
 	assert.Contains(t, u.calls, "/done/"+secret, "the real path is undone")
 }
+
+func TestHeldOrphanIsNotDestroyed(t *testing.T) {
+	ctx := t.Context()
+	log := logger.NewWithWriter(false, io.Discard)
+	store := managed.NewFileStore(filepath.Join(t.TempDir(), "site.yml"))
+	st := &managed.State{Resources: []*managed.Record{{Host: "h", Type: "file", ID: "/old", Origin: managed.OriginCreated}}}
+	require.NoError(t, store.Save(ctx, st))
+	for _, check := range []bool{true, false} {
+		result := runOf("h", types.TaskResult{TaskKey: "play/tasks/write", Module: "copy", Skipped: true})
+		m := updateManagedState(ctx, store, result, engine.ManagedScopes{}, true, true, check, false, log)
+		require.Empty(t, result.Orphans)
+		require.Equal(t, []string{"kept: file /old on h, a task that could manage it did not complete (play/tasks/write)"}, result.Kept)
+		u := &fakeUndo{}
+		require.NoError(t, m.destroyOrphans(ctx, u, result, anyHost, func(int) bool { return true }, io.Discard, log))
+		require.Empty(t, u.calls)
+		saved, err := store.Load(ctx)
+		require.NoError(t, err)
+		require.Len(t, saved.Orphans(), 1)
+	}
+}

@@ -2,8 +2,10 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/managed"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -16,6 +18,7 @@ import (
 
 // ManagedScopes is what the run saw of the playbook
 type ManagedScopes struct {
+	Declarations []managed.Declaration
 	// Keys are the keys of every task the run entered
 	Keys map[string]bool
 	// Kept are scopes the run skipped whole; keys under them stay
@@ -44,7 +47,7 @@ func (e *ExecutionEngine) ManagedScopes() ManagedScopes {
 	for k, v := range e.keptFor {
 		keptFor[k] = append([]string(nil), v...)
 	}
-	return ManagedScopes{Keys: keys, Kept: append([]string(nil), e.keptScopes...), KeptFor: keptFor, Hosts: hosts,
+	return ManagedScopes{Declarations: e.declarations, Keys: keys, Kept: append([]string(nil), e.keptScopes...), KeptFor: keptFor, Hosts: hosts,
 		AllPlays: e.playsTotal > 0 && e.playsTargeted == e.playsTotal}
 }
 
@@ -86,7 +89,32 @@ func (e *ExecutionEngine) assignKeys(tasks []types.Task, scope string) {
 		}
 		t.Key = scope + "/" + base
 		e.recordKey(t.Key)
+		if managed.Family(t.Module) != "" {
+			t.ManagedID = e.declare(t.Key, t.Module, t.DelegateTo)
+		}
+		for _, id := range t.IncludeGroups {
+			if e.includes == nil {
+				e.includes = map[uint64]int{}
+			}
+			if e.includes[id] == 0 {
+				e.includes[id] = e.declare(t.Key, "include_tasks", "")
+			}
+		}
+		if t.IncludedRole != nil {
+			e.assignRoleKeys(t.IncludedRole, t.Key)
+		}
 		if len(t.Block) > 0 {
+			// Includes are flattened into tasks by the parser. A block
+			// has no result of its own, so let its children report entry.
+			for _, list := range [][]types.Task{t.Block, t.Rescue, t.Always} {
+				for j := range list {
+					for _, id := range t.IncludeGroups {
+						if !slices.Contains(list[j].IncludeGroups, id) {
+							list[j].IncludeGroups = append(list[j].IncludeGroups, id)
+						}
+					}
+				}
+			}
 			e.assignKeys(t.Block, t.Key+"/block")
 			e.assignKeys(t.Rescue, t.Key+"/rescue")
 			e.assignKeys(t.Always, t.Key+"/always")
@@ -96,6 +124,9 @@ func (e *ExecutionEngine) assignKeys(tasks []types.Task, scope string) {
 
 // assignRoleKeys keys a role's task lists under parent
 func (e *ExecutionEngine) assignRoleKeys(role *types.Role, parent string) {
+	for _, dep := range role.Dependencies {
+		e.assignRoleKeys(dep, parent)
+	}
 	scope := parent + "/role:" + role.Name
 	e.assignKeys(role.PreTasks, scope+"/pre_tasks")
 	e.assignKeys(role.Tasks, scope+"/tasks")
@@ -133,4 +164,27 @@ func (e *ExecutionEngine) keepScope(scope string) {
 // the managed state can record the resources that exist as adopted
 func (e *ExecutionEngine) SetAdopt(adopt bool) {
 	e.adopt = adopt
+}
+
+func (e *ExecutionEngine) declare(key, module, delegate string) int {
+	pending := make(map[string]bool, len(e.playHosts))
+	for _, host := range e.playHosts {
+		pending[host] = true
+	}
+	e.declarations = append(e.declarations, managed.Declaration{Key: key, Module: module, Delegate: delegate, Pending: pending})
+	return len(e.declarations)
+}
+
+func (e *ExecutionEngine) reached(t *types.Task, host string) {
+	if t.ManagedID == 0 && len(t.IncludeGroups) == 0 {
+		return
+	}
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	if t.ManagedID != 0 {
+		delete(e.declarations[t.ManagedID-1].Pending, host)
+	}
+	for _, id := range t.IncludeGroups {
+		delete(e.declarations[e.includes[id]-1].Pending, host)
+	}
 }

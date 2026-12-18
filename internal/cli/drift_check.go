@@ -72,7 +72,8 @@ type DriftReport struct {
 	Fixed          bool                   `json:"fixed,omitempty"`
 	Plan           bool                   `json:"plan,omitempty"`
 	DriftTasks     int                    `json:"drift_tasks"`
-	// Orphans are managed resources no task claims any more
+	// Kept lists resources whose cleanup was deferred.
+	Kept    []string              `json:"kept,omitempty"`
 	Orphans []types.ManagedOrphan `json:"orphans,omitempty"`
 }
 
@@ -196,6 +197,7 @@ func buildDriftReport(playbook string, result *types.PlaybookResult) *DriftRepor
 		}
 	}
 	report.Hosts = len(hosts)
+	report.Kept = result.Kept
 	report.Orphans = slices.Clone(result.Orphans)
 	orphaned := map[string]bool{}
 	for i := range report.Orphans {
@@ -266,6 +268,9 @@ func writeDriftText(w io.Writer, r *DriftReport) {
 				}
 			}
 		}
+	}
+	for _, line := range r.Kept {
+		fmt.Fprintln(w, line)
 	}
 	printOrphans(w, r.Orphans)
 	if len(r.Errors) > 0 {

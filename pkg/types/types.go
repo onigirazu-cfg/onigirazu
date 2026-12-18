@@ -267,6 +267,9 @@ type Task struct {
 	// Key identifies the task across runs (play, role, block path and
 	// name); the engine assigns it
 	Key string `yaml:"-" json:"-"`
+	// ManagedID is local to one run. IncludeGroups identify flattened includes.
+	ManagedID     int      `yaml:"-" json:"-"`
+	IncludeGroups []uint64 `yaml:"-" json:"-"`
 	// IncludeParams keeps include arguments above task vars and set_fact.
 	IncludeParams map[string]any `yaml:"-" json:"-"`
 	// IncludeStatic: Include came from import_tasks
@@ -949,8 +952,11 @@ type TaskResult struct {
 	Ignored bool `json:"ignored,omitempty"`
 	// RolledBack: a failed batch's rollback has undone this change
 	RolledBack bool `json:"rolled_back,omitempty"`
-	// TaskKey is the task's Key; Resources are what the task manages on
-	// the host (the managed state registry)
+	// Keep the execution target and outcome before failed_when for cleanup.
+	Delegate     string `json:"-" yaml:"-"`
+	ModuleFailed bool   `json:"-" yaml:"-"`
+	Dynamic      bool   `json:"-" yaml:"-"`
+	// TaskKey identifies the task that claimed Resources.
 	TaskKey   string                 `json:"task_key,omitempty"`
 	Resources []ManagedResource      `json:"resources,omitempty"`
 	Output    map[string]interface{} `json:"output"`
@@ -1248,7 +1254,8 @@ type PlaybookResult struct {
 	Rollout []BatchReport `json:"rollout,omitempty"`
 	// RolledBack: a batch was unhealthy and its changes were undone
 	RolledBack bool `json:"rolled_back,omitempty"`
-	// Orphans are managed resources no task of the playbook claims any more
+	// Kept explains why cleanup was deferred.
+	Kept    []string        `json:"kept,omitempty"`
 	Orphans []ManagedOrphan `json:"orphans,omitempty"`
 }
 
