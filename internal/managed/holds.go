@@ -81,11 +81,17 @@ func (h holds) reason(r *Record) string {
 		// hold it whenever an archive was extracted on its host.
 		id := filepath.Clean(r.ID)
 		dotdot := strings.Contains(r.ID, "..")
+		// the same reason every run: the deepest dest, then by name
+		best, reason := "", ""
 		for k, why := range h {
 			dest, ok := strings.CutPrefix(k.family, destHold)
-			if ok && k.host == r.Host && (dotdot || id == dest || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) {
-				return why
+			if ok && k.host == r.Host && (dotdot || id == dest || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) &&
+				(reason == "" || len(dest) > len(best) || len(dest) == len(best) && dest < best) {
+				best, reason = dest, why
 			}
+		}
+		if reason != "" {
+			return reason
 		}
 	}
 	return ""
