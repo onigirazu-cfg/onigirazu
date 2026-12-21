@@ -292,4 +292,9 @@ func TestUnarchiveHoldsItsDest(t *testing.T) {
 		require.NotEqual(t, "/srv/app/app.conf", o.ID)
 	}
 	require.NotNil(t, s.Find("h", "file", "/srv/app/app.conf"))
+
+	// through "..", a symlink under dest may lead back into it
+	s = &State{}
+	s.Update(run(true, nil, nil, task("old", fileRes("/srv/app/link/../../config", "absent"))))
+	require.Empty(t, s.Update(run(true, nil, nil, extract)))
 }

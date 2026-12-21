@@ -77,10 +77,13 @@ func (h holds) reason(r *Record) string {
 		}
 	}
 	if r.Type == "file" {
+		// A path through ".." may lead anywhere once symlinks resolve:
+		// hold it whenever an archive was extracted on its host.
 		id := filepath.Clean(r.ID)
+		dotdot := strings.Contains(r.ID, "..")
 		for k, why := range h {
 			dest, ok := strings.CutPrefix(k.family, destHold)
-			if ok && k.host == r.Host && (id == dest || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) {
+			if ok && k.host == r.Host && (dotdot || id == dest || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) {
 				return why
 			}
 		}
