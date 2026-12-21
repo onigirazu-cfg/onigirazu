@@ -112,14 +112,27 @@ func (d *Displayer) displayNormal(result *ExecutionResult) {
 		}
 
 		statusIcon := "✓"
+		handled := ""
+		if ignored := handledCount(task); ignored > 0 {
+			statusIcon = "!"
+			if d.useColors {
+				statusIcon = utils.Colors.Warning("!")
+			}
+			noun := "failures"
+			if ignored == 1 {
+				noun = "failure"
+			}
+			handled = fmt.Sprintf(", %d %s caught", ignored, noun)
+		}
 		if task.Failed > 0 {
+			statusIcon = "✗"
 			if d.useColors {
 				statusIcon = utils.Colors.Error("✗")
 			}
 		}
 
-		fmt.Fprintf(d.output, "%d. %s %s [%d/%d] (%d%% success)\n",
-			i+1, statusIcon, task.Name, task.Success, task.Total, successRate)
+		fmt.Fprintf(d.output, "%d. %s %s [%d/%d] (%d%% success%s)\n",
+			i+1, statusIcon, task.Name, task.Success, task.Total, successRate, handled)
 
 		// Show error types if any failed
 		if task.Failed > 0 && len(task.ErrorsByType) > 0 {
@@ -128,6 +141,22 @@ func (d *Displayer) displayNormal(result *ExecutionResult) {
 	}
 
 	fmt.Fprintln(d.output)
+}
+
+// handledCount is the task's failed results caught by ignore_errors or a rescue
+// section (the rescue may fail in turn; its own tasks show that). Results cached
+// before the counter existed fall back to each host's last status, a lower bound.
+func handledCount(task TaskResult) int {
+	if task.Ignored > 0 {
+		return task.Ignored
+	}
+	n := 0
+	for _, hr := range task.HostResults {
+		if hr.Status == "ignored" {
+			n++
+		}
+	}
+	return n
 }
 
 // displayVerbose shows verbose mode output with error details
@@ -141,8 +170,8 @@ func (d *Displayer) displayVerbose(result *ExecutionResult) {
 		fmt.Fprintln(d.output, strings.Repeat("─", 80))
 
 		// Show aggregated stats
-		fmt.Fprintf(d.output, "  Total: %d  Success: %d  Changed: %d  Failed: %d  Skipped: %d\n",
-			task.Total, task.Success, task.Changed, task.Failed, task.Skipped)
+		fmt.Fprintf(d.output, "  Total: %d  Success: %d  Changed: %d  Failed: %d  Skipped: %d  Caught: %d\n",
+			task.Total, task.Success, task.Changed, task.Failed, task.Skipped, handledCount(task))
 		fmt.Fprintf(d.output, "  Duration: %v\n", task.Duration.Round(0))
 
 		// Show errors with examples

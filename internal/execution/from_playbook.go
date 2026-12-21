@@ -55,6 +55,7 @@ func FromPlaybookResult(result *types.PlaybookResult, playbookPath, playbookName
 				case "skipped":
 					task.Skipped++
 				case "ignored":
+					task.Ignored++
 					task.Success++
 				case "changed":
 					task.Changed++
