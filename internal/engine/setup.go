@@ -107,7 +107,7 @@ func (e *ExecutionEngine) mergeFacts(ctx context.Context, host string, values ma
 			view.facts[host] = old
 		}
 	}
-	all := make(map[string]any, len(old)+len(values))
+	all := map[string]any{}
 	maps.Copy(all, old)
 	maps.Copy(all, values)
 	nested, _ := old["ansible_facts"].(map[string]any)

@@ -1,0 +1,6 @@
+- name: managed state
+  hosts: all
+  become: true
+  tasks:
+    - name: kept file
+      copy: {dest: /tmp/e2e-ms/kept, content: "kept\n"}
