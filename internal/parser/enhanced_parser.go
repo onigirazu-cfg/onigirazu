@@ -531,7 +531,11 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 			}
 		}
 		for i := range included {
-			included[i].IncludeGroups = append(included[i].IncludeGroups, includeID)
+			// A static import's tasks are known and declare themselves:
+			// only a dynamic include holds every family while unreached.
+			if !task.IncludeStatic {
+				included[i].IncludeGroups = append(included[i].IncludeGroups, includeID)
+			}
 			// the include's become; the included task's own settings win
 			if (task.BecomeSet || task.Become) && !included[i].BecomeSet {
 				included[i].Become, included[i].BecomeExpr, included[i].BecomeSet = task.Become, task.BecomeExpr, task.BecomeSet

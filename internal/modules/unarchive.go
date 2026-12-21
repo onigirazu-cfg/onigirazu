@@ -116,15 +116,10 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 		if i := slices.Index(opts, "-x"); i >= 0 {
 			list += " " + shellJoin(opts[i:]...)
 		}
-	} else {
-		for i, opt := range opts {
-			if strings.HasPrefix(opt, "--exclude=") || opt == "--exclude" && i+1 < len(opts) {
-				if opt == "--exclude" {
-					opt += "=" + opts[i+1]
-				}
-				list += " " + shellQuote(opt)
-			}
-		}
+	} else if len(opts) > 0 {
+		// List the names extraction writes, as ansible-core does: options
+		// such as --strip-components or --transform rename members.
+		list = "tar -tf " + qa + " --show-transformed-names " + shellJoin(opts...) + " 2>/dev/null"
 	}
 	out, err := runShellOnHost(ctx, host, args, list)
 	if err != nil {
@@ -164,8 +159,8 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	if _, err := runShellOnHost(ctx, host, args, extract); err != nil {
 		return fail(fmt.Sprintf("failed to extract %s: %v", src, err))
 	}
-	// Only archive members and their top-level folders receive attributes.
-	// Do not recurse into unrelated files already present in dest.
+	// Only archive members and their top-level folders receive attributes,
+	// as in ansible-core. Do not recurse into unrelated files in dest.
 	if attrs != "" {
 		// Bound command size and avoid one SSH command per member.
 		paths := slices.Concat(members, topLevel(members))

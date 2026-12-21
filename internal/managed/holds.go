@@ -88,7 +88,9 @@ func (run Run) holds() holds {
 		for _, h := range p.Hosts {
 			for _, t := range h.Tasks {
 				family := Family(t.Module)
-				missing := len(t.Resources) == 0 && family != "" && family != "*"
+				// unarchive never reports resources, even when it succeeds
+				missing := len(t.Resources) == 0 && family != "" && family != "*" &&
+					types.ShortModuleName(t.Module) != "unarchive"
 				if t.Skipped || t.Failed || t.RolledBack || t.ModuleFailed || missing {
 					module := t.Module
 					if t.Dynamic {

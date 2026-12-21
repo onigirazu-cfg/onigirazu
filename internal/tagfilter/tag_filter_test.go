@@ -118,6 +118,30 @@ func TestShouldRun_TagAlways(t *testing.T) {
 			expect:      true,
 		},
 		{
+			name:        "always yields to a skipped tag of its own",
+			skipTagsStr: "maint",
+			taskTags:    []string{"always", "maint"},
+			expect:      false,
+		},
+		{
+			name:        "always yields to skip tagged",
+			skipTagsStr: "tagged",
+			taskTags:    []string{"always"},
+			expect:      false,
+		},
+		{
+			name:        "always survives skip all",
+			skipTagsStr: "all",
+			taskTags:    []string{"always"},
+			expect:      true,
+		},
+		{
+			name:        "always and skip all,always",
+			skipTagsStr: "all,always",
+			taskTags:    []string{"always"},
+			expect:      false,
+		},
+		{
 			name:        "always and skip always",
 			skipTagsStr: "always",
 			taskTags:    []string{"always"},
@@ -575,13 +599,13 @@ func TestComplexScenarios(t *testing.T) {
 func TestSkipSpecialTags(t *testing.T) {
 	for _, tc := range []struct {
 		skip string
-		runs []bool // always, tagged, untagged
+		runs []bool // always+x, x, untagged (checked against ansible-core 2.21.4)
 	}{
 		{"all", []bool{true, false, false}},
 		{"all,x", []bool{true, false, false}},
-		{"x", []bool{true, false, true}},
+		{"x", []bool{false, false, true}},
 		{"all,always", []bool{false, false, false}},
-		{"tagged", []bool{true, false, true}},
+		{"tagged", []bool{false, false, true}},
 		{"untagged", []bool{true, true, false}},
 	} {
 		f, err := New("", tc.skip)

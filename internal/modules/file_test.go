@@ -909,6 +909,38 @@ func TestArchiveParentMode(t *testing.T) {
 	}
 }
 
+// Attributes follow the names extraction writes, never an unrelated path
+// with the member's archived name.
+func TestArchiveStripComponentsAttributes(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "release"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "release", "app.conf"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, "a.tar")
+	if err := exec.Command("tar", "-cf", archive, "-C", root, "release").Run(); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	unrelated := filepath.Join(dest, "release")
+	if err := os.Mkdir(unrelated, 0755); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"src": archive, "dest": dest, "mode": "0640", "extra_opts": []any{"--strip-components=1"}}
+	r, err := NewUnarchiveModule().Execute(context.Background(), types.Host{Address: "localhost"}, args)
+	if err != nil || !r.Success {
+		t.Fatalf("%v %s", err, r.Error)
+	}
+	if st, err := os.Stat(filepath.Join(dest, "app.conf")); err != nil || st.Mode().Perm() != 0640 {
+		t.Errorf("app.conf: %v %v", st, err)
+	}
+	if st, err := os.Stat(unrelated); err != nil || st.Mode().Perm() != 0755 {
+		t.Errorf("unrelated release: %v %v", st, err)
+	}
+}
+
 func TestArchiveExcludeAttributes(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{"keep", "skip"} {

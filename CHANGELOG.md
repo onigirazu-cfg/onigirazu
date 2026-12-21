@@ -40,7 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Play variables no longer override `ansible_play_batch` or `ansible_play_hosts_all`.
 - Go templates preserve literal `<no value>` in raw blocks.
 - `unarchive` preserves spaces in member names when setting ownership and permissions.
-- Tasks tagged `always` still run when another tag on the task appears in `--skip-tags`, including alongside `all`.
+- `--skip-tags` follows ansible-core for tasks tagged `always`: a skipped tag of the task or `tagged` skips it, `all` does not unless `always` is skipped too.
+- `unarchive` sets ownership and permissions on the names extraction writes, so `--strip-components` or `--transform` no longer change an unrelated path in `dest`.
+- A successful `unarchive` and a static `import_tasks` no longer hold back cleanup of unrelated managed resources.
+- `meta: clear_facts` clears the gathered facts of every host in the play, also with `run_once`.
 - `unarchive` respects tar `--exclude` and zip `-x` when applying ownership and permissions. It handles backslashes in tar listings and skips missing members.
 - `copy` reads an unquoted `directory_mode` such as `0750` as an octal mode.
 - A malformed `#jinja2:` header in inline `copy` content now fails the task.

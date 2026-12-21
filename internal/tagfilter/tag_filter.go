@@ -77,13 +77,17 @@ func New(tagsStr, skipTagsStr string) (*Filter, error) {
 
 // ShouldRun determines if a task with given tags should be executed
 func (f *Filter) ShouldRun(taskTags []string) bool {
-	if hasTag(taskTags, TagAlways) {
-		return !hasTag(f.SkipTags, TagAlways)
+	// As ansible-core: with all in --skip-tags only always survives (unless
+	// skipped too) and the other skip tags are not looked at.
+	skipAll := hasTag(f.SkipTags, "all")
+	if skipAll && (!hasTag(taskTags, TagAlways) || hasTag(f.SkipTags, TagAlways)) {
+		return false
 	}
 	for _, tag := range f.SkipTags {
+		if skipAll {
+			break
+		}
 		switch tag {
-		case "all":
-			return false
 		case "tagged":
 			if len(taskTags) > 0 {
 				return false
@@ -96,6 +100,10 @@ func (f *Filter) ShouldRun(taskTags []string) bool {
 		if hasTag(taskTags, tag) {
 			return false
 		}
+	}
+
+	if hasTag(taskTags, TagAlways) {
+		return true
 	}
 
 	// never yields only to an explicit --tags naming one of the task's tags.
