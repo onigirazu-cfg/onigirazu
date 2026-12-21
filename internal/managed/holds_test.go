@@ -97,16 +97,23 @@ func TestSharedDelegate(t *testing.T) {
 	play := &r.Result.Plays[0]
 	play.Hosts = append(play.Hosts, types.HostResult{Host: "other", Tasks: []types.TaskResult{write}})
 	require.Empty(t, s.Update(r))
-	require.Len(t, s.Resources, 1)
-	require.Equal(t, "localhost", s.Resources[0].Host)
+	require.Len(t, s.Resources, 2)
+	require.NotNil(t, s.Find("h", "file", "/x"))
+	require.NotNil(t, s.Find("other", "file", "/x"))
+	require.False(t, HostRan(r.Result, "localhost"))
 	play.Hosts[0].Tasks = nil
 	require.Empty(t, s.Update(r))
 	play.Hosts[1].Tasks = nil
 	r.Scopes.Declarations = []Declaration{{Key: "writer", Module: "copy", Delegate: "localhost", Pending: map[string]bool{"other": true}}}
 	require.Empty(t, s.Update(r))
-	require.Len(t, r.Result.Kept, 1)
+	require.Len(t, r.Result.Kept, 2)
 	r.Scopes.Declarations = nil
-	require.Len(t, s.Update(r), 1)
+	orphans := s.Update(r)
+	require.Len(t, orphans, 2)
+	for _, o := range orphans {
+		// the file was written on the delegate, not on o.Host
+		require.Equal(t, ActionForget, o.Action())
+	}
 }
 
 func TestUpgradeV12138(t *testing.T) {
@@ -141,8 +148,12 @@ func TestDelegateAliasAndSkippedInclude(t *testing.T) {
 			r.Scopes.Hosts = map[string]bool{"h": true}
 			r.Scopes.Declarations = []Declaration{d}
 			require.Empty(t, s.Update(r))
-			require.Equal(t, []string{"writer"}, s.Find("localhost", "file", "/x").Tasks)
-			require.NotEmpty(t, r.Result.Kept)
+			require.Equal(t, []string{"writer"}, s.Find("h", "file", "/x").Tasks)
+			if module == "include_tasks" {
+				require.Len(t, r.Result.Kept, 2)
+			} else {
+				require.Len(t, s.Resources, 1)
+			}
 		})
 	}
 }
@@ -191,4 +202,78 @@ func TestLegacyCreatedCaptureTie(t *testing.T) {
 		require.Equal(t, ActionDestroy, orphans[0].Action())
 		require.Equal(t, "absent", orphans[0].Before["kind"])
 	}
+}
+
+func TestDelegatedThenDirectThenSkipped(t *testing.T) {
+	s := &State{}
+	write := task("writer", fileRes("/x", "absent"))
+	write.Module, write.Delegate = "copy", "other"
+	s.Update(run(true, nil, nil, write))
+	write.Delegate = ""
+	require.Empty(t, s.Update(run(true, nil, nil, write)))
+	write.Skipped, write.Resources = true, nil
+	r := run(true, nil, nil, write)
+	r.AllHosts, r.Scopes.AllPlays = true, true
+	r.Scopes.Hosts = map[string]bool{"h": true}
+	require.Empty(t, s.Update(r))
+	require.Len(t, s.Resources, 1)
+	require.Equal(t, OriginCreated, s.Find("h", "file", "/x").Origin)
+}
+
+func TestSharedClaimAfterPruning(t *testing.T) {
+	for _, delegate := range []string{"", "h", "other"} {
+		s := &State{}
+		r := run(true, nil, nil)
+		play := &r.Result.Plays[0]
+		play.Hosts = append(play.Hosts, types.HostResult{Host: "other"})
+		for i, h := range play.Hosts {
+			write := task(h.Host, fileRes([]string{"/dir/./x", "/dir/x"}[i], "absent"))
+			write.Module = "copy"
+			if delegate == h.Host {
+				write.Delegate = "localhost"
+			}
+			play.Hosts[i].Tasks = []types.TaskResult{write}
+		}
+		s.Update(r)
+		path := filepath.Join(t.TempDir(), "state.json")
+		require.NoError(t, s.Save(path))
+		s, err := Load(path)
+		require.NoError(t, err)
+		play.Hosts[0].Tasks = nil
+		play.Hosts[1].Tasks[0].Delegate = ""
+		if delegate == "" {
+			require.Len(t, s.Update(r), 1)
+		} else {
+			require.Empty(t, s.Update(r))
+		}
+		play.Hosts[1].Tasks = []types.TaskResult{{Module: "copy", Skipped: true}}
+		orphans := s.Update(r)
+		if delegate == "" {
+			require.Len(t, orphans, 1)
+			require.Equal(t, "h", orphans[0].Host)
+		} else {
+			require.Empty(t, orphans)
+			require.Empty(t, s.Find("h", "file", "/dir/x").Tasks)
+		}
+		play.Hosts[1].Tasks = nil
+		require.Len(t, s.Update(r), 2)
+	}
+}
+
+func TestCompletedDelegationHoldsFamilyOnOtherHosts(t *testing.T) {
+	s := &State{Resources: []*Record{
+		{Host: "other", Type: "file", ID: "/old", Tasks: []string{"old"}},
+		{Host: "other", Type: "package", ID: "pkg", Tasks: []string{"old"}},
+	}}
+	write := task("writer", fileRes("/new", "absent"))
+	write.Module, write.Delegate = "copy", "localhost"
+	r := run(true, nil, nil, write)
+	r.Scopes.Hosts = map[string]bool{"h": true, "other": true}
+	r.Scopes.Declarations = []Declaration{{Key: "writer", Module: "copy", Delegate: "localhost"}}
+	orphans := s.Update(r)
+	require.Len(t, orphans, 1)
+	require.Equal(t, "package", orphans[0].Type)
+	require.Equal(t, []string{"old"}, s.Find("other", "file", "/old").Tasks)
+	require.Len(t, r.Result.Kept, 1)
+	require.Contains(t, r.Result.Kept[0], "delegated task")
 }

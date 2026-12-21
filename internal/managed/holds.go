@@ -1,8 +1,6 @@
 package managed
 
 import (
-	"strings"
-
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -44,12 +42,14 @@ type familyKey struct{ host, family string }
 type holds map[familyKey]string
 
 func (h holds) add(host, module, key string) {
+	reason := "a task that could manage it did not complete"
+	if host == "*" {
+		reason = "a delegated task could still manage it"
+	}
 	switch types.ShortModuleName(module) {
 	case "include", "include_tasks", "import_tasks", "include_role", "import_role":
 		// A skipped include can contain tasks delegated anywhere.
-		if host != "" {
-			host = "*"
-		}
+		host = "*"
 	}
 	family := Family(module)
 	if family == "" {
@@ -58,12 +58,9 @@ func (h holds) add(host, module, key string) {
 	if key == "" {
 		key = module
 	}
-	if expression.HasTemplate(host) {
-		host = "*"
-	}
 	k := familyKey{host, family}
 	if h[k] == "" {
-		h[k] = key
+		h[k] = reason + " (" + key + ")"
 	}
 }
 
@@ -73,32 +70,18 @@ func (h holds) reason(r *Record) string {
 			return why
 		}
 	}
-	if r.Delegated {
-		return h.delegateReason(r.Type)
-	}
 	return ""
-}
-
-// An empty host indexes delegated declarations regardless of target name.
-func (h holds) delegateReason(family string) string {
-	if key := h[familyKey{"", family}]; key != "" {
-		return key
-	}
-	return h[familyKey{"", "*"}]
 }
 
 func (run Run) holds() holds {
 	held := holds{}
 	for _, d := range run.Scopes.Declarations {
-		// Delegate names can change without changing the machine.
 		if d.Delegate != "" {
-			held.add("", d.Module, d.Key)
+			held.add("*", d.Module, d.Key)
+			continue
 		}
 		for host := range d.Pending {
 			held.add(host, d.Module, d.Key)
-			if d.Delegate != "" {
-				held.add(strings.TrimSpace(d.Delegate), d.Module, d.Key)
-			}
 		}
 	}
 	for _, p := range run.Result.Plays {
@@ -113,7 +96,7 @@ func (run Run) holds() holds {
 					}
 					held.add(h.Host, module, t.TaskKey)
 					if t.Delegate != "" {
-						held.add(t.Delegate, module, t.TaskKey)
+						held.add("*", module, t.TaskKey)
 					}
 				}
 			}

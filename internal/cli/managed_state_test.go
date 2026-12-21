@@ -104,20 +104,20 @@ func TestDestroyOrphansOfUntargetedHost(t *testing.T) {
 	updateManagedState(context.Background(), store, one, scopes, true, false, true, false, log)
 	assert.Empty(t, one.Orphans)
 	m := updateManagedState(context.Background(), store, one, scopes, true, true, false, false, log)
-	assert.Len(t, one.Orphans, 2)
+	assert.Len(t, one.Orphans, 4)
 	u := &fakeUndo{}
 	var out bytes.Buffer
 	known := func(h string) bool { return h != "gone" }
 	require.NoError(t, m.destroyOrphans(context.Background(), u, one, known, func(int) bool { return true }, &out, log))
-	assert.Equal(t, []string{"/a"}, u.calls)
+	assert.ElementsMatch(t, []string{"/a", "/shared"}, u.calls)
 	assert.Contains(t, out.String(), "removed file /a on old")
 	assert.Contains(t, out.String(), "gone is in no play and not in the inventory")
 	st, err := store.Load(context.Background())
 	require.NoError(t, err)
 	assert.NotNil(t, st.Find("gone", "file", "/a"))
 	assert.Nil(t, st.Find("old", "file", "/a"))
-	// Only /a is eligible for cleanup. Web still claims /shared.
-	assert.NotNil(t, st.Find("old", "file", "/shared"))
+	// Without delegation each host owns its own /shared: web's claim does not keep old's file.
+	assert.Nil(t, st.Find("old", "file", "/shared"))
 	assert.NotNil(t, st.Find("gone", "file", "/shared"))
 }
 

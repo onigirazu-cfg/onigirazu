@@ -33,19 +33,24 @@ func directoryScript(path string, args map[string]any, mode string) (string, err
 	if strings.HasPrefix(path, "/") {
 		dir = ""
 	}
-	createCmd := "d=" + shellQuote(dir) + "; for part in " + shellJoin(strings.Split(path, "/")...) + `; do
+	createCmd := "set --; d=" + shellQuote(dir) + "; for part in " + shellJoin(strings.Split(path, "/")...) + `; do
 		[ -n "$part" ] || continue
 		d="$d/$part"
 		status=exists
 		[ ! -d "$d" ] || continue
 		mkdir "$d" || { [ -d "$d" ] && continue; exit 1; }
+		set -- "$d" "$@"
 		status=created
 `
 	attrs, err := pathAttributes(args, mode)
 	if err != nil {
 		return "", err
 	}
-	return createCmd + attrs + `done; echo "$status"`, nil
+	// Apply restrictive modes only after all children exist, deepest first.
+	return createCmd + `done
+	for d in "$@"; do
+		:
+	` + attrs + `done; echo "$status"`, nil
 }
 
 // pathAttributes operates on the current path ($d) in a host-side loop.

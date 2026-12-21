@@ -14,13 +14,13 @@ func inheritEnvironment(outer, inner any) any {
 	if inner == nil {
 		return outer
 	}
-	// A dynamic key or omit can change which outer values survive.
+	// An omitted value can change which outer values survive.
 	a, outerMap := outer.(map[string]any)
 	b, innerMap := inner.(map[string]any)
 	if outerMap && innerMap {
 		for _, layer := range []map[string]any{a, b} {
-			for k, v := range layer {
-				if hasTemplate(k) || hasTemplate(v) {
+			for _, v := range layer {
+				if hasTemplate(v) {
 					return []any{outer, inner}
 				}
 			}
@@ -30,8 +30,7 @@ func inheritEnvironment(outer, inner any) any {
 	return []any{outer, inner}
 }
 
-// Only keys written in the task definition are templates. A whole
-// expression can return host data, including literal template syntax.
+// Environment keys are literal. Only values and whole layers are templated.
 func (e *ExecutionEngine) resolveEnvironment(ctx context.Context, source any, vars map[string]any) (map[string]any, error) {
 	e.mutex.RLock()
 	play := e.playEnvironment
@@ -52,16 +51,6 @@ func (e *ExecutionEngine) resolveEnvironment(ctx context.Context, source any, va
 				}
 			}
 			return nil
-		case map[string]any:
-			keyed := make(map[string]any, len(v))
-			for k, x := range v {
-				key, err := e.renderEvaluation(ctx, k, vars)
-				if err != nil {
-					return err
-				}
-				keyed[key] = x
-			}
-			raw = keyed
 		}
 		rendered, err := e.renderEvaluationArgs(ctx, map[string]any{"environment": raw}, vars)
 		if err != nil {

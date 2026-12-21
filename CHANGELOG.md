@@ -25,8 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Adding or removing `delegate_to` no longer undoes a task's work. A claim on any host prevents cleanup of the same resource on other hosts during that run.
-- Changing a delegate alias keeps resources on earlier delegate targets while any task still delegates that kind of work.
+- Adding, changing or removing `delegate_to` keeps the claim on the inventory host. Shared delegated resources survive while any host still claims them. Paths managed directly on separate hosts can be cleaned up independently.
+- A delegated task protects its resource family on all hosts, even when it succeeds.
+- `file` creates the full directory path before applying restrictive permissions such as `0555` to new parents.
+- Shell expansions such as `${#v}` stay literal in arguments and templates when there is no closing `#}`.
+- Mixed Jinja and Go templates preserve control bytes in rendered values.
+- Nested role dependencies inherit the environment of intermediate roles.
+- Environment keys stay literal, so a key containing a template cannot overwrite another key.
 - A skipped include protects resources on all hosts because its tasks could delegate anywhere.
 - Interrupting a parallel run waits for active tasks before saving managed state.
 - Tasks in `health_check` claim resources, so moving a task there keeps its output.
@@ -36,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Go templates preserve literal `<no value>` in raw blocks.
 - `unarchive` preserves spaces in member names when setting ownership and permissions.
 - Tasks tagged `always` still run when another tag on the task appears in `--skip-tags`, including alongside `all`.
-- `unarchive` leaves files excluded by tar’s `--exclude` alone when applying ownership and permissions.
+- `unarchive` respects tar `--exclude` and zip `-x` when applying ownership and permissions. It handles backslashes in tar listings and skips missing members.
 - `copy` reads an unquoted `directory_mode` such as `0750` as an octal mode.
 - A malformed `#jinja2:` header in inline `copy` content now fails the task.
 

@@ -60,8 +60,13 @@ func TestJinjaComments(t *testing.T) {
 }
 
 func TestUnclosedComment(t *testing.T) {
-	_, err := NewEngine().RenderTaskArgs(context.Background(), map[string]interface{}{"cmd": "echo ${#array[@]}"}, nil)
-	require.Error(t, err)
+	const cmd = "echo ${#array[@]}"
+	args, err := NewEngine().RenderTaskArgs(t.Context(), map[string]any{"cmd": cmd}, nil)
+	require.NoError(t, err)
+	require.Equal(t, cmd, args["cmd"])
+	out, err := NewEngine().Render(t.Context(), "echo ${#v} {{ x }} {#", map[string]any{"x": "ok"})
+	require.NoError(t, err)
+	require.Equal(t, "echo ${#v} ok {#", out)
 }
 
 func TestLiteralIndentation(t *testing.T) {
@@ -112,4 +117,14 @@ func TestRawNoValueGoTemplate(t *testing.T) {
 	require.Equal(t, "<no value>value", got)
 	_, err = NewEngine().Render(t.Context(), src, nil)
 	require.Error(t, err)
+}
+
+func TestMixedMarkerBytes(t *testing.T) {
+	e := NewEngine()
+	const src = "{{ msg }}{% for i in [1] %}L{% endfor %}{# c #}{{ .v }}\n"
+	for _, value := range []string{"\x000\x00", "\x010\x01", "\x020\x02"} {
+		got, err := e.Render(t.Context(), src, map[string]any{"msg": value, "v": value})
+		require.NoError(t, err)
+		require.Equal(t, value+"L"+value+"\n", got)
+	}
 }

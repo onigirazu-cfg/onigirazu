@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"archive/zip"
 	"context"
 	"os"
 	"os/exec"
@@ -787,7 +788,8 @@ func TestDirectoryParentOwnershipAndUmask(t *testing.T) {
 		t.Fatalf("%v %s", err, r.Error)
 	}
 	calls, err := os.ReadFile(log)
-	if err != nil || strings.TrimSpace(string(calls)) != "1234:5678 "+parent+"\n1234:5678 "+path {
+	// attributes are applied deepest first, after the whole path exists
+	if err != nil || strings.TrimSpace(string(calls)) != "1234:5678 "+path+"\n1234:5678 "+parent {
 		t.Fatalf("chown calls %q, %v", calls, err)
 	}
 	for _, dir := range []string{parent, path} {
@@ -885,13 +887,13 @@ func TestArchiveParentMode(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "top"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"file", "space "} {
+	for _, name := range []string{"file", "space ", "back\\slash"} {
 		if err := os.WriteFile(filepath.Join(root, "top", name), []byte("x"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	archive := filepath.Join(root, "a.tar")
-	if err := exec.Command("tar", "-cf", archive, "-C", root, "top/file", "top/space ").Run(); err != nil {
+	if err := exec.Command("tar", "-cf", archive, "-C", root, "top/file", "top/space ", "top/back\\slash").Run(); err != nil {
 		t.Fatal(err)
 	}
 	dest := t.TempDir()
@@ -900,7 +902,7 @@ func TestArchiveParentMode(t *testing.T) {
 	if err != nil || !r.Success {
 		t.Fatalf("%v %s", err, r.Error)
 	}
-	for _, name := range []string{"top", "top/file", "top/space "} {
+	for _, name := range []string{"top", "top/file", "top/space ", "top/back\\slash"} {
 		if st, err := os.Stat(filepath.Join(dest, name)); err != nil || st.Mode().Perm() != 0711 {
 			t.Errorf("%s: %v %v", name, st, err)
 		}
@@ -935,6 +937,76 @@ func TestArchiveExcludeAttributes(t *testing.T) {
 			if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
 				t.Errorf("excluded: %v %v", st, err)
 			}
+		}
+	}
+}
+
+func TestRestrictiveParentMode(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "nest")
+	child := filepath.Join(parent, "child")
+	t.Cleanup(func() { _ = os.Chmod(parent, 0700) })
+	// Also detect early chmod when the test runs as root.
+	if err := os.WriteFile(filepath.Join(root, "chmod"), []byte("#!/bin/sh\n[ -d "+shellQuote(child)+" ] || exit 1\nexec /bin/chmod \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	args := map[string]any{"path": child, "state": "directory", "mode": "0555"}
+	r, err := NewFileModule().Execute(t.Context(), types.Host{Address: "localhost"}, args)
+	if err != nil || !r.Success {
+		t.Fatalf("%v %s", err, r.Error)
+	}
+	for _, path := range []string{parent, child} {
+		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0555 {
+			t.Errorf("%s: %v %v", path, st, err)
+		}
+	}
+}
+
+func TestZipExcludeAttributes(t *testing.T) {
+	if _, err := exec.LookPath("unzip"); err != nil {
+		t.Skip("requires unzip")
+	}
+	root := t.TempDir()
+	archive := filepath.Join(root, "a.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	for _, name := range []string{"dir/keep.txt", "dir/exclude.txt"} {
+		if _, err := w.Create(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, existing := range []bool{false, true} {
+		dest := t.TempDir()
+		path := filepath.Join(dest, "dir", "exclude.txt")
+		if existing {
+			if err := os.Mkdir(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := map[string]any{"src": archive, "dest": dest, "mode": "0711", "extra_opts": []any{"-x", "dir/exclude.txt"}}
+		r, err := NewUnarchiveModule().Execute(t.Context(), types.Host{Address: "localhost"}, args)
+		if err != nil || !r.Success {
+			t.Fatalf("%v %s", err, r.Error)
+		}
+		if st, err := os.Stat(filepath.Join(dest, "dir", "keep.txt")); err != nil || st.Mode().Perm() != 0711 {
+			t.Errorf("keep: %v %v", st, err)
+		}
+		st, err := os.Stat(path)
+		if existing && (err != nil || st.Mode().Perm() != 0600) || !existing && !os.IsNotExist(err) {
+			t.Errorf("excluded: %v %v", st, err)
 		}
 	}
 }

@@ -47,7 +47,8 @@ func init() {
 func NewEngine() *Engine {
 	engine := &Engine{
 		funcMap: template.FuncMap{
-			"default": defaultFunc,
+			"default":    defaultFunc,
+			"renderSlot": func(mark string) string { return mark },
 			"requireDefined": func(v any) (any, error) {
 				if v == nil {
 					return nil, expression.ErrUndefined
@@ -210,10 +211,7 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	// what the result lacks of the newlines the template ended with: one lost
 	// after a block comes back, and a value ending in a newline gets no second
 	source := strings.TrimSuffix(templateStr, "\n")
-	source, literals, err := extractLiterals(source, opts)
-	if err != nil {
-		return "", err
-	}
+	source, literals := extractLiterals(source, opts)
 	renderer := blockRenderer{Engine: e, blockOptions: opts, literals: literals}
 	out, err := renderer.renderBlocks(ctx, source, variables)
 	if err != nil {
@@ -310,9 +308,13 @@ func (e *blockRenderer) renderBlocks(ctx context.Context, templateStr string, va
 		return "", fmt.Errorf("failed to convert template syntax: %w", err)
 	}
 
-	// Put raw text and comments in the source before Go executes expressions.
-	for i, literal := range e.literals {
-		converted = strings.ReplaceAll(converted, fmt.Sprintf("\x02%d\x02", i), "{{"+strconv.Quote(literal)+"}}")
+	// Turn source markers into actions before Go emits any bytes. Bind
+	// their values only on the execution copy, never in the shared cache.
+	mixed := len(values)+len(loops)+len(e.literals) > 0
+	if mixed {
+		converted = valueMarker.ReplaceAllStringFunc(converted, func(mark string) string {
+			return "{{renderSlot " + strconv.Quote(mark) + "}}"
+		})
 	}
 	// Get or parse template from cache
 	tmpl, cached := e.templateCache.Get(ctx, converted)
@@ -332,6 +334,16 @@ func (e *blockRenderer) renderBlocks(ctx context.Context, templateStr string, va
 		_ = e.templateCache.Set(ctx, converted, tmpl)
 	}
 
+	if mixed {
+		tmpl, err = tmpl.Clone()
+		if err != nil {
+			return "", err
+		}
+		tmpl.Funcs(template.FuncMap{"renderSlot": func(mark string) string {
+			return insertValues(mark, values, loops, e.literals)
+		}})
+	}
+
 	// Execute template using pooled buffer
 	buf := bufferpool.GetBytesBuffer()
 	defer bufferpool.PutBytesBuffer(buf)
@@ -349,7 +361,7 @@ func (e *blockRenderer) renderBlocks(ctx context.Context, templateStr string, va
 		return "", fmt.Errorf("failed to execute template: %w", err)
 	}
 
-	return insertValues(buf.String(), values, loops, nil), nil
+	return buf.String(), nil
 }
 
 // Keep offsets into the original source while hiding delimiters inside
@@ -697,10 +709,7 @@ func FileVariables(ctx context.Context, vars map[string]any) map[string]any {
 
 // ValidateTemplate validates template syntax
 func (e *Engine) ValidateTemplate(templateStr string) error {
-	templateStr, _, err := extractLiterals(templateStr, blockOptions{trim: true})
-	if err != nil {
-		return err
-	}
+	templateStr, _ = extractLiterals(templateStr, blockOptions{trim: true})
 	converted, err := e.convertJinja2Syntax(templateStr)
 	if err != nil {
 		return fmt.Errorf("failed to convert template syntax: %w", err)

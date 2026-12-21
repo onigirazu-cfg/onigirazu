@@ -54,7 +54,7 @@ tasks:
   environment:
     - "{{ lookup('env', 'TEST_ENV_JSON') | from_json }}"
     - "{{ data }}"
-    - {"{{ key }}": true, N: 5, X: "{{ omit }}"}
+    - {"{{ key }}": true, A: literal, N: 5, X: "{{ omit }}"}
   vars: {key: A}
 `), &play))
 	e.playEnvironment = play.Environment
@@ -63,7 +63,7 @@ tasks:
 	ctx := e.lazyHostContext(t.Context(), &hosts[0], vars, play.Vars, play.Tasks[0].Vars)
 	env, err := e.resolveEnvironment(ctx, play.Tasks[0].Environment, vars)
 	require.NoError(t, err)
-	require.Equal(t, map[string]any{"A": "True", "B": "{{ literal }}", "N": "5", "LOOKUP": "{{ literal }}"}, env)
+	require.Equal(t, map[string]any{"A": "literal", "{{ key }}": "True", "B": "{{ literal }}", "N": "5", "LOOKUP": "{{ literal }}"}, env)
 	require.NoError(t, e.executeTask(t.Context(), &play.Tasks[0], hosts[:1], play.Vars, &types.PlayResult{}))
 	var task types.Task
 	require.NoError(t, yaml.Unmarshal([]byte(`become_probe: {}
@@ -345,5 +345,27 @@ func TestStaticDependencyInclude(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.Equal(t, tc.parent == "true", e.getHostVar("u24", "ran") == true)
+	}
+}
+
+func TestNestedDependencyEnvironment(t *testing.T) {
+	e, hosts := roleTestEngine(t)
+	require.NoError(t, e.moduleRegistry.(*modules.Registry).Register("env_probe", environmentProbe{modules.NewBaseModule("env_probe")}))
+	play := parseRolePlay(t, e, map[string]string{
+		"play.yml": `- hosts: all
+  gather_facts: false
+  roles:
+    - role: grand
+      environment: {GRAND: g}`,
+		"roles/grand/tasks/main.yml":  "[]",
+		"roles/grand/meta/main.yml":   "dependencies: [{role: middle, environment: {MIDDLE: m}}]",
+		"roles/middle/tasks/main.yml": "[]",
+		"roles/middle/meta/main.yml":  "dependencies: [{role: leaf, environment: {LEAF: l}}]",
+		"roles/leaf/tasks/main.yml":   "- env_probe: {}",
+	})
+	_, err := e.executePlayOn(t.Context(), play, hosts)
+	require.NoError(t, err)
+	for _, h := range hosts {
+		require.Equal(t, map[string]string{"GRAND": "g", "MIDDLE": "m", "LEAF": "l"}, e.hostVariables(&h, nil)["received"])
 	}
 }

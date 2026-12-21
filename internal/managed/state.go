@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,9 +50,8 @@ type Record struct {
 	TaskName string                 `json:"task_name,omitempty"`
 	Origin   string                 `json:"origin"`
 	Before   map[string]interface{} `json:"before,omitempty"`
-	// Delegated stays true even if a direct task also claims this resource.
-	Delegated      bool      `json:"delegated,omitempty"`
-	TargetKnown    bool      `json:"target_known,omitempty"` // Captured after delegate tracking was introduced.
+	// A former delegated claim can still refer to a shared resource.
+	HadDelegation  bool      `json:"had_delegation,omitempty"`
 	PreventDestroy bool      `json:"prevent_destroy,omitempty"`
 	FirstApplied   time.Time `json:"first_applied"`
 	LastApplied    time.Time `json:"last_applied"`
@@ -67,7 +65,9 @@ func (r *Record) Address() string {
 // Action is what happens to the record once no task claims it
 func (r *Record) Action() string {
 	switch {
-	case r.PreventDestroy:
+	// A delegated capture may describe another machine than r.Host:
+	// never undo it on r.Host.
+	case r.PreventDestroy, r.HadDelegation:
 		return ActionForget
 	case r.Origin == OriginCreated:
 		return ActionDestroy
@@ -269,18 +269,8 @@ func (s *State) Untargeted(run Run) map[string]bool {
 	if run.VerifyOnly || !run.Complete || !run.AllHosts || !run.Scopes.AllPlays || run.Scopes.Hosts == nil {
 		return out
 	}
-	delegates := map[string]bool{}
-	for _, p := range run.Result.Plays {
-		for _, h := range p.Hosts {
-			for _, t := range h.Tasks {
-				if t.Delegate != "" && len(t.Resources) > 0 {
-					delegates[t.Delegate] = true
-				}
-			}
-		}
-	}
 	for _, r := range s.Resources {
-		if !run.Scopes.Hosts[r.Host] && !delegates[r.Host] {
+		if !run.Scopes.Hosts[r.Host] {
 			out[r.Host] = true
 		}
 	}
@@ -303,7 +293,7 @@ func (s *State) indexRecords() {
 			if r.earlierCapture(prev) {
 				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
 			}
-			prev.Delegated = prev.Delegated || r.Delegated
+			prev.HadDelegation = prev.HadDelegation || r.HadDelegation
 			prev.PreventDestroy = prev.PreventDestroy || r.PreventDestroy
 			continue
 		}
@@ -339,25 +329,13 @@ func (s *State) Update(run Run) []*Record {
 	}
 	for _, play := range run.Result.Plays {
 		for _, h := range play.Hosts {
-			source := hostRunFor(h.Host)
+			hr := hostRunFor(h.Host)
 			for _, t := range h.Tasks {
-				target := source
-				if t.Delegate != "" && len(t.Resources) > 0 {
-					target = hostRunFor(t.Delegate)
-					if !t.Skipped && !t.Failed {
-						source.executed[t.TaskKey] = true
-					}
-					if t.Failed && !t.Ignored || t.RolledBack {
-						source.unsafe = true
-					}
-				}
-				target.add(t)
+				hr.add(t)
 			}
 		}
 	}
-	claimed := map[string]bool{}
 	for host, hr := range hosts {
-		maps.Copy(claimed, hr.claimed)
 		for _, d := range hr.claims {
 			if run.Adopt && originOf(d.res) != OriginAdopted {
 				continue
@@ -382,11 +360,7 @@ func (s *State) Update(run Run) []*Record {
 		}
 		if why := held.reason(r); why != "" {
 			if run.Complete && (hr == nil || !hr.claimed[recordKey("", r.Type, r.ID)]) {
-				reason := "a task that could manage it did not complete"
-				if r.Delegated && held.delegateReason(r.Type) == why {
-					reason = "a delegated task could still manage it"
-				}
-				run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, %s (%s)", r.Type, r.ID, r.Host, reason, why))
+				run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, %s", r.Type, r.ID, r.Host, why))
 			}
 			continue
 		}
@@ -401,17 +375,30 @@ func (s *State) Update(run Run) []*Record {
 			}
 			r.Tasks = kept
 		}
-		// Different inventory and delegate keys can name the same machine.
-		if len(r.Tasks) == 0 && !claimed[recordKey("", r.Type, r.ID)] {
-			// Older versions recorded delegates under the inventory host.
-			// Never undo an unconfirmed capture on the wrong machine.
-			if !r.TargetKnown && held.delegateReason(r.Type) != "" {
-				r.PreventDestroy = true
-			}
+		if len(r.Tasks) == 0 {
 			orphans = append(orphans, r)
 		}
 	}
-	return orphans
+	// Check surviving claims only after pruning every host. Even a claim
+	// retained from an earlier run can protect a shared resource.
+	if len(orphans) == 0 {
+		return nil
+	}
+	owners := map[string]bool{} // value is true if any owner ever delegated
+	for _, r := range s.Resources {
+		if len(r.Tasks) > 0 {
+			key := recordKey("", r.Type, r.ID)
+			owners[key] = owners[key] || r.HadDelegation
+		}
+	}
+	return slices.DeleteFunc(orphans, func(r *Record) bool {
+		delegated, owned := owners[recordKey("", r.Type, r.ID)]
+		if owned && (delegated || r.HadDelegation) {
+			run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, another host still claims this shared resource", r.Type, r.ID, r.Host))
+			return true
+		}
+		return false
+	})
 }
 
 // keepClaim: the task still exists (or may: its scope was skipped) and, if
@@ -496,8 +483,7 @@ func (s *State) claim(host string, c claim, now time.Time) {
 	if !slices.Contains(r.Tasks, c.key) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
-	r.Delegated = r.Delegated || c.delegated
-	r.TargetKnown = true
+	r.HadDelegation = r.HadDelegation || c.delegated
 	r.TaskName = c.task
 	r.LastApplied = now
 	r.PreventDestroy = c.res.PreventDestroy
@@ -532,11 +518,6 @@ func HostRan(result *types.PlaybookResult, host string) bool {
 		for _, h := range play.Hosts {
 			if h.Host == host {
 				return true
-			}
-			for _, t := range h.Tasks {
-				if t.Delegate == host && len(t.Resources) > 0 {
-					return true
-				}
 			}
 		}
 	}

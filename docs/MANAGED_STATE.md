@@ -44,20 +44,17 @@ Every task that runs claims its resources, changed or not. Origin is set on firs
 - `adopted`: it was there already
 - `unknown`: nothing was captured (check mode, `no_log`)
 
-A delegated task claims resources on its `delegate_to` host. If two inventory hosts write the
-same file there, removing one task leaves the other claim in place. Tasks in `health_check`
-claim resources just like ordinary tasks. Moving a task there preserves its output.
+Apply records a task's claim under the inventory host it runs for, even when the task
+uses `delegate_to`. Adding, changing or removing a delegate leaves that record in place.
+Apply does not track delegate aliases. Tasks in `health_check` claim resources just like
+ordinary tasks. Moving a task there preserves its output.
 
-If any task claims a resource during a run, apply will neither remove nor restore a
-resource of the same type and ID on another host during that run. This protects a file
-when you add or remove `delegate_to`. It can also leave a stale record or keep a file
-at the same path on a different machine.
-
-Two delegate names can refer to the same machine. While any task delegates work in a
-resource family, apply keeps earlier delegated resources in that family across all delegate
-names. This also applies when the task succeeds. An unresolved delegated action protects
-every family. Changing an alias can therefore leave stale records until the last relevant
-delegation is gone.
+If another inventory host still claims the same resource type and ID, apply leaves the
+resource alone whenever either record has ever had a delegated claim. This protects a
+shared file even when the surviving claim comes from a previous run. Without delegation,
+hosts manage files at the same path independently.
+A record that ever had a delegated claim is only forgotten when its last claim goes,
+never removed or restored: its capture may describe the delegate, not the inventory host.
 
 File names such as
 `/etc/./app.conf` and `/etc/app.conf` refer to one record. A path containing a `..` component
@@ -75,15 +72,18 @@ resource with `state: absent` normally drops its record.
 Cleanup works separately for each host and each family of resources (files, packages, services,
 users and groups). If any task that could manage files on a host does not complete, apply keeps
 **all file claims** there. It can add new claims. It also leaves earlier file orphans alone.
-The same rule applies to each other family and to delegate hosts. A skipped `debug` task
-does not block cleanup.
+The same rule applies to each other family. A skipped `debug` task does not block cleanup.
+
+A task declared with `delegate_to` protects its entire family on **all inventory hosts**,
+even when it succeeds. For example, a delegated `copy` can delay cleanup of unrelated
+files until the playbook no longer delegates file tasks.
 
 This includes tasks in roles, dependencies, blocks and handlers. A false condition, an empty
 loop, a skipped or failed item, an unnotified handler or an early end to a play can all delay
 cleanup. A failure still counts if ignored, rescued or hidden by `failed_when`. A module
 that normally manages resources but reports none also delays cleanup. An unresolved action
 can affect every family. An include that did not run could delegate anywhere, so apply
-keeps every family on all hosts and delegate targets, including earlier targets. Cleanup never evaluates skipped arguments
+keeps every family on all hosts. Cleanup never evaluates skipped arguments
 to guess which resource a task would have managed.
 
 The cost is that stale files can stay indefinitely while a possible owner keeps skipping or

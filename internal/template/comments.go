@@ -33,9 +33,9 @@ var rawBlock = regexp.MustCompile(`(?s)^\{%[-+]?\s*raw\s*(-?)%\}(.*?)\{%(-?)\s*e
 // Scan in source order. A comment can contain arbitrary tags, and raw
 // blocks and quoted strings can contain comment delimiters. Placeholders
 // keep text on either side from forming a new tag or sharing whitespace.
-func extractLiterals(text string, opts blockOptions) (string, []string, error) {
+func extractLiterals(text string, opts blockOptions) (string, []string) {
 	if !strings.Contains(text, "{#") && !strings.Contains(text, "raw") {
-		return text, nil, nil
+		return text, nil
 	}
 	var out strings.Builder
 	var literals []string
@@ -51,7 +51,8 @@ func extractLiterals(text string, opts blockOptions) (string, []string, error) {
 		if tag[1] == '#' {
 			closeAt := strings.Index(tag[2:], "#}")
 			if closeAt < 0 {
-				return "", nil, fmt.Errorf("missing end of Jinja comment")
+				i += 2
+				continue
 			}
 			end = closeAt + 4
 		} else if m := rawBlock.FindStringSubmatch(tag); m != nil {
@@ -111,5 +112,5 @@ func extractLiterals(text string, opts blockOptions) (string, []string, error) {
 		i = 0
 	}
 	out.WriteString(text)
-	return out.String(), literals, nil
+	return out.String(), literals
 }

@@ -110,9 +110,13 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	if zip {
 		list = "unzip -Z1 " + qa + " 2>/dev/null"
 	}
-	// Ask tar to apply its own exclusion patterns to both listings.
+	// Use the same exclusion patterns for both listings.
 	opts := stringList(args["extra_opts"])
-	if !zip {
+	if zip {
+		if i := slices.Index(opts, "-x"); i >= 0 {
+			list += " " + shellJoin(opts[i:]...)
+		}
+	} else {
 		for i, opt := range opts {
 			if strings.HasPrefix(opt, "--exclude=") || opt == "--exclude" && i+1 < len(opts) {
 				if opt == "--exclude" {
@@ -125,6 +129,11 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	out, err := runShellOnHost(ctx, host, args, list)
 	if err != nil {
 		return fail(fmt.Sprintf("failed to read the archive %s: %v", src, err))
+	}
+	if !zip {
+		// BSD and GNU tar escape literal backslashes in their listings.
+		out = strings.ReplaceAll(out, `\\`, `\`)
+		list += ` | sed 's/\\\\/\\/g'`
 	}
 	members := archiveMembers(out)
 	if getBoolArg(args, "list_files", false) {
@@ -169,7 +178,7 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 				targets = append(targets, filepath.Join(dest, name))
 			}
 			script := "for d in " + shellJoin(targets...) + `; do
-				[ ! -L "$d" ] || continue
+				[ -e "$d" ] && [ ! -L "$d" ] || continue
 				` + attrs + `done`
 			if _, err := runShellOnHost(ctx, host, args, script); err != nil {
 				return fail(fmt.Sprintf("failed to set archive attributes: %v", err))
