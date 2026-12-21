@@ -112,14 +112,23 @@ func (d *Displayer) displayNormal(result *ExecutionResult) {
 		}
 
 		statusIcon := "✓"
+		handled := ""
+		if task.Ignored > 0 {
+			statusIcon = "!"
+			if d.useColors {
+				statusIcon = utils.Colors.Warning("!")
+			}
+			handled = fmt.Sprintf(", %d failed and handled", task.Ignored)
+		}
 		if task.Failed > 0 {
+			statusIcon = "✗"
 			if d.useColors {
 				statusIcon = utils.Colors.Error("✗")
 			}
 		}
 
-		fmt.Fprintf(d.output, "%d. %s %s [%d/%d] (%d%% success)\n",
-			i+1, statusIcon, task.Name, task.Success, task.Total, successRate)
+		fmt.Fprintf(d.output, "%d. %s %s [%d/%d] (%d%% success%s)\n",
+			i+1, statusIcon, task.Name, task.Success, task.Total, successRate, handled)
 
 		// Show error types if any failed
 		if task.Failed > 0 && len(task.ErrorsByType) > 0 {
@@ -141,8 +150,8 @@ func (d *Displayer) displayVerbose(result *ExecutionResult) {
 		fmt.Fprintln(d.output, strings.Repeat("─", 80))
 
 		// Show aggregated stats
-		fmt.Fprintf(d.output, "  Total: %d  Success: %d  Changed: %d  Failed: %d  Skipped: %d\n",
-			task.Total, task.Success, task.Changed, task.Failed, task.Skipped)
+		fmt.Fprintf(d.output, "  Total: %d  Success: %d  Changed: %d  Failed: %d  Skipped: %d  Handled: %d\n",
+			task.Total, task.Success, task.Changed, task.Failed, task.Skipped, task.Ignored)
 		fmt.Fprintf(d.output, "  Duration: %v\n", task.Duration.Round(0))
 
 		// Show errors with examples

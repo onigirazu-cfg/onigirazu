@@ -31,6 +31,7 @@ type TaskResult struct {
 	Failed       int                   `json:"failed"`
 	Changed      int                   `json:"changed"`
 	Skipped      int                   `json:"skipped"`
+	Ignored      int                   `json:"ignored,omitempty"` // failed, handled by ignore_errors or rescue; also in Success
 	Duration     time.Duration         `json:"duration"`
 	HostResults  map[string]HostResult `json:"host_results"`   // hostname -> result
 	ErrorsByType map[string][]string   `json:"errors_by_type"` // error type -> hosts

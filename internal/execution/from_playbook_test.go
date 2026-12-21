@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -141,6 +142,16 @@ func TestFromPlaybookResultKeepsTasksWithTheSameName(t *testing.T) {
 	}
 	if r := exec.Tasks[2].HostResults["a"]; r.Status != "ignored" || r.Output != "boom" {
 		t.Errorf("ignored failure = %+v", r)
+	}
+	if task := exec.Tasks[2]; task.Ignored != 1 || task.Success != 2 || task.Failed != 0 {
+		t.Errorf("handled failure counts = ignored %d, success %d, failed %d", task.Ignored, task.Success, task.Failed)
+	}
+	var out bytes.Buffer
+	NewDisplayerWithWriter(DisplayVerbose, false, &out).DisplayExecution(exec)
+	for _, want := range []string{"3. ! fail [2/2] (100% success, 1 failed and handled)", "1. ✓ debug [2/2] (100% success)", "Handled: 1"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("summary misses %q:\n%s", want, out.String())
+		}
 	}
 }
 
