@@ -32,9 +32,9 @@ hosts over SSH, or locally. Nothing is installed on the hosts; commands run thro
    (`show-execution`, `list-executions`), recorded in `~/.onigirazu/audit`
    (`internal/audit`), in the state file (`internal/state`) and in the managed state
    (`internal/managed`); `internal/rollback` takes snapshots for `rollback`.
-   A failure handled by `ignore_errors` or `rescue` counts as success in the
-   task line, which is marked `!` with the number of handled failures
-   (`Handled` in `--verbose`).
+   A failure caught by `ignore_errors` or `rescue` counts as success in the
+   task line, which is marked `!` with the number of caught failures
+   (`Caught` in `--verbose`); a failing rescue shows on its own task lines.
    The printed and cached execution record masks registered secrets in task names,
    host errors and task output.
 

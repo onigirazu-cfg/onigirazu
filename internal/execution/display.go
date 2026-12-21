@@ -118,7 +118,11 @@ func (d *Displayer) displayNormal(result *ExecutionResult) {
 			if d.useColors {
 				statusIcon = utils.Colors.Warning("!")
 			}
-			handled = fmt.Sprintf(", %d failed and handled", ignored)
+			noun := "failures"
+			if ignored == 1 {
+				noun = "failure"
+			}
+			handled = fmt.Sprintf(", %d %s caught", ignored, noun)
 		}
 		if task.Failed > 0 {
 			statusIcon = "✗"
@@ -139,8 +143,9 @@ func (d *Displayer) displayNormal(result *ExecutionResult) {
 	fmt.Fprintln(d.output)
 }
 
-// handledCount is the task's failed results handled by ignore_errors or rescue.
-// Results cached before the counter existed fall back to the per-host statuses.
+// handledCount is the task's failed results caught by ignore_errors or a rescue
+// section (the rescue may fail in turn; its own tasks show that). Results cached
+// before the counter existed fall back to each host's last status, a lower bound.
 func handledCount(task TaskResult) int {
 	if task.Ignored > 0 {
 		return task.Ignored
@@ -165,7 +170,7 @@ func (d *Displayer) displayVerbose(result *ExecutionResult) {
 		fmt.Fprintln(d.output, strings.Repeat("─", 80))
 
 		// Show aggregated stats
-		fmt.Fprintf(d.output, "  Total: %d  Success: %d  Changed: %d  Failed: %d  Skipped: %d  Handled: %d\n",
+		fmt.Fprintf(d.output, "  Total: %d  Success: %d  Changed: %d  Failed: %d  Skipped: %d  Caught: %d\n",
 			task.Total, task.Success, task.Changed, task.Failed, task.Skipped, handledCount(task))
 		fmt.Fprintf(d.output, "  Duration: %v\n", task.Duration.Round(0))
 

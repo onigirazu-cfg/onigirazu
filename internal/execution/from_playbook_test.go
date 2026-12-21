@@ -148,7 +148,7 @@ func TestFromPlaybookResultKeepsTasksWithTheSameName(t *testing.T) {
 	}
 	var out bytes.Buffer
 	NewDisplayerWithWriter(DisplayVerbose, false, &out).DisplayExecution(exec)
-	for _, want := range []string{"3. ! fail [2/2] (100% success, 1 failed and handled)", "1. ✓ debug [2/2] (100% success)", "Handled: 1"} {
+	for _, want := range []string{"3. ! fail [2/2] (100% success, 1 failure caught)", "1. ✓ debug [2/2] (100% success)", "Caught: 1"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("summary misses %q:\n%s", want, out.String())
 		}
@@ -157,7 +157,7 @@ func TestFromPlaybookResultKeepsTasksWithTheSameName(t *testing.T) {
 	exec.Tasks[2].Ignored = 0
 	out.Reset()
 	NewDisplayerWithWriter(DisplayNormal, false, &out).DisplayExecution(exec)
-	if !strings.Contains(out.String(), "3. ! fail [2/2] (100% success, 1 failed and handled)") {
+	if !strings.Contains(out.String(), "3. ! fail [2/2] (100% success, 1 failure caught)") {
 		t.Errorf("old cache summary misses the handled marker:\n%s", out.String())
 	}
 }
