@@ -277,3 +277,19 @@ func TestCompletedDelegationHoldsFamilyOnOtherHosts(t *testing.T) {
 	require.Len(t, r.Result.Kept, 1)
 	require.Contains(t, r.Result.Kept[0], "delegated task")
 }
+
+// An extracted archive may have written any file under its dest: those stay,
+// files elsewhere are still cleaned up.
+func TestUnarchiveHoldsItsDest(t *testing.T) {
+	s := &State{}
+	s.Update(run(true, nil, nil, task("old", fileRes("/srv/app/app.conf", "absent"), fileRes("/srv/application", "absent"), fileRes("/etc/other", "absent"))))
+	extract := task("extract")
+	extract.Module = "unarchive"
+	extract.Output = map[string]any{"dest": "/srv/app/"}
+	orphans := s.Update(run(true, nil, nil, extract))
+	require.Len(t, orphans, 2)
+	for _, o := range orphans {
+		require.NotEqual(t, "/srv/app/app.conf", o.ID)
+	}
+	require.NotNil(t, s.Find("h", "file", "/srv/app/app.conf"))
+}

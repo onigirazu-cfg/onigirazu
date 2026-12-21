@@ -192,14 +192,11 @@ func (e *ExecutionEngine) runMeta(ctx context.Context, task *types.Task, host *t
 	switch action := metaAction(task); action {
 	case "noop", "flush_handlers", "clear_host_errors", "refresh_inventory", "reset_connection":
 	case "clear_facts":
-		// ansible-core clears every host of the play (run_once or not);
-		// with a when, leave the hosts it did not hold for alone
-		names := []string{host.Name}
-		if len(task.When) == 0 {
-			e.mutex.Lock()
-			names = append(names, e.playHosts...)
-			e.mutex.Unlock()
-		}
+		// As ansible-core: once the condition holds for the host running
+		// it, every host of the play loses its facts (run_once or not)
+		e.mutex.Lock()
+		names := append([]string{host.Name}, e.playHosts...)
+		e.mutex.Unlock()
 		for _, name := range names {
 			e.clearFacts(name)
 		}

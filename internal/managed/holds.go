@@ -1,6 +1,9 @@
 package managed
 
 import (
+	"path/filepath"
+	"strings"
+
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -64,10 +67,21 @@ func (h holds) add(host, module, key string) {
 	}
 }
 
+// destHold prefixes the family of a hold on the files under one directory
+const destHold = "file under "
+
 func (h holds) reason(r *Record) string {
 	for _, k := range []familyKey{{r.Host, r.Type}, {r.Host, "*"}, {"*", r.Type}, {"*", "*"}} {
 		if why := h[k]; why != "" {
 			return why
+		}
+	}
+	if r.Type == "file" {
+		for k, why := range h {
+			dest, ok := strings.CutPrefix(k.family, destHold)
+			if ok && k.host == r.Host && (r.ID == dest || strings.HasPrefix(r.ID, strings.TrimSuffix(dest, "/")+"/")) {
+				return why
+			}
 		}
 	}
 	return ""
@@ -88,9 +102,19 @@ func (run Run) holds() holds {
 		for _, h := range p.Hosts {
 			for _, t := range h.Tasks {
 				family := Family(t.Module)
-				// unarchive never reports resources, even when it succeeds
-				missing := len(t.Resources) == 0 && family != "" && family != "*" &&
-					types.ShortModuleName(t.Module) != "unarchive"
+				missing := len(t.Resources) == 0 && family != "" && family != "*"
+				// unarchive reports no resources: once it extracted, hold
+				// only the files under its dest, which it may have written
+				if missing && !t.Skipped && !t.Failed && !t.RolledBack && !t.ModuleFailed &&
+					t.Delegate == "" && types.ShortModuleName(t.Module) == "unarchive" {
+					if dest, _ := t.Output["dest"].(string); filepath.IsAbs(dest) {
+						k := familyKey{h.Host, destHold + filepath.Clean(dest)}
+						if held[k] == "" {
+							held[k] = "an archive extracted under it may have written it (" + t.TaskKey + ")"
+						}
+						continue
+					}
+				}
 				if t.Skipped || t.Failed || t.RolledBack || t.ModuleFailed || missing {
 					module := t.Module
 					if t.Dynamic {

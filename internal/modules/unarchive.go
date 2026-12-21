@@ -116,10 +116,32 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 		if i := slices.Index(opts, "-x"); i >= 0 {
 			list += " " + shellJoin(opts[i:]...)
 		}
-	} else if len(opts) > 0 {
-		// List the names extraction writes, as ansible-core does: options
-		// such as --strip-components or --transform rename members.
-		list = "tar -tf " + qa + " --show-transformed-names " + shellJoin(opts...) + " 2>/dev/null"
+	} else {
+		// List the names extraction writes: --strip-components and
+		// --transform rename members (GNU tar shows the new names, as
+		// ansible-core lists them). Without them keep the portable listing.
+		var keep []string
+		renames := false
+		for i, opt := range opts {
+			switch {
+			case strings.HasPrefix(opt, "--strip-components"), strings.HasPrefix(opt, "--transform"), strings.HasPrefix(opt, "--xform"):
+				renames = true
+				keep = append(keep, opt)
+				if !strings.Contains(opt, "=") && i+1 < len(opts) {
+					keep = append(keep, opts[i+1])
+				}
+			case strings.HasPrefix(opt, "--exclude="):
+				keep = append(keep, opt)
+			case opt == "--exclude" && i+1 < len(opts):
+				keep = append(keep, opt+"="+opts[i+1])
+			}
+		}
+		if renames {
+			keep = append([]string{"--show-transformed-names"}, keep...)
+		}
+		if len(keep) > 0 {
+			list += " " + shellJoin(keep...)
+		}
 	}
 	out, err := runShellOnHost(ctx, host, args, list)
 	if err != nil {
