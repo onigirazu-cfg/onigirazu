@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The execution summary marks a task whose failure was handled by `ignore_errors` or a `rescue` section with `!` and shows how many hosts it failed on, for example `(100% success, 1 failed and handled)`. Before, such a task looked like a clean success. The verbose view adds a `Handled` count, and the cached task result an `ignored` field.
+- The execution summary marks a task whose failure was handled by `ignore_errors` or a `rescue` section with `!` and shows how many of its results failed (loop items count one by one, as in `[success/total]`), for example `(100% success, 1 failed and handled)`. Before, such a task looked like a clean success. The verbose view adds a `Handled` count, and the cached task result an `ignored` field. Runs cached by older versions get the marker from their per-host statuses.
 
 ### Security
 

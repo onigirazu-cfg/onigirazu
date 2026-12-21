@@ -153,6 +153,13 @@ func TestFromPlaybookResultKeepsTasksWithTheSameName(t *testing.T) {
 			t.Errorf("summary misses %q:\n%s", want, out.String())
 		}
 	}
+	// a run cached before the counter existed still shows the marker
+	exec.Tasks[2].Ignored = 0
+	out.Reset()
+	NewDisplayerWithWriter(DisplayNormal, false, &out).DisplayExecution(exec)
+	if !strings.Contains(out.String(), "3. ! fail [2/2] (100% success, 1 failed and handled)") {
+		t.Errorf("old cache summary misses the handled marker:\n%s", out.String())
+	}
 }
 
 // a task's duration is its wall time over hosts and loop items
