@@ -117,24 +117,20 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 			list += " " + shellJoin(opts[i:]...)
 		}
 	} else {
-		// List the names extraction writes: --strip-components and
-		// --transform rename members (GNU tar shows the new names, as
-		// ansible-core lists them). Without them keep the portable listing.
+		// List what extraction selects, under the names it writes, as
+		// ansible-core does: pass the options on, without verbose output.
+		// GNU tar shows renamed names (--strip-components, --transform)
+		// only when asked; without them keep the listing portable (BSD tar).
 		var keep []string
 		renames := false
-		for i, opt := range opts {
+		for _, opt := range opts {
 			switch {
+			case opt == "-v" || opt == "-vv" || opt == "--verbose":
+				continue
 			case strings.HasPrefix(opt, "--strip-components"), strings.HasPrefix(opt, "--transform"), strings.HasPrefix(opt, "--xform"):
 				renames = true
-				keep = append(keep, opt)
-				if !strings.Contains(opt, "=") && i+1 < len(opts) {
-					keep = append(keep, opts[i+1])
-				}
-			case strings.HasPrefix(opt, "--exclude="):
-				keep = append(keep, opt)
-			case opt == "--exclude" && i+1 < len(opts):
-				keep = append(keep, opt+"="+opts[i+1])
 			}
+			keep = append(keep, opt)
 		}
 		if renames {
 			keep = append([]string{"--show-transformed-names"}, keep...)

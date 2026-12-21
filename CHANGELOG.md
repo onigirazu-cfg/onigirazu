@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--skip-tags` follows ansible-core for tasks tagged `always`: a skipped tag of the task or `tagged` skips it, `all` does not unless `always` is skipped too.
 - `unarchive` sets ownership and permissions on the names extraction writes, so `--strip-components` or `--transform` no longer change an unrelated path in `dest`.
 - A static `import_tasks` no longer holds back cleanup of unrelated managed resources. A successful `unarchive` holds back only the files under its `dest`, which it may have written.
-- `meta: clear_facts` clears the gathered facts of every host in the play once its condition holds, also with `run_once`.
+- `meta: clear_facts` follows ansible-core: the condition of the first running host of the batch decides, and then every host of the play loses its gathered facts, also with `run_once`.
 - `unarchive` respects tar `--exclude` and zip `-x` when applying ownership and permissions. It handles backslashes in tar listings and skips missing members.
 - `copy` reads an unquoted `directory_mode` such as `0750` as an octal mode.
 - A malformed `#jinja2:` header in inline `copy` content now fails the task.

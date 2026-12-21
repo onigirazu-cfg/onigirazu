@@ -192,13 +192,27 @@ func (e *ExecutionEngine) runMeta(ctx context.Context, task *types.Task, host *t
 	switch action := metaAction(task); action {
 	case "noop", "flush_handlers", "clear_host_errors", "refresh_inventory", "reset_connection":
 	case "clear_facts":
-		// As ansible-core: once the condition holds for the host running
-		// it, every host of the play loses its facts (run_once or not)
+		// As ansible-core's linear strategy: the first host of the batch
+		// still running decides (its condition) and every host of the play
+		// loses its facts; the other hosts' runs do nothing.
 		e.mutex.Lock()
+		first := ""
+		batch := e.batchHosts
+		if len(batch) == 0 {
+			batch = e.playHosts
+		}
+		for _, name := range batch {
+			if !e.failedHosts[name] {
+				first = name
+				break
+			}
+		}
 		names := append([]string{host.Name}, e.playHosts...)
 		e.mutex.Unlock()
-		for _, name := range names {
-			e.clearFacts(name)
+		if first == "" || first == host.Name {
+			for _, name := range names {
+				e.clearFacts(name)
+			}
 		}
 	case "end_host":
 		e.endHosts(host.Name)

@@ -77,9 +77,10 @@ func (h holds) reason(r *Record) string {
 		}
 	}
 	if r.Type == "file" {
+		id := filepath.Clean(r.ID)
 		for k, why := range h {
 			dest, ok := strings.CutPrefix(k.family, destHold)
-			if ok && k.host == r.Host && (r.ID == dest || strings.HasPrefix(r.ID, strings.TrimSuffix(dest, "/")+"/")) {
+			if ok && k.host == r.Host && (id == dest || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) {
 				return why
 			}
 		}
