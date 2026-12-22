@@ -12,11 +12,11 @@ Releases are automatic. Merging a pull request to `main` with a squash subject t
 
    It runs `go test -race ./...`, pushes the tag `vX.Y.Z`, creates the GitHub Release with a changelog, and starts the Release Gate.
 2. **Release Gate** (`release-gate.yml`) on the tag: gosec (report only), govulncheck, gofmt/goimports/vet/staticcheck, race tests with coverage >= 45%, builds, golangci-lint. If all pass, it starts Release with its run ID.
-3. **Release** (`release.yml`): GoReleaser runs `go generate ./...` (embeds the Linux and Windows agents), publishes archives (with `onigirazu` and `onigirazu-test`), packages and `checksums.txt` to the GitHub Release; then the multi-arch image is pushed to GHCR.
+3. **Release** (`release.yml`): GoReleaser runs `go generate ./...` (embeds the Linux and Windows agents), checks that the module argument table is current, publishes archives (with `onigirazu` and `onigirazu-test`), packages and `checksums.txt` to the GitHub Release; then the multi-arch image is pushed to GHCR.
 
 Release verifies that `gate_run_id` belongs to `release-gate.yml`, matches the tag commit, and has a successful **Quality Gate** job before skipping duplicate tests. The gate run itself may still be in progress. Without a run ID, tests must pass before publishing.
 
-Release Gate, manual Release tests, and Coverage Gate use the 45% overall threshold in `scripts/ci/check-coverage.sh`.
+CI, Release Gate, and manual Release tests use the 45% overall threshold in `scripts/ci/check-coverage.sh`.
 
 The whole chain takes about 20 minutes.
 

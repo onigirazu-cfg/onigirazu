@@ -6,9 +6,8 @@ All automation is GitHub Actions in `.github/workflows/`. Dependency updates com
 
 | Workflow | Triggers | Jobs |
 |----------|----------|------|
-| CI (`ci.yml`) | push and PR to `main`, manual | `test`: vet, staticcheck (non-blocking), `go test -race`; `build`: linux/darwin amd64+arm64, windows amd64; `lint`: golangci-lint v2.13.2; `integration-tests`: smoke playbook against localhost, applied twice; `s3-state`: managed state in S3 (`scripts/garage-s3-test.sh`); `docker-build`: image build without push (push events only); `quality-gate` |
-| Code Quality (`code-quality.yml`) | push and PR to `main`, Sundays 02:00 UTC, manual | gofmt -s, goimports, vet, staticcheck, misspell, ineffassign, `go mod tidy` check (blocking); gocyclo, golines, TODO count (report only); coverage >= 45% with PR comment; `go doc` export; benchmarks |
-| Coverage Gate (`coverage-gate.yml`) | push and PR to `main`, manual | total coverage >= 45%, Codecov upload, PR comment |
+| CI (`ci.yml`) | push and PR to `main`, manual | `test`: vet, staticcheck (non-blocking), `go test -race`, total coverage >= 45%, coverage artifact and comment on same-repository PRs; `build`: linux/darwin amd64+arm64, windows amd64; `lint`: golangci-lint v2.13.2; `integration-tests`: smoke playbook against localhost, applied twice; `s3-state`: managed state in S3 (`scripts/garage-s3-test.sh`); `docker-build`: image build without push (push events only); `quality-gate` |
+| Code Quality (`code-quality.yml`) | push and PR to `main`, Sundays 02:00 UTC, manual | gofmt -s, goimports, vet, staticcheck, misspell, ineffassign, `go mod tidy` and module argument table checks (blocking); gocyclo, golines, TODO count (report only); `go doc` export; benchmarks on scheduled and manual runs only |
 | Security Scan (`security.yml`) | push and PR to `main`, Mondays 06:00 UTC, manual | govulncheck (blocking); gosec, Trivy, Nancy (report only, SARIF to code scanning); CodeQL; dependency review on PRs (fails on moderate or higher) |
 | License Check (`license-check.yml`) | push and PR to `main` | `go-licenses` check and report (non-blocking) |
 | Documentation (`docs.yml`) | push and PR to `main` | renders `README.md` to HTML and deploys `docs/` to GitHub Pages (on `main` only) |
@@ -37,6 +36,6 @@ The release chain is described in [Release Process](RELEASE_PROCESS.md).
 | `fmt`, `vet`, `lint`, `security`, `vuln-check` | go fmt + goimports, go vet, golangci-lint, gosec, govulncheck |
 | `hooks` | Use `.githooks`: pre-commit checks gofmt, regenerates the lint argument table when a module changes, runs golangci-lint on the changes |
 | `quality` | fmt, vet, lint, security, test |
-| `release-test` | GoReleaser snapshot, no publish |
+| `release-test` | tests, then a GoReleaser snapshot, no publish |
 | `release` | prompts for a version, pushes the tag |
 | `docker-build` | local image `onigirazu:latest` |

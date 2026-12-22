@@ -83,7 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `regex_replace` reads its replacement as Python's `re.sub` does: `\\` is one backslash, `$` is plain text (it was a group reference), `\g<name>` and `\g<1>` are groups, and a missing group or an unknown letter escape such as `\q` fails instead of giving empty text.
 - `to_json` keeps the written order of dicts built in an expression. Use `to_json(sort_keys=true)` for the previous sorted output. `to_nice_json`, `to_nice_yaml` and `to_yaml` accept `sort_keys=false` and `indent=`. You can also indent `to_json` output.
 
-- Releases require full tests or a verified Release Gate run for the tag commit; Release Gate, manual releases and Coverage Gate share a 45% overall coverage threshold
+- CI runs race tests once per pull request and checks the same 45% overall coverage threshold as release tests. Releases still require full tests or a verified Release Gate run for the tag commit.
 
 - `serve` and `listen` now keep managed resources that left the playbook by default. To restore removal or restoration in serve, set `destroy_orphans: true` with `kind: apply` and `approval: required` on the job. Listen has no opt-in; CLI `apply` defaults are unchanged.
 
