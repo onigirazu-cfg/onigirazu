@@ -167,7 +167,7 @@ jobs:
         cache: true
         cache-dependency-path: go.sum
 
-    # Only CI writes this cache.
+    # Only CI writes this cache. It speeds up compiling; -count=1 below still runs every test.
     - name: Restore CI Go build cache
       uses: actions/cache/restore@v6
       with:
@@ -179,7 +179,7 @@ jobs:
 
     - name: Run tests before release
       run: |
-        go test -race -coverprofile=coverage.out -covermode=atomic -timeout=10m ./...
+        go test -race -count=1 -coverprofile=coverage.out -covermode=atomic -timeout=10m ./...
 
     - name: Update version in code
       run: |
