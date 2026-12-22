@@ -149,7 +149,7 @@ func (m *CopyModule) Execute(ctx context.Context, host types.Host, args map[stri
 
 	// check mode takes the executor path, which only reads before its check
 	if isLocal && !inCheckMode(args) {
-		return m.applyOwnership(ctx, host, args, dest, owner, group)(m.executeLocal(args, dest, sourceData, backup, force, mode, owner, group, sourceChecksum, result))
+		return m.applyOwnership(ctx, host, args, dest, owner, group)(m.executeLocal(ctx, host, args, dest, sourceData, backup, force, mode, owner, group, sourceChecksum, result))
 	} else {
 		return m.applyOwnership(ctx, host, args, dest, owner, group)(m.executeRemote(ctx, host, args, dest, sourceData, backup, force, remoteSrc, mode, "", sourceChecksum, result))
 	}
@@ -228,7 +228,7 @@ func copyMode(mode string) (os.FileMode, bool) {
 }
 
 // executeLocal handles file copying on local host
-func (m *CopyModule) executeLocal(args map[string]interface{}, dest string, sourceData []byte, backup, force bool, mode, owner, group, sourceChecksum string, result types.TaskResult) (types.TaskResult, error) {
+func (m *CopyModule) executeLocal(ctx context.Context, host types.Host, args map[string]interface{}, dest string, sourceData []byte, backup, force bool, mode, owner, group, sourceChecksum string, result types.TaskResult) (types.TaskResult, error) {
 	// Check if destination exists
 	destExists := true
 	_, err := os.Stat(dest)
@@ -289,7 +289,7 @@ func (m *CopyModule) executeLocal(args map[string]interface{}, dest string, sour
 
 	// Ensure destination directory exists
 	destDir := filepath.Dir(dest)
-	if err := os.MkdirAll(destDir, 0750); err != nil {
+	if err := createParents(ctx, host, args, destDir, getStringArg(args, "directory_mode", "")); err != nil {
 		result.Failed = true
 		result.Error = fmt.Sprintf("failed to create destination directory %s: %v", destDir, err)
 		return result, err
@@ -437,6 +437,11 @@ func (m *CopyModule) executeRemote(ctx context.Context, host types.Host, args ma
 
 	if err := validateBeforeWrite(ctx, host, args, dest, sourceData); err != nil {
 		return fail(err.Error(), err)
+	}
+	if !current.Exists {
+		if err := createParents(ctx, host, args, filepath.Dir(dest), getStringArg(args, "directory_mode", "")); err != nil {
+			return fail(err.Error(), err)
+		}
 	}
 	if err := installRemoteFile(ctx, host, args, sshClient, dest, sourceData, fileMode, current); err != nil {
 		return fail(err.Error(), err)

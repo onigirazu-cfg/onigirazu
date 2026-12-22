@@ -29,6 +29,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Adding, changing or removing `delegate_to` keeps the claim on the inventory host. Shared delegated resources survive while any host still claims them. Paths managed directly on separate hosts can be cleaned up independently.
+- A delegated task protects its resource family on all hosts, even when it succeeds.
+- `file` creates the full directory path before applying restrictive permissions such as `0555` to new parents.
+- Shell expansions such as `${#v}` stay literal in arguments and templates when there is no closing `#}`.
+- Mixed Jinja and Go templates preserve control bytes in rendered values.
+- Nested role dependencies inherit the environment of intermediate roles.
+- Environment keys stay literal, so a key containing a template cannot overwrite another key.
+- A skipped include protects resources on all hosts because its tasks could delegate anywhere.
+- Interrupting a parallel run waits for active tasks before saving managed state.
+- Tasks in `health_check` claim resources, so moving a task there keeps its output.
+- When older state lists a file as both created and adopted at the same time, cleanup uses the created entry. Other ties keep the first entry.
+- Missing files in literal `include_tasks` only fail when the include runs, even in a role dependency.
+- Play variables no longer override `ansible_play_batch` or `ansible_play_hosts_all`.
+- Go templates preserve literal `<no value>` in raw blocks.
+- `unarchive` preserves spaces in member names when setting ownership and permissions.
+- `--skip-tags` follows ansible-core for tasks tagged `always`: a skipped tag of the task or `tagged` skips it, `all` does not unless `always` is skipped too.
+- `unarchive` sets ownership and permissions on the names extraction writes, so `--strip-components` or `--transform` no longer change an unrelated path in `dest`.
+- A static `import_tasks` no longer holds back cleanup of unrelated managed resources. A successful `unarchive` holds back only the files under its `dest`, which it may have written.
+- `meta: clear_facts` follows ansible-core: the condition of the first running host of the batch decides, and then every host of the play loses its gathered facts, also with `run_once`.
+- `unarchive` respects tar `--exclude` and zip `-x` when applying ownership and permissions. It handles backslashes in tar listings and skips missing members.
+- `copy` reads an unquoted `directory_mode` such as `0750` as an octal mode.
+- A malformed `#jinja2:` header in inline `copy` content now fails the task.
+
+- Apply keeps files and other resources when a task that could manage them skips or fails, including on a shared delegate host. Plan and apply explain what they kept. Verification and limited runs leave existing claims in place.
+
 - **Check your conditions:** `~` binds tighter than comparisons, `+` and `-`, as in Jinja. `when: path == dir ~ '/x'` compares with the joined path; it was read as `(path == dir) ~ '/x'`, a nonempty string, so the task always ran, also with `!=`. Such tasks are now skipped when the condition is false. `1 + 2 ~ 3` fails, as in Ansible.
 - **Check your dicts:** a bare name as a dict key is a variable, as in Jinja: `{k: 1}` uses the value of `k`, and fails when `k` is undefined. It used the letter `k`; write `{'k': 1}` for that.
 - `**` follows Jinja: whole numbers stay whole (`2 ** 3` gives 8, not 8.0), a chain is read from the left (`2 ** 3 ** 2` gives 64, not 512), and a sign belongs to the number (`-1 ** 2` gives 1). Zero to a negative power, a fractional power of a negative number and a result too large for a float fail instead of giving `inf` or `nan`.
@@ -40,7 +65,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chained inline ifs (`'a' if x else 'b' if y else 'c'`) work, also over several lines.
 - A filter or test call that is not closed (`{{ x | upper( }}`) is an ordinary error; it crashed the program or lost its argument.
 - Non-printable characters inside printed lists and dicts are escaped as Python does.
+- Role dependencies now expand task files, nested roles and handlers relative to their own directories.
+- Tasks resolve `environment` for each host and loop item. A mapping, an expression that returns one, or a list of either can supply the values.
+- Indirect variables respect play variables over inventory and `set_fact` values over task variables. `hostvars` keeps the inventory value when a play sets the same name.
+- `ansible_facts` starts empty and keeps existing facts across setup calls. Delegated tasks gather facts on the target and honor `delegate_facts`. `meta: clear_facts` clears gathered and cached facts while keeping `set_fact` variables for this run.
 
+- Jinja comments in templates, task arguments and variables now respect whitespace controls and skip evaluation of their contents. Comments preserve all bytes printed by expressions. Conditions ignore comments outside quoted strings.
+- Rendered text ends with the newlines Ansible gives it: the one after a final `{% endif %}` is no longer lost, and `"{{ value }}\n"` adds no empty line when the value already ends in a newline. Empty expressions retain the final newline at the top level and inside active branches and loops with `trim_blocks: false`. Files rendered by earlier versions can change once.
+- `file` with `state: directory` applies mode, owner and group to newly created parents and leaves existing parents alone. Explicit modes clear inherited setgid unless requested.
+- New parent directories for `file`, `copy` and `template` honor ownership and SELinux settings. `copy` supports `directory_mode`. `unarchive` applies attributes to archive members and top-level folders without changing unrelated files.
+- `--skip-tags` understands `all`, `tagged` and `untagged`. Earlier versions ignored these words and ran every task.
+- A task tagged `never` runs when `--tags` names another of its tags, as in Ansible.
+- `ufw` check mode compares only the address families rewritten in the dry run and reports no change when deleting an absent rule.
 - Go templates now read variables on demand, avoiding false cycles in chains of definitions and excluding internal keys from `len .`.
 - Dynamic `add_host` runs once per batch and dynamic `meta: flush_handlers` runs queued handlers.
 - Connection settings follow chains of definitions from `apply -e` and configured serve variables. Extra variables override computed values such as `group_names` even with task variables.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,8 +63,10 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	src, _ := args["src"].(string)
 	dest, _ := args["dest"].(string)
 	remoteSrc := getBoolArg(args, "remote_src", false)
-	owner := getStringArg(args, "owner", "")
-	group := getStringArg(args, "group", "")
+	attrs, err := pathAttributes(args, getStringArg(args, "mode", ""))
+	if err != nil {
+		return fail(err.Error())
+	}
 	result.Output["src"] = src
 	result.Output["dest"] = dest
 
@@ -107,9 +110,43 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	if zip {
 		list = "unzip -Z1 " + qa + " 2>/dev/null"
 	}
+	// Use the same exclusion patterns for both listings.
+	opts := stringList(args["extra_opts"])
+	if zip {
+		if i := slices.Index(opts, "-x"); i >= 0 {
+			list += " " + shellJoin(opts[i:]...)
+		}
+	} else {
+		// List what extraction selects, under the names it writes, as
+		// ansible-core does: pass the options on, without verbose output.
+		// GNU tar shows renamed names (--strip-components, --transform)
+		// only when asked; without them keep the listing portable (BSD tar).
+		var keep []string
+		renames := false
+		for _, opt := range opts {
+			switch {
+			case opt == "-v" || opt == "-vv" || opt == "--verbose":
+				continue
+			case strings.HasPrefix(opt, "--strip-components"), strings.HasPrefix(opt, "--transform"), strings.HasPrefix(opt, "--xform"):
+				renames = true
+			}
+			keep = append(keep, opt)
+		}
+		if renames {
+			keep = append([]string{"--show-transformed-names"}, keep...)
+		}
+		if len(keep) > 0 {
+			list += " " + shellJoin(keep...)
+		}
+	}
 	out, err := runShellOnHost(ctx, host, args, list)
 	if err != nil {
 		return fail(fmt.Sprintf("failed to read the archive %s: %v", src, err))
+	}
+	if !zip {
+		// BSD and GNU tar escape literal backslashes in their listings.
+		out = strings.ReplaceAll(out, `\\`, `\`)
+		list += ` | sed 's/\\\\/\\/g'`
 	}
 	members := archiveMembers(out)
 	if getBoolArg(args, "list_files", false) {
@@ -134,20 +171,30 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	if zip {
 		extract = fmt.Sprintf("unzip -o -q %s -d %s", qa, shellQuote(dest))
 	}
-	for _, opt := range stringList(args["extra_opts"]) {
+	for _, opt := range opts {
 		extract += " " + shellQuote(opt)
 	}
 	if _, err := runShellOnHost(ctx, host, args, extract); err != nil {
 		return fail(fmt.Sprintf("failed to extract %s: %v", src, err))
 	}
-	if owner != "" || group != "" {
-		spec := owner
-		if group != "" {
-			spec += ":" + group
-		}
-		for _, top := range topLevel(members) {
-			if _, err := runOnHost(ctx, host, args, "chown", "-R", spec, filepath.Join(dest, top)); err != nil {
-				return fail(fmt.Sprintf("failed to set the owner of %s: %v", top, err))
+	// Only archive members and their top-level folders receive attributes,
+	// as in ansible-core. Do not recurse into unrelated files in dest.
+	if attrs != "" {
+		// Bound command size and avoid one SSH command per member.
+		paths := slices.Concat(members, topLevel(members))
+		for batch := range slices.Chunk(paths, 64) {
+			var targets []string
+			for _, name := range batch {
+				if !filepath.IsLocal(name) || filepath.Clean(name) == "." {
+					return fail("invalid archive member")
+				}
+				targets = append(targets, filepath.Join(dest, name))
+			}
+			script := "for d in " + shellJoin(targets...) + `; do
+				[ -e "$d" ] && [ ! -L "$d" ] || continue
+				` + attrs + `done`
+			if _, err := runShellOnHost(ctx, host, args, script); err != nil {
+				return fail(fmt.Sprintf("failed to set archive attributes: %v", err))
 			}
 		}
 	}
@@ -194,7 +241,7 @@ func uploadArchive(ctx context.Context, host types.Host, args map[string]interfa
 func archiveMembers(listing string) []string {
 	var members []string
 	for _, line := range strings.Split(listing, "\n") {
-		line = strings.TrimPrefix(strings.TrimSpace(line), "./")
+		line = strings.TrimPrefix(line, "./")
 		line = strings.TrimSuffix(line, "/")
 		if line != "" && line != "." {
 			members = append(members, line)

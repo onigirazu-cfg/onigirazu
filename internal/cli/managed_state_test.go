@@ -86,35 +86,39 @@ func TestDestroyOrphansOfUntargetedHost(t *testing.T) {
 	log := logger.NewWithWriter(false, io.Discard)
 	store := managed.NewFileStore(filepath.Join(t.TempDir(), "site.yml"))
 	res := types.ManagedResource{Type: "file", ID: "/a", Before: map[string]interface{}{"path": "/a", "kind": "absent"}}
+	shared := types.ManagedResource{Type: "file", ID: "/shared", Before: map[string]any{"path": "/shared", "kind": "absent"}}
 	both := &types.PlaybookResult{Plays: []types.PlayResult{{Hosts: []types.HostResult{
-		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
-		{Host: "old", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
-		{Host: "gone", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
+		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{shared}}}},
+		{Host: "old", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res, shared}}}},
+		{Host: "gone", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res, shared}}}},
 	}}}}
 	scopes := engine.ManagedScopes{Keys: map[string]bool{"p/a": true}, Hosts: map[string]bool{"web": true, "old": true, "gone": true}, AllPlays: true}
 	updateManagedState(context.Background(), store, both, scopes, true, true, false, false, log)
 
 	// the play matches only web now; "gone" left the inventory too
 	one := &types.PlaybookResult{Plays: []types.PlayResult{{Hosts: []types.HostResult{
-		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{res}}}},
+		{Host: "web", Tasks: []types.TaskResult{{TaskKey: "p/a", Success: true, Resources: []types.ManagedResource{shared}}}},
 	}}}}
 	scopes.Hosts = map[string]bool{"web": true}
 	// with --limit nothing is untargeted
 	updateManagedState(context.Background(), store, one, scopes, true, false, true, false, log)
 	assert.Empty(t, one.Orphans)
 	m := updateManagedState(context.Background(), store, one, scopes, true, true, false, false, log)
-	assert.Len(t, one.Orphans, 2)
+	assert.Len(t, one.Orphans, 4)
 	u := &fakeUndo{}
 	var out bytes.Buffer
 	known := func(h string) bool { return h != "gone" }
 	require.NoError(t, m.destroyOrphans(context.Background(), u, one, known, func(int) bool { return true }, &out, log))
-	assert.Equal(t, []string{"/a"}, u.calls)
+	assert.ElementsMatch(t, []string{"/a", "/shared"}, u.calls)
 	assert.Contains(t, out.String(), "removed file /a on old")
 	assert.Contains(t, out.String(), "gone is in no play and not in the inventory")
 	st, err := store.Load(context.Background())
 	require.NoError(t, err)
 	assert.NotNil(t, st.Find("gone", "file", "/a"))
 	assert.Nil(t, st.Find("old", "file", "/a"))
+	// Without delegation each host owns its own /shared: web's claim does not keep old's file.
+	assert.Nil(t, st.Find("old", "file", "/shared"))
+	assert.NotNil(t, st.Find("gone", "file", "/shared"))
 }
 
 func TestDestroyOrphansMasksRegisteredSecret(t *testing.T) {
@@ -142,4 +146,24 @@ func TestDestroyOrphansMasksRegisteredSecret(t *testing.T) {
 	assert.Contains(t, out.String(), "  kept file /kept/*** on "+host+": holds ***\n")
 	assert.Contains(t, out.String(), "  failed file /failed/*** on "+host+": busy ***\n")
 	assert.Contains(t, u.calls, "/done/"+secret, "the real path is undone")
+}
+
+func TestHeldOrphanIsNotDestroyed(t *testing.T) {
+	ctx := t.Context()
+	log := logger.NewWithWriter(false, io.Discard)
+	store := managed.NewFileStore(filepath.Join(t.TempDir(), "site.yml"))
+	st := &managed.State{Resources: []*managed.Record{{Host: "h", Type: "file", ID: "/old", Origin: managed.OriginCreated}}}
+	require.NoError(t, store.Save(ctx, st))
+	for _, check := range []bool{true, false} {
+		result := runOf("h", types.TaskResult{TaskKey: "play/tasks/write", Module: "copy", Skipped: true})
+		m := updateManagedState(ctx, store, result, engine.ManagedScopes{}, true, true, check, false, log)
+		require.Empty(t, result.Orphans)
+		require.Equal(t, []string{"kept: file /old on h, a task that could manage it did not complete (play/tasks/write)"}, result.Kept)
+		u := &fakeUndo{}
+		require.NoError(t, m.destroyOrphans(ctx, u, result, anyHost, func(int) bool { return true }, io.Discard, log))
+		require.Empty(t, u.calls)
+		saved, err := store.Load(ctx)
+		require.NoError(t, err)
+		require.Len(t, saved.Orphans(), 1)
+	}
 }

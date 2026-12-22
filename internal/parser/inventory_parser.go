@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
@@ -558,7 +559,7 @@ func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}
 		case "ansible_password", "ansible_ssh_pass", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password":
 			if p.preserveStructure {
 				host.Vars[key] = types.InventoryNameOnly{}
-			} else if v, ok := value.(string); ok && (strings.Contains(v, "{{") || strings.Contains(v, "{%")) {
+			} else if v, ok := value.(string); ok && expression.HasTemplate(v) {
 				host.Vars[key] = value
 			} else {
 				if host.ConnectionSecrets == nil {
@@ -569,7 +570,7 @@ func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}
 		default:
 			host.Vars[key] = value
 		}
-		if v, ok := value.(string); ok && (strings.Contains(v, "{{") || strings.Contains(v, "{%")) {
+		if v, ok := value.(string); ok && expression.HasTemplate(v) {
 			continue
 		}
 		switch key {

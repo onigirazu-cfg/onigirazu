@@ -7,7 +7,14 @@ grep -E "^$HOST +file +/tmp/e2e-ms/existing +adopted" res
 grep -E "^$HOST +user +e2ems +created" res
 cp playbook.yml v1.yml
 trap 'cp v1.yml playbook.yml' EXIT
+# a file task that did not run (when: false) could manage any file on the
+# host: plan keeps them and says why
 cp v2.yml playbook.yml
+"$BIN" plan playbook.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
+grep -F "kept: file /tmp/e2e-ms/created on $HOST, a task that could manage it did not complete" out
+! grep -F -- "- file /tmp/e2e-ms/created on $HOST: remove" out
+# without it, the tasks that left the playbook are cleaned up
+cp v3.yml playbook.yml
 "$BIN" plan playbook.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
 grep -F -- "- file /tmp/e2e-ms/created on $HOST: remove" out
 grep -F -- "< file /tmp/e2e-ms/existing on $HOST: put back" out

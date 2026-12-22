@@ -54,7 +54,7 @@ Every task accepts these keywords next to its module:
 | `ignore_errors` | Continue on failure |
 | `notify`, `listen` | Handlers |
 | `become`, `become_user`, `become_method` | Privilege escalation |
-| `delegate_to`, `run_once`, `local_action` | Where and how often the task runs |
+| `delegate_to`, `delegate_facts`, `run_once`, `local_action` | Where and how often the task runs |
 | `block`, `rescue`, `always` | Task groups with error handling |
 | `check_mode` | `false` runs the task for real in a check run |
 | `environment`, `vars`, `tags`, `no_log`, `timeout` | Task environment, variables, tags, hidden output, time limit |
@@ -64,6 +64,26 @@ Every task accepts these keywords next to its module:
 A templated `become` (for example, `become: "{{ use_sudo }}"`) is rendered per host with the task's variables and interpreted as a boolean.
 
 A registered result that has `stdout`/`stderr` also gets `stdout_lines`/`stderr_lines`.
+
+### Task environment
+
+Set `environment` on a play, role, block or task, or under `include_role.apply`.
+Each level inherits the outer values. Inner settings and later entries in a list
+win for the same key. For example, this task adds a variable to a shared mapping.
+
+```yaml
+- name: Show the selected region
+  shell: 'echo "$REGION"'
+  environment:
+    - "{{ shared_env }}"
+    - REGION: "{{ item }}"
+  loop: [east, west]
+```
+
+Keys and values in the playbook are rendered per host and loop item. A mapping
+from a registered result, fact or lookup keeps its contents literal. Booleans
+become `True` or `False`. Use `default(omit)` to leave a key out. An undefined
+expression fails the task. Plain text that supplies no mapping produces a warning.
 
 ### Short Forms
 
@@ -252,10 +272,12 @@ Manage files, directories and links.
 | `force` | boolean | `false` | Replace an existing non-link path with the link |
 | `modification_time`, `access_time` | string | - | With `state: touch`: `preserve` on both leaves an existing file untouched |
 
+For new directories, `seuser`, `serole`, `setype` and `selevel` set individual SELinux context fields on enabled hosts. Use `_default` for the policy default of a field. Omitted fields keep their existing values.
+
 #### States
 
 - `file`: the path must exist; only its attributes are set (fails otherwise)
-- `directory`: create the directory (with parents)
+- `directory`: create missing parents and apply the requested mode, owner and group to each new directory. An explicit mode replaces inherited setgid bits. Existing parents keep their attributes. Without a mode, creation uses the host umask.
 - `touch`: create an empty file or update its timestamps (an existing file is reported unchanged)
 - `present`: create the file if it is missing; with `content`, write that content when it differs
 - `absent`: remove the file or directory
@@ -307,7 +329,7 @@ Directories, as in Ansible: `src: dir/` copies the directory's contents into `de
 directory itself (`dest/dir/...`); `mode`, `owner` and `group` apply to every file, empty directories are
 skipped, and the result has `files` and how many changed. A file copied to a `dest` ending in `/` or to an
 existing directory keeps its name in there. `content` with a `dest` ending in `/` fails. A missing parent
-directory of `dest` is created (Ansible fails there). `remote_src` copies single files only.
+directory of `dest` is created (Ansible fails there for single files). New directories use `directory_mode` (for example, `0750` or `"0750"`) or the host umask, the requested owner and group, and the SELinux settings described under `file`. Existing parents keep their attributes. `remote_src` copies single files only.
 
 #### Example
 
@@ -437,9 +459,17 @@ Render a Jinja2 template on the control machine and write it to the host.
 | `owner` | string | - | File owner |
 | `group` | string | - | File group |
 | `force` | boolean | `false` | Rewrite the file even when the content is unchanged |
-| `trim_blocks` | boolean | `true` | Remove the newline after a `{% ... %}` tag |
+| `trim_blocks` | boolean | `true` | Remove the first newline after a block or comment |
 | `lstrip_blocks` | boolean | `false` | Remove spaces before a tag at the start of a line (`{%+` keeps them) |
 | `validate` | string | - | Command run on a copy of the new content before the file is written, `%s` = the copy; a non-zero exit fails the task and leaves the file as it was (`/usr/sbin/sshd -t -f %s`) |
+
+In templates, task arguments and variable values, `{# ... #}` removes a comment without evaluating its contents. Comments can span lines. In a bare condition, quoted comment markers are literal text. Use `{% raw %}` and `{% endraw %}` around literal text such as `${#array[@]}`. An unclosed comment is an error.
+
+`{#-` and `-#}` strip adjacent whitespace. `{#+` preserves indentation and `+#}` preserves the following newline. A first line such as `#jinja2: lstrip_blocks: True, trim_blocks: False` overrides the block options. A malformed header fails the task, including in inline `copy` content.
+
+The renderer restores missing final newlines after a block or expression. For example, `"{{ value }}\n"` ends in one newline when the value has none or already ends in one. Extra newlines in the value are preserved. A list or mapping stays native only when the expression fills the entire argument.
+
+New parent directories use the host umask, the requested owner and group, and the SELinux settings described under `file`. File permissions apply only to the output file.
 
 `{%-`/`-%}` strip whitespace, as in Ansible. Both this module and `lookup('template', ...)` use "Ansible managed" for `ansible_managed` unless the playbook or inventory supplies a value, including a template. Returns `dest`, `size`, `checksum` and `backup_file` when a backup was made.
 
@@ -939,12 +969,15 @@ Extract a tar (any compression tar understands) or zip archive into an existing 
 | `dest` | string | - | Directory to extract into; it must exist |
 | `remote_src` | boolean | `false` | `src` is on the host |
 | `creates` | string | - | Skip when this path exists |
-| `owner`, `group` | string | - | Owner of the extracted files (recursive) |
+| `owner`, `group` | string | - | Owner and group of archive members and top-level folders |
+| `mode` | string | - | Octal mode for archive members and top-level folders |
+| `seuser`, `serole`, `setype`, `selevel` | string | - | SELinux context fields as described under `file` |
 | `extra_opts` | list | - | Extra options for `tar` / `unzip` |
 | `list_files` | boolean | `false` | Return the archive's members in `files` |
 
 The task is `ok` when every member of the archive already exists in `dest`; otherwise
-the archive is extracted over it. Zip archives need `unzip` on the host.
+the archive is extracted over it. Tar members excluded by `--exclude` in `extra_opts` are left out of
+the existence check and attribute changes. Zip archives need `unzip` on the host.
 
 ```yaml
 - name: Install the app
@@ -1721,7 +1754,7 @@ The Uncomplicated Firewall. Also `community.general.ufw`. One of `state`, `rule`
 | `log` | boolean | `false` | Log matching packets |
 | `comment` | string | - | Rule comment |
 
-A rule that exists is not added again. Returns `rule` and `commands`.
+A rule that exists is not added again. Check mode compares rule tuples only for the address families that the dry run rewrites. Deleting an absent rule reports no change. Returns `rule` and `commands`.
 
 ```yaml
 - ufw: {rule: allow, port: "22", proto: tcp}
@@ -2196,7 +2229,7 @@ All support check mode. Facts a module returns in `ansible_facts` become host va
 
 - `win_optional_feature`: `name` (one or a list), `state`, `include_parent`, `source`; returns
   `reboot_required`.
-- `win_disk_facts`: `ansible_facts.ansible_disks` (`number`, `size`, `partition_style`, `partition_count`,
+- `win_disk_facts`: `ansible_facts.disks` (`number`, `size`, `partition_style`, `partition_count`,
   `bus_type`, `friendly_name`, `partitions`, ...).
 - `win_initialize_disk`: `disk_number`, `uniqueid` or `path`; `style` gpt/mbr; `online`; `force` converts an
   initialized disk only when it has no partitions.
@@ -2308,7 +2341,7 @@ Put the host into a group named by `key` for the rest of the run (created when m
 
 ### set_fact
 
-Set variables for the current host for the rest of the run. Every argument becomes a variable; types are kept. `cacheable` is accepted and ignored.
+Set variables for the current host for the rest of the run. Values keep their types. With `cacheable: true`, the facts also appear in `ansible_facts`. Running `meta: clear_facts` clears the cached copy and keeps the variable for the rest of the run.
 
 #### Example
 
@@ -2408,12 +2441,16 @@ result, any template syntax in that result stays literal.
 ### include_role / import_role
 
 Run a role's tasks at this point. Both are resolved when the playbook is loaded.
+Roles listed in `meta/main.yml` run before their parent. Their task includes,
+handlers, files and templates resolve relative to the dependency's own directory.
+Both `include_tasks: nested.yml` and `include_tasks: {file: nested.yml}` select a task file.
 
 #### Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | - | Role name (required) |
+| `apply.environment` | mapping, expression or list | - | Environment inherited by the included tasks |
 | `tasks_from` | string | `main` | Task file of the role to run (`.yml` is added when there is no extension) |
 
 Tags of the task are added to the role's tasks.
@@ -2430,8 +2467,10 @@ Tags of the task are added to the role's tasks.
 ### setup
 
 Gather the facts of the host again (also `gather_facts`), e.g. after a task
-wrote a local fact. The host's variables get the new facts; the result's
-`ansible_facts` holds those `filter` selects.
+wrote a local fact. New facts merge into the host's `ansible_facts` under short
+names such as `hostname`. The top-level variable remains `ansible_hostname`.
+The registered result keeps the prefix in `result.ansible_facts.ansible_hostname`
+and contains only the facts selected by `filter`. See [delegated facts](../RUN_ONCE_DELEGATE_TO_GUIDE.md#delegate_to).
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -2471,6 +2510,7 @@ Engine actions.
 | Action | Effect |
 |--------|--------|
 | `flush_handlers` | Run notified handlers now |
+| `clear_facts` | Clear gathered and cacheable facts for the host. All `set_fact` variables and registered results remain for this run. |
 | `end_host` | Stop the play for this host |
 | `end_play` | Stop the play for all hosts |
 | `noop`, `clear_host_errors`, `refresh_inventory`, `reset_connection` | Accepted, no effect |

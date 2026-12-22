@@ -38,3 +38,44 @@ func TestPlayScopes(t *testing.T) {
 	assert.Equal(t, []string{"play:a", "play:#2:b", "play:#3:b", "play:#4:"},
 		playScopes([]types.Play{{Name: "a"}, {Name: "b"}, {Name: "b"}, {}}))
 }
+
+func TestManagedDeclarationsArePerHostAndOccurrence(t *testing.T) {
+	e := &ExecutionEngine{playHosts: []string{"h1", "h2"}}
+	dep := &types.Role{Name: "dep", Handlers: []types.Task{{Module: "copy", Name: "write", DelegateTo: "localhost"}}}
+	role := &types.Role{Name: "app", Dependencies: []*types.Role{dep}, Tasks: []types.Task{{Module: "service"}}}
+	tasks := []types.Task{{Module: "include_role", IncludedRole: role}, {Module: "debug", IncludeGroups: []uint64{1}}, {Module: "copy", Name: "write"}, {Module: "copy", Name: "write"}}
+	e.assignKeys(tasks, "play:web/tasks")
+	e.reached(&tasks[0], "h1")
+	e.reached(&tasks[1], "h1")
+	e.reached(&tasks[2], "h1")
+	ds := e.ManagedScopes().Declarations
+	assert.Len(t, ds, 6)
+	assert.Equal(t, map[string]bool{"h2": true}, ds[0].Pending)
+	assert.Equal(t, "localhost", ds[1].Delegate)
+	assert.Equal(t, "play:web/tasks/include_role#1/role:dep/handlers/write", ds[1].Key)
+	assert.Len(t, ds[1].Pending, 2)
+	assert.Len(t, ds[2].Pending, 2)
+	assert.Equal(t, map[string]bool{"h2": true}, ds[3].Pending)
+	assert.Len(t, ds[4].Pending, 1)
+	assert.Len(t, ds[5].Pending, 2)
+}
+
+func TestManagedScopesSnapshot(t *testing.T) {
+	e := &ExecutionEngine{playHosts: []string{"h"}}
+	tasks := []types.Task{{Module: "copy"}}
+	e.assignKeys(tasks, "play")
+	before := e.ManagedScopes()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.reached(&tasks[0], "h")
+	}()
+	for range 100 {
+		for host := range before.Declarations[0].Pending {
+			assert.Equal(t, "h", host)
+		}
+	}
+	<-done
+	assert.True(t, before.Declarations[0].Pending["h"])
+	assert.Empty(t, e.ManagedScopes().Declarations[0].Pending)
+}

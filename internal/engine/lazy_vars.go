@@ -34,15 +34,18 @@ func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, va
 
 func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars map[string]any, connection bool, definitions ...map[string]any) context.Context {
 	host := h.Name
-	var play, task map[string]any
+	var play, task, params map[string]any
 	if len(definitions) > 0 {
 		play = definitions[0]
 	}
 	if len(definitions) > 1 {
 		task = definitions[1]
 	}
+	if len(definitions) > 2 {
+		params = definitions[2]
+	}
 	previous, _ := ctx.Value(renderedKey(host)).(map[string]any)
-	loopData, _ := ctx.Value(loopDataKey{}).(map[string]bool)
+	loopData, _ := ctx.Value(loopDataKey{}).(map[string]any)
 	facts, _ := e.hostFactsOf(host)
 	var added inventory.RuntimeValues
 	if inv, ok := e.inventoryMgr.(interface {
@@ -77,10 +80,26 @@ func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars
 			}
 			continue
 		}
-		if (notLazy[name] && !(local && name == "inventory_hostname")) || loopData[name] {
+		if data, ok := loopData[name]; ok {
+			if !connection && len(definitions) > 1 {
+				vars[name] = data
+			}
+			continue
+		}
+		if notLazy[name] && !(local && name == "inventory_hostname") {
 			continue
 		}
 		stored, runtime := e.hostVars[host][name]
+		// Include and role arguments outrank set_fact, which in turn
+		// outranks task and block vars. Only the arguments are source.
+		if param, ok := params[name]; ok {
+			value, vars[name], local = param, param, true
+		} else if param, ok := scope.params[name]; ok && !connection {
+			value, vars[name], local = param, param, true
+		} else if _, fact := e.setFactKeys[host][name]; local && fact {
+			vars[name] = stored
+			continue
+		}
 		_, included := stored.(includedDefinition)
 		if !local && !included {
 			if runtime || reflect.DeepEqual(previous[name], value) || reflect.DeepEqual(facts[name], value) {
@@ -146,17 +165,18 @@ func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars
 // reading them, keeping the register, _task and loop items literal.
 func (e *ExecutionEngine) resultScope(ctx context.Context, h *types.Host, task *types.Task, variables map[string]any, result types.TaskResult) (context.Context, map[string]any) {
 	vars := e.mergeVariables(e.hostVariables(h, variables), task.Vars, e.extraVars)
-	loop, _ := ctx.Value(loopDataKey{}).(map[string]bool)
-	data := map[string]bool{"_task": true}
+	loop, _ := ctx.Value(loopDataKey{}).(map[string]any)
+	data := map[string]any{}
 	maps.Copy(data, loop)
 	value := registeredValue(result)
 	vars["_task"] = map[string]any{"result": value}
+	data["_task"] = vars["_task"]
 	if task.Register != "" {
-		data[task.Register] = true
+		data[task.Register] = value
 		vars[task.Register] = value
 	}
 	ctx = context.WithValue(ctx, loopDataKey{}, data)
-	return e.lazyHostContext(ctx, h, vars, variables, task.Vars), vars
+	return e.lazyHostContext(ctx, h, vars, variables, task.Vars, task.IncludeParams), vars
 }
 
 // Bind all names before reading any entry, including in an included file.

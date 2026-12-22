@@ -49,6 +49,11 @@ func (m *ModuleSyntaxValidator) ValidateTaskModule(task *types.Task, playIndex, 
 	// Extract base module name (remove any underscore variations)
 	moduleName := strings.TrimSpace(task.Module)
 
+	// A deferred task include is a directive handled by the engine.
+	if moduleName == "include_tasks" && task.Include != "" {
+		return nil
+	}
+
 	// an action whose module is a template is known only when it runs
 	if moduleName == types.DynamicAction {
 		return nil

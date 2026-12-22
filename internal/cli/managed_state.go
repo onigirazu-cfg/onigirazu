@@ -29,6 +29,7 @@ type managedRun struct {
 	check, complete bool
 	// untargeted: hosts no play matches any more
 	untargeted map[string]bool
+	candidates map[*managed.Record]bool
 }
 
 // updateManagedState records what the run's tasks manage in the playbook's
@@ -48,15 +49,20 @@ func updateManagedState(ctx context.Context, store managed.Store, result *types.
 		st = st.Clone()
 	}
 	run := managed.Run{Result: result, Complete: complete, AllHosts: allHosts, Adopt: adopt,
-		Scopes: managed.Scopes{Keys: scopes.Keys, Kept: scopes.Kept, KeptFor: scopes.KeptFor, Hosts: scopes.Hosts, AllPlays: scopes.AllPlays}}
+		Scopes: managed.Scopes{Declarations: scopes.Declarations, Keys: scopes.Keys, Kept: scopes.Kept, KeptFor: scopes.KeptFor, Hosts: scopes.Hosts, AllPlays: scopes.AllPlays}}
 	untargeted := st.Untargeted(run)
 	orphans := st.Update(run)
+	candidates := make(map[*managed.Record]bool, len(orphans))
+	for i, line := range result.Kept {
+		result.Kept[i] = logger.Scrub(line)
+	}
 	result.Orphans = nil
 	for _, r := range orphans {
+		candidates[r] = true
 		result.Orphans = append(result.Orphans, types.ManagedOrphan{Host: r.Host, Type: r.Type, ID: r.ID,
 			Task: r.TaskName, Action: r.Action()})
 	}
-	m := &managedRun{store: store, st: st, check: check, complete: complete, untargeted: untargeted}
+	m := &managedRun{candidates: candidates, store: store, st: st, check: check, complete: complete, untargeted: untargeted}
 	if !check || adopt {
 		m.save(ctx, log)
 	}
@@ -109,6 +115,9 @@ func (m *managedRun) destroyOrphans(ctx context.Context, u undoer, result *types
 	var act, forget []*managed.Record
 	gone := map[string]int{}
 	for _, r := range m.st.Orphans() {
+		if !m.candidates[r] {
+			continue
+		}
 		switch {
 		case m.untargeted[r.Host] && !known(r.Host):
 			// not in the inventory: nothing to connect to

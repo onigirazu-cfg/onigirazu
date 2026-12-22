@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,12 +47,14 @@ type Record struct {
 	// Tasks are the keys of the tasks that claim it; none: an orphan
 	Tasks []string `json:"tasks"`
 	// TaskName is the name of the task that claimed it last
-	TaskName       string                 `json:"task_name,omitempty"`
-	Origin         string                 `json:"origin"`
-	Before         map[string]interface{} `json:"before,omitempty"`
-	PreventDestroy bool                   `json:"prevent_destroy,omitempty"`
-	FirstApplied   time.Time              `json:"first_applied"`
-	LastApplied    time.Time              `json:"last_applied"`
+	TaskName string                 `json:"task_name,omitempty"`
+	Origin   string                 `json:"origin"`
+	Before   map[string]interface{} `json:"before,omitempty"`
+	// A former delegated claim can still refer to a shared resource.
+	HadDelegation  bool      `json:"had_delegation,omitempty"`
+	PreventDestroy bool      `json:"prevent_destroy,omitempty"`
+	FirstApplied   time.Time `json:"first_applied"`
+	LastApplied    time.Time `json:"last_applied"`
 }
 
 // Address names a record: host type id
@@ -62,7 +65,9 @@ func (r *Record) Address() string {
 // Action is what happens to the record once no task claims it
 func (r *Record) Action() string {
 	switch {
-	case r.PreventDestroy:
+	// A delegated capture may describe another machine than r.Host:
+	// never undo it on r.Host.
+	case r.PreventDestroy, r.HadDelegation:
 		return ActionForget
 	case r.Origin == OriginCreated:
 		return ActionDestroy
@@ -98,7 +103,13 @@ type State struct {
 	index map[string]*Record
 }
 
-func recordKey(host, typ, id string) string { return host + "\x00" + typ + "\x00" + id }
+func recordKey(host, typ, id string) string {
+	// A parent component may follow a symlink. Cleaning it can change the target.
+	if typ == "file" && !strings.Contains("/"+id+"/", "/../") {
+		id = filepath.Clean(id)
+	}
+	return host + "\x00" + typ + "\x00" + id
+}
 
 // Path is where the state of a playbook lives: .onigirazu/<name>.state.json
 // next to it, so every playbook of a directory has its own, or in
@@ -162,13 +173,25 @@ func (s *State) sort() {
 	})
 }
 
+// Captures from one apply share a timestamp. An absent file predates
+// the copy another spelling of the path found in that same run.
+func (r *Record) earlierCapture(prev *Record) bool {
+	if !r.FirstApplied.Equal(prev.FirstApplied) {
+		return r.FirstApplied.Before(prev.FirstApplied)
+	}
+	return r.Type == "file" && r.Before["kind"] == "absent" && prev.Origin == OriginAdopted
+}
+
 // Find returns the record of host/type/id
 func (s *State) Find(host, typ, id string) *Record {
 	// a map, not a scan: a run claims every resource of every host
 	if len(s.index) != len(s.Resources) {
 		s.index = make(map[string]*Record, len(s.Resources))
 		for _, r := range s.Resources {
-			s.index[recordKey(r.Host, r.Type, r.ID)] = r
+			k := recordKey(r.Host, r.Type, r.ID)
+			if prev := s.index[k]; prev == nil || r.earlierCapture(prev) {
+				s.index[k] = r
+			}
 		}
 	}
 	return s.index[recordKey(host, typ, id)]
@@ -177,7 +200,7 @@ func (s *State) Find(host, typ, id string) *Record {
 // Remove forgets a record; false when there is none
 func (s *State) Remove(host, typ, id string) bool {
 	for i, r := range s.Resources {
-		if r.Host == host && r.Type == typ && r.ID == id {
+		if recordKey(r.Host, r.Type, r.ID) == recordKey(host, typ, id) {
 			s.Resources = append(s.Resources[:i], s.Resources[i+1:]...)
 			s.index = nil
 			return true
@@ -212,8 +235,9 @@ func (s *State) Clone() *State {
 
 // Scopes is what a run saw of the playbook (engine.ManagedScopes)
 type Scopes struct {
-	Keys map[string]bool
-	Kept []string
+	Declarations []Declaration
+	Keys         map[string]bool
+	Kept         []string
 	// KeptFor: scope -> hosts that skipped it
 	KeptFor map[string][]string
 	// Hosts the plays matched; AllPlays: no play was cut short
@@ -223,8 +247,9 @@ type Scopes struct {
 
 // Run describes a finished run for Update
 type Run struct {
-	Result *types.PlaybookResult
-	Scopes Scopes
+	VerifyOnly bool
+	Result     *types.PlaybookResult
+	Scopes     Scopes
 	// Complete: the whole playbook was run (no --tags, --skip-tags or
 	// --start-at-task, not canceled); only then can claims be dropped
 	Complete bool
@@ -241,7 +266,7 @@ type Run struct {
 // unlimited run matched: all they hold is orphaned
 func (s *State) Untargeted(run Run) map[string]bool {
 	out := map[string]bool{}
-	if !run.Complete || !run.AllHosts || !run.Scopes.AllPlays || run.Scopes.Hosts == nil {
+	if run.VerifyOnly || !run.Complete || !run.AllHosts || !run.Scopes.AllPlays || run.Scopes.Hosts == nil {
 		return out
 	}
 	for _, r := range s.Resources {
@@ -252,48 +277,96 @@ func (s *State) Untargeted(run Run) map[string]bool {
 	return out
 }
 
+// Older state can have separate records for different spellings of a
+// single file. Keep the earliest capture and all claims before pruning.
+func (s *State) indexRecords() {
+	s.index = make(map[string]*Record, len(s.Resources))
+	records := s.Resources[:0]
+	for _, r := range s.Resources {
+		k := recordKey(r.Host, r.Type, r.ID)
+		if prev := s.index[k]; prev != nil {
+			for _, task := range r.Tasks {
+				if !slices.Contains(prev.Tasks, task) {
+					prev.Tasks = append(prev.Tasks, task)
+				}
+			}
+			if r.earlierCapture(prev) {
+				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
+			}
+			prev.HadDelegation = prev.HadDelegation || r.HadDelegation
+			prev.PreventDestroy = prev.PreventDestroy || r.PreventDestroy
+			continue
+		}
+		s.index[k] = r
+		records = append(records, r)
+	}
+	s.Resources = records
+}
+
 // Update records what the run's tasks manage and drops the claims of tasks
 // that left the playbook or no longer manage a resource. It returns the
 // orphans of the hosts the run touched.
 func (s *State) Update(run Run) []*Record {
+	if run.VerifyOnly {
+		return nil
+	}
 	if run.Now.IsZero() {
 		run.Now = time.Now().UTC()
 	}
+	s.indexRecords()
 	s.Serial++
 	s.Updated = run.Now
+	held := run.holds()
 	hosts := map[string]*hostRun{}
-	var order []string
+	hostRunFor := func(host string) *hostRun {
+		if hosts[host] == nil {
+			hosts[host] = &hostRun{executed: map[string]bool{}, declared: map[string]map[string]bool{}, claimed: map[string]bool{}}
+		}
+		return hosts[host]
+	}
+	for host := range run.Scopes.Hosts {
+		hostRunFor(host)
+	}
 	for _, play := range run.Result.Plays {
 		for _, h := range play.Hosts {
-			hr := hosts[h.Host]
-			if hr == nil {
-				hr = &hostRun{executed: map[string]bool{}, declared: map[string]map[string]bool{}}
-				hosts[h.Host] = hr
-				order = append(order, h.Host)
-			}
+			hr := hostRunFor(h.Host)
 			for _, t := range h.Tasks {
 				hr.add(t)
 			}
 		}
 	}
-	for _, host := range order {
-		hr := hosts[host]
+	for host, hr := range hosts {
 		for _, d := range hr.claims {
 			if run.Adopt && originOf(d.res) != OriginAdopted {
 				continue
 			}
 			s.claim(host, d, run.Now)
 		}
-		for _, a := range hr.absent {
-			s.Remove(host, a.Type, a.ID)
+		if run.Complete && !hr.unsafe {
+			for _, a := range hr.absent {
+				if r := s.Find(host, a.Type, a.ID); r != nil && held.reason(r) == "" {
+					s.Remove(host, a.Type, a.ID)
+				}
+			}
 		}
-		if !run.Complete || hr.unsafe {
+	}
+	untargeted := s.Untargeted(run)
+	var orphans []*Record
+	run.Result.Kept = nil
+	for _, r := range s.Resources {
+		hr := hosts[r.Host]
+		if hr == nil && !untargeted[r.Host] {
 			continue
 		}
-		for _, r := range s.Resources {
-			if r.Host != host {
-				continue
+		if why := held.reason(r); why != "" {
+			if run.Complete && (hr == nil || !hr.claimed[recordKey("", r.Type, r.ID)]) {
+				run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, %s", r.Type, r.ID, r.Host, why))
 			}
+			continue
+		}
+		if untargeted[r.Host] {
+			r.Tasks = nil
+		} else if run.Complete && !hr.unsafe {
 			kept := r.Tasks[:0]
 			for _, key := range r.Tasks {
 				if keepClaim(key, r, hr, run.Scopes) {
@@ -302,27 +375,37 @@ func (s *State) Update(run Run) []*Record {
 			}
 			r.Tasks = kept
 		}
-	}
-	untargeted := s.Untargeted(run)
-	for _, r := range s.Resources {
-		if untargeted[r.Host] {
-			r.Tasks = nil
-		}
-	}
-	var orphans []*Record
-	for _, r := range s.Orphans() {
-		if hosts[r.Host] != nil || untargeted[r.Host] {
+		if len(r.Tasks) == 0 {
 			orphans = append(orphans, r)
 		}
 	}
-	return orphans
+	// Check surviving claims only after pruning every host. Even a claim
+	// retained from an earlier run can protect a shared resource.
+	if len(orphans) == 0 {
+		return nil
+	}
+	owners := map[string]bool{} // value is true if any owner ever delegated
+	for _, r := range s.Resources {
+		if len(r.Tasks) > 0 {
+			key := recordKey("", r.Type, r.ID)
+			owners[key] = owners[key] || r.HadDelegation
+		}
+	}
+	return slices.DeleteFunc(orphans, func(r *Record) bool {
+		delegated, owned := owners[recordKey("", r.Type, r.ID)]
+		if owned && (delegated || r.HadDelegation) {
+			run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, another host still claims this shared resource", r.Type, r.ID, r.Host))
+			return true
+		}
+		return false
+	})
 }
 
 // keepClaim: the task still exists (or may: its scope was skipped) and, if
 // it ran on the host, it still declared the resource
 func keepClaim(key string, r *Record, hr *hostRun, scopes Scopes) bool {
 	if hr.executed[key] {
-		return hr.declared[key][r.Type+" "+r.ID]
+		return hr.declared[key][recordKey("", r.Type, r.ID)]
 	}
 	if scopes.Keys[key] {
 		return true // did not run here (when, loop without items, handler)
@@ -347,11 +430,13 @@ func keepClaim(key string, r *Record, hr *hostRun, scopes Scopes) bool {
 }
 
 type claim struct {
+	delegated bool
 	key, task string
 	res       types.ManagedResource
 }
 
 type hostRun struct {
+	claimed  map[string]bool
 	claims   []claim
 	absent   []types.ManagedResource
 	executed map[string]bool
@@ -365,7 +450,7 @@ func (hr *hostRun) add(t types.TaskResult) {
 		hr.unsafe = true
 		return
 	}
-	if t.TaskKey == "" || t.Skipped || t.Failed {
+	if t.TaskKey == "" || t.Skipped || t.Failed || t.ModuleFailed {
 		return
 	}
 	hr.executed[t.TaskKey] = true
@@ -377,8 +462,9 @@ func (hr *hostRun) add(t types.TaskResult) {
 			hr.absent = append(hr.absent, res)
 			continue
 		}
-		hr.declared[t.TaskKey][res.Type+" "+res.ID] = true
-		hr.claims = append(hr.claims, claim{key: t.TaskKey, task: t.TaskName, res: res})
+		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
+		hr.claimed[recordKey("", res.Type, res.ID)] = true
+		hr.claims = append(hr.claims, claim{delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
 	}
 }
 
@@ -394,13 +480,10 @@ func (s *State) claim(host string, c claim, now time.Time) {
 	} else if r.Origin == OriginUnknown && c.res.Before != nil {
 		r.Origin, r.Before = originOf(c.res), c.res.Before
 	}
-	found := false
-	for _, k := range r.Tasks {
-		found = found || k == c.key
-	}
-	if !found {
+	if !slices.Contains(r.Tasks, c.key) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
+	r.HadDelegation = r.HadDelegation || c.delegated
 	r.TaskName = c.task
 	r.LastApplied = now
 	r.PreventDestroy = c.res.PreventDestroy
