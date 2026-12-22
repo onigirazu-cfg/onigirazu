@@ -35,9 +35,8 @@ make test
 
 | Workflow | What must pass |
 |----------|----------------|
-| CI (`ci.yml`) | vet, race tests, cross-builds, golangci-lint, localhost smoke test, S3 state test |
-| Code Quality (`code-quality.yml`) | gofmt, goimports, staticcheck, misspell, ineffassign, `go mod tidy`, coverage >= 45% |
-| Coverage Gate (`coverage-gate.yml`) | total coverage >= 45% |
+| CI (`ci.yml`) | vet, race tests, total coverage >= 45%, cross-builds, golangci-lint, localhost smoke test, S3 state test |
+| Code Quality (`code-quality.yml`) | gofmt, goimports, staticcheck, misspell, ineffassign, `go mod tidy`, current module argument table |
 | Security Scan (`security.yml`) | govulncheck, CodeQL, dependency review |
 
 E2E (`e2e.yml`) runs on pull requests from branches of this repository, with the cases the change needs. It does not run for forks and Dependabot; a maintainer starts it by hand on a branch of this repository:
@@ -53,7 +52,7 @@ Cases live in `e2e/cases/`; see [e2e/README.md](e2e/README.md).
 
 Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/): `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `ci`, `chore`, with an optional scope, lowercase.
 
-Pull requests are squash-merged once CI, Code Quality, Coverage Gate, Security Scan (including CodeQL) and E2E are green; `main` requires no review:
+Pull requests are squash-merged once CI, Code Quality, Security Scan (including CodeQL) and E2E are green; `main` requires no review:
 
 ```bash
 gh pr merge <N> --squash --subject "feat(scope): summary (#<N>)"

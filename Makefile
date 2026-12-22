@@ -102,7 +102,7 @@ check-example: build
 	./bin/onigirazu apply examples/system-info.yml -i examples/inventory-localhost.yml --check
 
 # Test release process locally
-release-test:
+release-test: test
 	@echo "Testing release process..."
 	goreleaser release --snapshot --clean --skip=publish
 

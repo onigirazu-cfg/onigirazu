@@ -120,6 +120,16 @@ jobs:
         cache: true
         cache-dependency-path: go.sum
 
+    # Only CI writes this cache.
+    - name: Restore CI Go build cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/go-build
+        key: ${{ runner.os }}-go-build-1.26-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          ${{ runner.os }}-go-build-1.26-
+          ${{ runner.os }}-go-build-
+
     - name: Download dependencies
       run: go mod download
 

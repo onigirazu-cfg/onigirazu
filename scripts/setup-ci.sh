@@ -147,7 +147,6 @@ check_secrets() {
 
     REQUIRED_SECRETS=(
         "GH_TOKEN"
-        "CODECOV_TOKEN"
         "DOCKERHUB_USERNAME"
         "DOCKERHUB_TOKEN"
         "GPG_FINGERPRINT"

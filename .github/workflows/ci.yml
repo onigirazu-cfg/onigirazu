@@ -22,6 +22,9 @@ jobs:
       run: bash scripts/ci/test-release-gates.sh
 
   test:
+    permissions:
+      contents: read
+      pull-requests: write
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -68,6 +71,48 @@ jobs:
 
     - name: Run tests with race detection
       run: go test -race -coverprofile=coverage.out -covermode=atomic -timeout=10m ./...
+
+    - name: Check coverage threshold
+      id: coverage
+      run: bash scripts/ci/check-coverage.sh coverage.out
+
+    - name: Upload coverage report
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-report
+        path: coverage.out
+        if-no-files-found: ignore
+        retention-days: 30
+
+    - name: Comment PR with coverage results
+      if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.coverage.outputs.coverage != ''
+      continue-on-error: true
+      uses: actions/github-script@v9
+      env:
+        COVERAGE: ${{ steps.coverage.outputs.coverage }}
+        THRESHOLD: ${{ steps.coverage.outputs.threshold }}
+      with:
+        script: |
+          const coverage = process.env.COVERAGE;
+          const threshold = process.env.THRESHOLD;
+
+          const comment = `## Coverage Report
+
+          **Overall Coverage:** \`${coverage}%\`
+          **Threshold:** \`${threshold}%\`
+
+          ${Number(coverage) >= Number(threshold) ? '✅ Coverage check passed' : '❌ Coverage check failed'}
+
+          See the [CI run](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}) for details.
+          `;
+
+          await github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body: comment
+          });
 
   build:
     runs-on: ubuntu-latest

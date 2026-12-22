@@ -6,7 +6,9 @@ before:
   hooks:
     - go mod tidy
     - go generate ./...
-    - go test ./...
+    # the full suite ran in the gate, before the generation above: check only what it changes
+    - git diff --exit-code -- internal/modules/module_args.go
+    - go test ./internal/agentbin
 
 builds:
   - id: onigirazu
