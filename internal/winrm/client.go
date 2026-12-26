@@ -59,7 +59,7 @@ func SettingsFor(host types.Host) (Settings, error) {
 	if s.Address == "" {
 		s.Address = host.Name
 	}
-	if s.Password == "" {
+	if s.Password == "" && !host.ShadowedAliases["ansible_password"] {
 		s.Password = hostVar(host, "ansible_password")
 	}
 	scheme := hostVar(host, "ansible_winrm_scheme")

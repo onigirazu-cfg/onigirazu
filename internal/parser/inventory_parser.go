@@ -517,7 +517,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 		hosts := map[string]*types.Host{}
 		for _, name := range w.order {
 			data := w.raw[name]
-			if _, set := data["ansible_port"]; !set && w.suffixPorts[name] != 0 {
+			if data["ansible_port"] == nil && w.suffixPorts[name] != 0 {
 				data["ansible_port"] = w.suffixPorts[name]
 			}
 			if host := p.parseAnsibleHost(name, data); host != nil {

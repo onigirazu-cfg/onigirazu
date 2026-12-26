@@ -188,6 +188,8 @@ func (h *Host) MergeInventoryHost(name string, src *Host) {
 	}
 	if replace("insecure_ignore_host_key", src.InsecureIgnoreHostKey, "insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key", "ansible_host_key_checking", "ansible_ssh_host_key_checking") {
 		h.InsecureIgnoreHostKey = src.InsecureIgnoreHostKey
+		// Set again below if src uses the native field too.
+		delete(h.InventoryFields, "insecure_ignore_host_key")
 	}
 	if replace("port", src.Port != 0 && src.Vars["_original_port"] != 0, "onigirazu_port", "ansible_port", "ansible_ssh_port") {
 		h.Port = src.Port

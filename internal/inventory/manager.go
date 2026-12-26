@@ -477,7 +477,9 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 		}
 		for i := range inventory.Hosts {
 			h := &inventory.Hosts[i]
-			all.Hosts[h.Name] = h
+			if all.Hosts[h.Name] == nil { // an entry written in all keeps its overrides
+				all.Hosts[h.Name] = h
+			}
 		}
 		for _, groupName := range slices.Sorted(maps.Keys(inventory.Groups)) {
 			g := inventory.Groups[groupName]
@@ -795,7 +797,9 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	overlay.MergeInventoryHost(host.Name, host)
 	connectionVars := overlay.Vars
 	for name := range merged {
-		if _, kept := connectionVars[name]; !kept {
+		_, kept := connectionVars[name]
+		_, secret := overlay.ConnectionSecrets[name]
+		if !kept && !secret {
 			if hostCopy.ShadowedAliases == nil {
 				hostCopy.ShadowedAliases = make(map[string]bool)
 			}
