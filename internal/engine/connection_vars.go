@@ -25,11 +25,21 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 		// -e wins whichever alias it is given under: -e ansible_user=x over
 		// an inventory onigirazu_user
 		pick := func() (string, interface{}) {
-			for _, layer := range []map[string]interface{}{e.extraVars, vars} {
-				for _, name := range names {
-					if v, ok := layer[name]; ok && v != nil {
-						return name, vars[name]
-					}
+			for _, name := range names {
+				if e.extraVars[name] != nil {
+					return name, vars[name]
+				}
+			}
+			// Only -e can override a native host key policy.
+			if names[0] == "insecure_ignore_host_key" && host.InventoryFields["insecure_ignore_host_key"] {
+				return "", nil
+			}
+			for _, name := range names {
+				if host.ShadowedAliases[name] && e.getHostVar(host.Name, name) == nil {
+					continue
+				}
+				if vars[name] != nil {
+					return name, vars[name]
 				}
 			}
 			return "", nil

@@ -211,5 +211,5 @@ func TestInheritedConnectionAliasStaysVisible(t *testing.T) {
 	require.Len(t, hosts, 1)
 	assert.Equal(t, "host-user", hosts[0].User)
 	assert.Equal(t, "host-user", hosts[0].Vars["ansible_user"])
-	assert.Equal(t, "host-user", hosts[0].Vars["ansible_ssh_user"])
+	assert.Equal(t, "group-user", hosts[0].Vars["ansible_ssh_user"])
 }

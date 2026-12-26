@@ -93,7 +93,7 @@ func parseIniHostLine(line string) ([]string, map[string]any, error) {
 		vars["ansible_user"] = user
 		spec = address
 	}
-	names, port, err := expandHostPattern(spec)
+	names, port, err := expandHostPattern(spec, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -126,9 +126,11 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") && !hostRange.MatchString(line) {
-			name, kind, found := strings.Cut(line[1:len(line)-1], ":")
-			if !found || kind == "children" || kind == "vars" {
+		header, _, _ := strings.Cut(line, "#")
+		header = strings.TrimSpace(header)
+		if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") && !hostRange.MatchString(header) {
+			name, kind, found := strings.Cut(header[1:len(header)-1], ":")
+			if !found || kind == "hosts" || kind == "children" || kind == "vars" {
 				current, section = group(name), kind
 				continue
 			}

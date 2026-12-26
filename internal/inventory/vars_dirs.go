@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
 
 	"gopkg.in/yaml.v3"
@@ -160,13 +161,26 @@ func (msl *MultiSourceLoader) applyVarsFiles() {
 		if host.Vars == nil {
 			host.Vars = make(map[string]interface{})
 		}
+		// Merge credentials together so any spelling replaces both the
+		// inline field and its aliases, including hidden literal values.
+		credentials := map[string]any{}
 		for k, v := range vars {
-			host.Vars[k] = v
+			switch k {
+			case "onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password",
+				"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass":
+				credentials[k] = v
+				logger.Redact(fmt.Sprint(v))
+			default:
+				host.Vars[k] = v
+			}
 			if msl.trackSources {
 				source := msl.varsSources.Hosts[name][k]
 				recordSource(msl.sources.Hosts, name, k, source)
 				msl.sources.hostLabels(host)[k] = source
 			}
+		}
+		if len(credentials) > 0 {
+			host.MergeInventoryHost(name, &types.Host{Vars: credentials})
 		}
 	}
 	// group entries are keyed by host name; their Name field may be empty

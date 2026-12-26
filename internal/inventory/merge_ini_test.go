@@ -343,3 +343,25 @@ func TestRepeatedINIHostAliases(t *testing.T) {
 		require.NotContains(t, inv.Hosts[0].Vars, "ansible_user")
 	}
 }
+
+func TestAllPrefersSharedThenSortedGroups(t *testing.T) {
+	inv := &types.Inventory{Hosts: []types.Host{{Name: "node", User: "shared"}, {Name: "only"}}, Groups: map[string]*types.Group{
+		"all": {Name: "all"},
+		"web": {Name: "web", Hosts: map[string]*types.Host{"node": {Name: "node"}, "other": {Name: "other"}}},
+		"db":  {Name: "db", Hosts: map[string]*types.Host{"node": {Name: "node"}, "other": {Name: "other"}}},
+	}}
+	m := setupTestManager(t)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("all")
+	require.NoError(t, err)
+	require.Len(t, hosts, 3)
+	for _, h := range hosts {
+		if h.Name == "node" {
+			require.Equal(t, "shared", h.User)
+		}
+	}
+	all := inv.Groups["all"].Hosts
+	require.Same(t, &inv.Hosts[0], all["node"])
+	require.Same(t, &inv.Hosts[1], all["only"])
+	require.Same(t, inv.Groups["db"].Hosts["other"], all["other"])
+}

@@ -68,14 +68,15 @@ func expandHostRange(pattern string) ([]string, error) {
 	}
 }
 
-func expandHostPattern(spec string) ([]string, int, error) {
+func expandHostPattern(spec string, strictPort bool) ([]string, int, error) {
 	var port int
 	if i := strings.LastIndexByte(spec, ':'); i > strings.LastIndexByte(spec, ']') && net.ParseIP(spec) == nil {
-		n, err := strconv.Atoi(spec[i+1:])
-		if err != nil || n < 1 || n > 65535 {
+		n, err := strconv.ParseUint(spec[i+1:], 10, 16)
+		if err == nil && n > 0 {
+			port, spec = int(n), spec[:i]
+		} else if strictPort {
 			return nil, 0, fmt.Errorf("invalid host port")
 		}
-		port, spec = n, spec[:i]
 	}
 	if strings.HasPrefix(spec, "[") && strings.HasSuffix(spec, "]") && net.ParseIP(spec[1:len(spec)-1]) != nil {
 		spec = spec[1 : len(spec)-1]

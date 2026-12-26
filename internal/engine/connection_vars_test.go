@@ -270,17 +270,26 @@ func TestHostKeyCheckingPrecedence(t *testing.T) {
 					vars[alias] = group
 				}
 				view := webHost(t, h, vars)
-				for _, extra := range values {
-					overrides := map[string]any{}
-					expected := want
-					if extra != nil {
-						overrides["ansible_ssh_host_key_checking"] = extra
-						expected = extra == false
+				for _, play := range values {
+					playVars := map[string]any{}
+					if play != nil {
+						playVars[alias] = play
 					}
-					e.SetExtraVars(overrides)
-					got, err := e.resolveConnection(t.Context(), view, nil)
-					require.NoError(t, err)
-					require.Equal(t, expected, got.InsecureIgnoreHostKey, "%s native=%v group=%v extra=%v", alias, native, group, extra)
+					for _, extra := range values {
+						overrides := map[string]any{}
+						expected := want
+						if native == nil && group == nil {
+							expected = play == false
+						}
+						if extra != nil {
+							overrides["ansible_ssh_host_key_checking"] = extra
+							expected = extra == false
+						}
+						e.SetExtraVars(overrides)
+						got, err := e.resolveConnection(t.Context(), view, playVars)
+						require.NoError(t, err)
+						require.Equal(t, expected, got.InsecureIgnoreHostKey, "%s native=%v group=%v play=%v extra=%v", alias, native, group, play, extra)
+					}
 				}
 			}
 		}
@@ -334,4 +343,58 @@ func TestSelectedGroupConnectionFields(t *testing.T) {
 	require.Equal(t, 2202, got.Port)
 	require.Equal(t, "second", got.KeyFile)
 	require.True(t, got.Password == "sample" && got.BecomePassword == "sample")
+}
+
+func TestConnectionReferencesInheritedAlias(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	for _, aliases := range [][2]string{{"ansible_user", "onigirazu_user"}, {"ansible_ssh_user", "ansible_user"}, {"onigirazu_user", "ansible_user"}} {
+		inherited, own := aliases[0], aliases[1]
+		h := webHost(t, &types.Host{Name: "node", Vars: map[string]any{own: "{{ " + inherited + " }}", "ansible_ssh_pass": "{{ onigirazu_password }}-host"}}, map[string]any{inherited: "deploy", "onigirazu_password": "example"})
+		require.Equal(t, "deploy", h.Vars[inherited])
+		require.Equal(t, "deploy", h.User)
+		require.True(t, h.Password == "example-host")
+		got, err := e.resolveConnection(t.Context(), h, nil)
+		require.NoError(t, err)
+		require.Equal(t, "deploy", got.User)
+		require.True(t, got.Password == "example-host")
+	}
+}
+
+func TestExplicitAddressEqualToName(t *testing.T) {
+	h := webHost(t, &types.Host{Name: "node", Address: "node", InventoryFields: map[string]bool{"address": true}}, map[string]any{"ansible_host": "192.0.2.1"})
+	require.Equal(t, "node", h.Address)
+	e, _ := becomeExprEngine(t)
+	got, err := e.resolveConnection(t.Context(), h, nil)
+	require.NoError(t, err)
+	require.Equal(t, "node", got.Address)
+}
+
+func TestHostVarsOverrideInlineSecrets(t *testing.T) {
+	for path, data := range map[string]string{"hosts.ini": "[web]\nnode ansible_password=inline ansible_become_password=inline\n", "hosts.yml": "web:\n  hosts:\n    node: {ansible_password: inline, ansible_become_password: inline}\n"} {
+		for _, keys := range [][2]string{{"ansible_password", "ansible_become_password"}, {"ansible_ssh_pass", "ansible_become_pass"}, {"ansible_ssh_password", "ansible_sudo_pass"}, {"onigirazu_password", "onigirazu_become_password"}} {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, path), []byte(data), 0600))
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "host_vars"), 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "host_vars", "node.yml"), []byte(keys[0]+": login-value\n"+keys[1]+": become-value\n"), 0600))
+			log := logger.New(false)
+			p := parser.NewEnhancedParser(nil, log)
+			inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{dir})
+			require.NoError(t, err)
+			m := inventory.NewManager(p, log, nil)
+			require.NoError(t, m.SetInventory(inv))
+			hosts, err := m.GetHosts("web")
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			require.True(t, hosts[0].Password == "login-value" && hosts[0].BecomePassword == "become-value")
+			e, _ := becomeExprEngine(t)
+			got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+			require.NoError(t, err)
+			require.True(t, got.Password == "login-value" && got.BecomePassword == "become-value")
+			listed, ok := m.AnsibleHostVars("node")
+			require.True(t, ok)
+			for _, key := range []string{keys[0], keys[1], "ansible_password", "ansible_become_password"} {
+				require.NotContains(t, listed, key)
+			}
+		}
+	}
 }

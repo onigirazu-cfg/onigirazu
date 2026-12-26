@@ -1628,3 +1628,43 @@ func TestExplicitPortOverRangeSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestLiteralColonHostNames(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	for _, input := range []string{"web:\n  hosts: {'node:blue': {}, 'node:0': {}, 'node:65536': {}, 'node:65535': {}}", `{"web":{"hosts":["node:blue","node:0","node:65536","node:65535"]},"_meta":{"hostvars":{}}}`} {
+		parse := p.parseYamlInventory
+		if input[0] == '{' {
+			parse = p.parseJsonInventory
+		}
+		inv, err := parse([]byte(input))
+		require.NoError(t, err)
+		hosts := inv.Groups["web"].Hosts
+		for _, name := range []string{"node:blue", "node:0", "node:65536"} {
+			require.Contains(t, hosts, name)
+		}
+		require.Equal(t, 65535, hosts["node"].Port)
+	}
+}
+
+func TestYamlExplicitPortAcrossGroups(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	for _, entries := range [][2]string{{"n2: {ansible_port: 2202}", "'n[1:3]:2200': {}"}, {"'n[1:3]:2200': {}", "n2: {ansible_port: 2202}"}} {
+		inv, err := p.parseYamlInventory([]byte("all:\n  hosts:\n    " + entries[0] + "\n  children:\n    web:\n      hosts:\n        " + entries[1] + "\n"))
+		require.NoError(t, err)
+		for _, h := range inv.Hosts {
+			require.Equal(t, map[string]int{"n1": 2200, "n2": 2202, "n3": 2200}[h.Name], h.Port)
+		}
+		require.Len(t, inv.Hosts, 3)
+	}
+}
+
+func TestIniHeadersAndRangeLines(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	inv, err := p.parseIniInventory([]byte("[web:hosts]\n[a:c].example.com\n[db] # comment\n[1:3]\n[db:vars] # c\ncount=5\n"))
+	require.NoError(t, err)
+	require.Len(t, inv.Groups["web"].Hosts, 3)
+	require.Contains(t, inv.Groups["web"].Hosts, "b.example.com")
+	require.Len(t, inv.Groups["db"].Hosts, 3)
+	require.Contains(t, inv.Groups["db"].Hosts, "2")
+	require.Equal(t, 5, inv.Groups["db"].Vars["count"])
+}

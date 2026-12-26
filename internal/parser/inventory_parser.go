@@ -311,7 +311,7 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 		})
 		group.Hosts = make(map[string]*types.Host, len(entries))
 		for _, pattern := range patterns {
-			names, port, err := expandHostPattern(pattern)
+			names, port, err := expandHostPattern(pattern, false)
 			if err != nil {
 				return nil, err
 			}
@@ -507,7 +507,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
 	if all != nil {
-		w := &ansibleWalk{inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w := &ansibleWalk{inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
 		if w.err != nil {
 			return nil, w.err
@@ -516,9 +516,9 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 		// them are merged, then it is parsed once
 		hosts := map[string]*types.Host{}
 		for _, name := range w.order {
-			var data interface{}
-			if raw := w.raw[name]; len(raw) > 0 {
-				data = raw
+			data := w.raw[name]
+			if _, set := data["ansible_port"]; !set && w.suffixPorts[name] != 0 {
+				data["ansible_port"] = w.suffixPorts[name]
 			}
 			if host := p.parseAnsibleHost(name, data); host != nil {
 				hosts[name] = host
@@ -813,11 +813,12 @@ func (p *InventoryParser) ParseInventoryOrInline(ctx context.Context, inventoryP
 
 // ansibleWalk collects the hosts and groups of an Ansible YAML inventory
 type ansibleWalk struct {
-	err       error
-	inventory *types.Inventory
-	raw       map[string]map[string]interface{} // host -> merged settings
-	members   map[string][]string               // group -> host names
-	order     []string                          // hosts as they first appear
+	suffixPorts map[string]int // defaults applied after merging settings from every group
+	err         error
+	inventory   *types.Inventory
+	raw         map[string]map[string]interface{} // host -> merged settings
+	members     map[string][]string               // group -> host names
+	order       []string                          // hosts as they first appear
 	// keyOrder: the order of the keys under "<group>/hosts" and
 	// "<group>/children" in the document; Ansible runs hosts in that order
 	keyOrder map[string][]string
@@ -856,7 +857,7 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 	}
 	if hostsData, ok := m["hosts"].(map[string]interface{}); ok {
 		for _, pattern := range orderedKeys(w.keyOrder[name+"/hosts"], hostsData) {
-			names, port, err := expandHostPattern(pattern)
+			names, port, err := expandHostPattern(pattern, false)
 			if err != nil {
 				w.err = err
 				return group
@@ -867,8 +868,8 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 					w.order = append(w.order, hostName)
 				}
 				explicit, _ := hostsData[hostName].(map[string]any)
-				if _, set := explicit["ansible_port"]; port != 0 && !set {
-					w.raw[hostName]["ansible_port"] = port
+				if port != 0 {
+					w.suffixPorts[hostName] = port
 				}
 				if settings, ok := hostsData[pattern].(map[string]interface{}); ok {
 					for k, v := range settings {

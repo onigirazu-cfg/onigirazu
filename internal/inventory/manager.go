@@ -470,17 +470,17 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 		return fmt.Errorf("failed to resolve group inheritance: %w", err)
 	}
 
-	// Validate host connectivity information
-	if err := m.validateHosts(inventory); err != nil {
-		return fmt.Errorf("host validation failed: %w", err)
-	}
-
 	// A group_vars file can introduce all after parsing the inventory.
 	if all := inventory.Groups["all"]; all != nil {
 		if all.Hosts == nil {
 			all.Hosts = map[string]*types.Host{}
 		}
-		for _, g := range inventory.Groups {
+		for i := range inventory.Hosts {
+			h := &inventory.Hosts[i]
+			all.Hosts[h.Name] = h
+		}
+		for _, groupName := range slices.Sorted(maps.Keys(inventory.Groups)) {
+			g := inventory.Groups[groupName]
 			for name, h := range g.Hosts {
 				if all.Hosts[name] == nil {
 					all.Hosts[name] = h
@@ -488,6 +488,11 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 			}
 		}
 	}
+	// Validate host connectivity information
+	if err := m.validateHosts(inventory); err != nil {
+		return fmt.Errorf("host validation failed: %w", err)
+	}
+
 	m.processGroupVariables(inventory)
 
 	return nil
@@ -642,10 +647,6 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 				host.Vars = make(map[string]interface{})
 			}
 
-			// Debug: log what we have in Vars
-			m.logger.Debug("Host '%s' in group '%s': Vars=%+v, User=%s, Address=%s",
-				hostName, groupName, host.Vars, host.User, host.Address)
-
 			// Process Onigirazu-style variables from host.Vars
 			if onigirazuHost, ok := host.Vars["onigirazu_host"].(string); ok && onigirazuHost != "" && !strings.Contains(onigirazuHost, "{{") && !strings.Contains(onigirazuHost, "{%") {
 				m.logger.Debug("Setting host.Address from onigirazu_host: %s", onigirazuHost)
@@ -731,15 +732,19 @@ func (m *Manager) getAllHosts() []types.Host {
 	// The play and hostvars both need this inventory. Avoid repeatedly
 	// reallocating the full host slice as the snapshot grows.
 	n := len(m.inventory.Hosts)
-	if all := m.inventory.Groups["all"]; all != nil {
+	all := m.inventory.Groups["all"]
+	if all != nil {
 		n = len(all.Hosts)
 	}
 	hosts := make([]types.Host, 0, n)
 	seen := make(map[string]bool, n)
 
-	for _, group := range m.inventory.Groups {
-		for _, host := range group.Hosts {
+	for _, name := range slices.Sorted(maps.Keys(m.inventory.Groups)) {
+		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] {
+				if all != nil && all.Hosts[host.Name] != nil {
+					host = all.Hosts[host.Name]
+				}
 				hosts = append(hosts, m.hostView(host))
 				seen[host.Name] = true
 			}
@@ -769,47 +774,6 @@ func (m *Manager) getGroupHosts(group *types.Group, groupName string) []types.Ho
 	return hosts
 }
 
-// keepInheritedAliases keeps the spellings of a connection setting that groups
-// used, now with the host's value: templates may refer to any of them.
-func keepInheritedAliases(vars, inherited map[string]interface{}, host *types.Host) {
-	var address, port, user, key interface{}
-	if host.Address != "" && host.Address != host.Name {
-		address = host.Address
-	}
-	if host.Port != 0 && host.Vars["_original_port"] != 0 {
-		port = host.Port
-	}
-	if host.User != "" {
-		user = host.User
-	}
-	if host.KeyFile != "" {
-		key = host.KeyFile
-	}
-	for _, setting := range []struct {
-		value   interface{}
-		aliases []string
-	}{
-		{address, []string{"onigirazu_host", "ansible_host", "ansible_ssh_host"}},
-		{user, []string{"onigirazu_user", "ansible_user", "ansible_ssh_user"}},
-		{port, []string{"onigirazu_port", "ansible_port", "ansible_ssh_port"}},
-		{key, []string{"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"}},
-	} {
-		value := setting.value
-		for _, name := range setting.aliases {
-			if own, ok := host.Vars[name]; ok {
-				value = own
-				break
-			}
-		}
-		for _, name := range setting.aliases {
-			_, had := inherited[name]
-			if _, kept := vars[name]; had && !kept && value != nil {
-				vars[name] = value
-			}
-		}
-	}
-}
-
 // hostView returns a copy of a host with the variables of every group it
 // belongs to: "all" first, then parent groups before their children (by
 // depth, priority, then name), and the host's own variables over all of them. The same
@@ -825,20 +789,21 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	})
 	hostCopy := *host
 	hostCopy.InventorySnapshot = true
-	// Apply the selected entry last, clearing inherited aliases for each
-	// connection field it sets, just as when merging inventory sources.
+	// Keep inherited values for templates. Only the connection lookup
+	// drops aliases replaced by the selected entry.
 	overlay := types.Host{Vars: maps.Clone(merged)}
 	overlay.MergeInventoryHost(host.Name, host)
-	hostCopy.Vars = overlay.Vars
-	keepInheritedAliases(hostCopy.Vars, merged, host)
-	if original, ok := host.Vars["_original_port"]; ok {
-		hostCopy.Vars["_original_port"] = original
+	connectionVars := overlay.Vars
+	for name := range merged {
+		if _, kept := connectionVars[name]; !kept {
+			if hostCopy.ShadowedAliases == nil {
+				hostCopy.ShadowedAliases = make(map[string]bool)
+			}
+			hostCopy.ShadowedAliases[name] = true
+		}
 	}
-
-	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
-	for name, value := range hostCopy.Vars {
-		connectionVars[name] = value
-	}
+	maps.Copy(merged, host.Vars)
+	hostCopy.Vars = merged
 	overrides := make(map[string]interface{}, len(m.connOverrides))
 	for name, value := range m.connOverrides {
 		switch name {
@@ -950,7 +915,7 @@ func groupVar(vars map[string]interface{}, names ...string) (interface{}, bool) 
 // applyGroupConnectionVars fills connection fields the host leaves at their
 // defaults from group variables (ansible_user in group_vars/all, ...)
 func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interface{}) {
-	if v, ok := groupVar(vars, "onigirazu_host", "ansible_host", "ansible_ssh_host", "address"); ok && (host.Address == "" || host.Address == host.Name) {
+	if v, ok := groupVar(vars, "onigirazu_host", "ansible_host", "ansible_ssh_host", "address"); ok && !host.InventoryFields["address"] && (host.Address == "" || host.Address == host.Name) {
 		hostCopy.Address = fmt.Sprint(v)
 	}
 	if v, ok := groupVar(vars, "onigirazu_user", "ansible_user", "ansible_ssh_user", "user"); ok && host.User == "" {

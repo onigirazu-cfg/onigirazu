@@ -34,6 +34,8 @@ type Host struct {
 	// (ConnectTimeout, ProxyJump, ProxyCommand are used)
 	SSHArgs string                 `yaml:"-" json:"-"`
 	Vars    map[string]interface{} `yaml:"vars,omitempty"`
+	// ShadowedAliases remain available to templates but cannot select a connection.
+	ShadowedAliases map[string]bool `yaml:"-" json:"-"`
 	// ConnectionSecrets preserves host-level password variables outside inventory listings.
 	ConnectionSecrets map[string]interface{} `yaml:"-" json:"-"`
 	// BecomePassword is given to sudo (ansible_become_password); never
@@ -142,6 +144,7 @@ func (h *Host) CloneInventoryHost() *Host {
 	clone := *h
 	clone.Vars = maps.Clone(h.Vars)
 	clone.InventoryFields = maps.Clone(h.InventoryFields)
+	clone.ShadowedAliases = maps.Clone(h.ShadowedAliases)
 	clone.ConnectionSecrets = maps.Clone(h.ConnectionSecrets)
 	return &clone
 }

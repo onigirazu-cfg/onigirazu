@@ -107,6 +107,9 @@ databases
 environment=production
 ```
 
+`[web:hosts]` and `[web]` both start a host section. Section headers can end with a
+comment, as in `[web:vars] # defaults`.
+
 Hosts before the first section stay in `ungrouped` only if no source puts them in a group
 other than `all` or `ungrouped`. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
@@ -129,7 +132,9 @@ INI host names and YAML host keys accept inclusive ranges. For example,
 `n[01:03:2][a:b].example.com` expands to `n01a.example.com`, `n01b.example.com`,
 `n03a.example.com` and `n03b.example.com`. Quote range keys in YAML. A single pattern can
 expand to at most one million names. In Ansible YAML, an explicit host's
-`ansible_port` takes precedence over a range's port suffix in either order.
+`ansible_port` takes precedence over a range's port suffix even across groups, in either order.
+YAML and dynamic JSON treat `node:blue` as a literal name. Only a numeric suffix
+from 1 through 65535 sets a port. INI rejects invalid port suffixes.
 
 ## Plain host list
 
@@ -342,10 +347,14 @@ inventory sets nothing.
 
 These variables also work as group variables (`all: vars: ansible_user: deploy`, group_vars
 files): a host takes them unless it sets its own. Connection fields on the selected
-group's host entry take precedence over aliases from other groups. For example,
-`insecure_ignore_host_key: false` keeps host key checking enabled even if a group
+group's host entry take precedence over aliases from other groups. Templates can
+still read inherited values under their original names. For example, a host can
+set `onigirazu_user: "{{ ansible_user }}"` to use the group's `ansible_user`.
+
+A native host setting of `insecure_ignore_host_key: false` keeps host key checking enabled even if a group
 sets `ansible_host_key_checking` or `ansible_ssh_host_key_checking` to false or
-passes `StrictHostKeyChecking=no`. An explicit checking setting in `-e` wins.
+passes `StrictHostKeyChecking=no`. Only an explicit checking setting in `-e` can
+override the native setting.
 
 `apply -u USER` and `--private-key FILE` (`run -u`/`-k`) override user and key for every host.
 As in Ansible, these variables given with `-e` override the inventory for every host
@@ -382,7 +391,8 @@ As in Ansible, variables are also read from `group_vars/<group>.yml` and
 `host_vars/<host>.yml` (`.yaml`, `.json`, no extension, or a directory of such files
 merged in name order). They are looked up next to each inventory file, inside an
 inventory directory, and, for `apply`/`plan`/`drift`, next to the playbook (read last,
-so they win). They override variables written in the inventory itself.
+so they win). They override variables written in the inventory itself. A password or become
+password in `host_vars` replaces its inline value even when the two use different aliases.
 
 ## Several sources and directories
 
