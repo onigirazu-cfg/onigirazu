@@ -1617,3 +1617,14 @@ func TestIniInvalidPort(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2001:db8::1", inv.Hosts[0].Name)
 }
+
+func TestExplicitPortOverRangeSuffix(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	for _, entries := range []string{"n2: {ansible_port: 2202}\n    'n[1:3]:2200': {}", "'n[1:3]:2200': {}\n    n2: {ansible_port: 2202}"} {
+		inv, err := p.parseYamlInventory([]byte("web:\n  hosts:\n    " + entries + "\n"))
+		require.NoError(t, err)
+		for name, port := range map[string]int{"n1": 2200, "n2": 2202, "n3": 2200} {
+			require.Equal(t, port, inv.Groups["web"].Hosts[name].Port)
+		}
+	}
+}

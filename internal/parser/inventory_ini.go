@@ -3,7 +3,6 @@ package parser
 import (
 	"bufio"
 	"fmt"
-	"maps"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
@@ -119,7 +118,6 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	}
 	var current *types.Group
 	var section string
-	raw := map[string]map[string]any{}
 	hosts := map[string]*types.Host{}
 	var order []string
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
@@ -151,13 +149,20 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			if err != nil {
 				return nil, fmt.Errorf("INI line %d: %w", lineNum, err)
 			}
-			for _, name := range names {
-				if raw[name] == nil {
-					raw[name] = map[string]any{}
-					hosts[name] = &types.Host{}
-					order = append(order, name)
+			for _, suffix := range []string{"host", "user", "port", "ssh_private_key_file", "password"} {
+				if v, ok := vars["onigirazu_"+suffix]; ok {
+					vars["ansible_"+suffix] = v
+					delete(vars, "onigirazu_"+suffix)
 				}
-				maps.Copy(raw[name], vars)
+			}
+			for _, name := range names {
+				entry := p.parseAnsibleHost(name, vars)
+				if hosts[name] == nil {
+					hosts[name] = entry
+					order = append(order, name)
+				} else {
+					hosts[name].MergeInventoryHost(name, entry)
+				}
 				current.Hosts[name] = hosts[name]
 			}
 		}
@@ -166,15 +171,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		return nil, fmt.Errorf("error reading INI inventory: %w", err)
 	}
 	for _, name := range order {
-		vars := raw[name]
-		for _, suffix := range []string{"host", "user", "port", "ssh_private_key_file", "password"} {
-			if v, ok := vars["onigirazu_"+suffix]; ok {
-				vars["ansible_"+suffix] = v
-				delete(vars, "onigirazu_"+suffix)
-			}
-		}
 		h := hosts[name]
-		*h = *p.parseAnsibleHost(name, vars)
 		if h.Port == 0 {
 			h.Vars["_original_port"] = 0
 			h.Port = 22

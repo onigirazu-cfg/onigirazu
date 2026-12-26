@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Explicit host key checks survive inherited SSH options. The selected group's host settings override other groups' connection aliases, including for hosts named by address.
+- Explicit YAML host ports override range suffixes. Repeated INI host lines merge like separate sources. Invalid group priorities now produce a warning and preserve the previous priority or the default of 1.
 - Groups defined in several inventory sources no longer lose hosts. Group priority and inherited ports now work across sources.
 - INI values now have types. For example, `count=5` sets an integer. As in Ansible, an unquoted `#` starts a comment on an INI host line. Quote values that contain `#` or a backslash (`\`).
 - INI and YAML inventories now expand host ranges with port suffixes. Overlapping native YAML ranges retain unspecified fields.

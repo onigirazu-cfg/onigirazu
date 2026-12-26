@@ -348,7 +348,11 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 func linkGroupHosts(inv *types.Inventory) {
 	byName := make(map[string]*types.Host, len(inv.Hosts))
 	for i := range inv.Hosts {
-		byName[inv.Hosts[i].Name] = &inv.Hosts[i]
+		host := &inv.Hosts[i]
+		if host.Name == "" {
+			host.Name = host.Address
+		}
+		byName[host.Name] = host
 	}
 	for groupName, g := range inv.Groups {
 		if g == nil {
@@ -862,11 +866,11 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 					w.raw[hostName] = map[string]interface{}{}
 					w.order = append(w.order, hostName)
 				}
-				if port != 0 {
+				explicit, _ := hostsData[hostName].(map[string]any)
+				if _, set := explicit["ansible_port"]; port != 0 && !set {
 					w.raw[hostName]["ansible_port"] = port
 				}
 				if settings, ok := hostsData[pattern].(map[string]interface{}); ok {
-					explicit, _ := hostsData[hostName].(map[string]any)
 					for k, v := range settings {
 						if _, set := explicit[k]; pattern != hostName && set {
 							continue

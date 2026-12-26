@@ -91,21 +91,23 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 	var args []string
 	argsPresent := false
 	rawInsecure := strings.Contains(host.SSHArgs, "StrictHostKeyChecking=no")
-	for _, name := range []string{"ansible_ssh_common_args", "ansible_ssh_extra_args"} {
-		if raw, ok := vars[name]; ok {
+	for _, argName := range []string{"ansible_ssh_common_args", "ansible_ssh_extra_args"} {
+		if raw, ok := vars[argName]; ok {
 			rawInsecure = rawInsecure || strings.Contains(fmt.Sprint(raw), "StrictHostKeyChecking=no")
 		}
-		value, _, present, err := resolve(false, name)
-		if err != nil {
-			return host, err
+		arg, _, found, argErr := resolve(false, argName)
+		if argErr != nil {
+			return host, argErr
 		}
-		argsPresent = argsPresent || present
-		if trimmed := strings.TrimSpace(value); present && trimmed != "" {
+		argsPresent = argsPresent || found
+		if trimmed := strings.TrimSpace(arg); found && trimmed != "" {
 			args = append(args, trimmed)
 		}
 	}
 	if argsPresent {
 		host.SSHArgs = strings.Join(args, " ")
+	}
+	if argsPresent && !host.InventoryFields["insecure_ignore_host_key"] {
 		if strings.Contains(host.SSHArgs, "StrictHostKeyChecking=no") {
 			host.InsecureIgnoreHostKey = true
 		} else if rawInsecure {

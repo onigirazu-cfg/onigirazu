@@ -251,3 +251,87 @@ func TestConnectionControllerChain(t *testing.T) {
 		require.Equal(t, want, got.User)
 	}
 }
+
+func TestHostKeyCheckingPrecedence(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	values := []any{nil, false, true}
+	for _, alias := range []string{"ansible_host_key_checking", "ansible_ssh_host_key_checking"} {
+		for _, native := range values {
+			for _, group := range values {
+				h := &types.Host{Name: "node", Vars: map[string]any{}}
+				want := group == false
+				if native != nil {
+					h.InventoryFields = map[string]bool{"insecure_ignore_host_key": true}
+					h.InsecureIgnoreHostKey = native == true
+					want = native == true
+				}
+				vars := map[string]any{}
+				if group != nil {
+					vars[alias] = group
+				}
+				view := webHost(t, h, vars)
+				for _, extra := range values {
+					overrides := map[string]any{}
+					expected := want
+					if extra != nil {
+						overrides["ansible_ssh_host_key_checking"] = extra
+						expected = extra == false
+					}
+					e.SetExtraVars(overrides)
+					got, err := e.resolveConnection(t.Context(), view, nil)
+					require.NoError(t, err)
+					require.Equal(t, expected, got.InsecureIgnoreHostKey, "%s native=%v group=%v extra=%v", alias, native, group, extra)
+				}
+			}
+		}
+	}
+	e.SetExtraVars(nil)
+	for _, h := range []*types.Host{
+		{Name: "node", InventoryFields: map[string]bool{"insecure_ignore_host_key": true}},
+		{Name: "node", Vars: map[string]any{"ansible_ssh_host_key_checking": true}},
+	} {
+		view := webHost(t, h, map[string]any{"ansible_host_key_checking": false, "ansible_ssh_common_args": "-o StrictHostKeyChecking=no"})
+		got, err := e.resolveConnection(t.Context(), view, nil)
+		require.NoError(t, err)
+		require.False(t, got.InsecureIgnoreHostKey)
+	}
+}
+
+func webHost(t *testing.T, h *types.Host, vars map[string]any) types.Host {
+	t.Helper()
+	m := inventory.NewManager(nil, logger.New(false), nil)
+	require.NoError(t, m.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
+		"web": {Name: "web", Hosts: map[string]*types.Host{"node": h}, Vars: vars},
+	}}))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+	return hosts[0]
+}
+
+func TestSelectedGroupConnectionFields(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "db.ini"), []byte("[db]\nnode ansible_host=192.0.2.1 ansible_user=first ansible_port=2201 ansible_private_key_file=first ansible_password='{{ old }}' ansible_become_password='{{ old }}'\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "web.yml"), []byte(`groups:
+  web:
+    hosts:
+      node: {address: 192.0.2.2, user: second, port: 2202, key_file: second, password: sample, ansible_become_pass: sample}
+`), 0600))
+	log := logger.New(false)
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{dir})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+	e, _ := becomeExprEngine(t)
+	got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+	require.NoError(t, err)
+	require.Equal(t, "192.0.2.2", got.Address)
+	require.Equal(t, "second", got.User)
+	require.Equal(t, 2202, got.Port)
+	require.Equal(t, "second", got.KeyFile)
+	require.True(t, got.Password == "sample" && got.BecomePassword == "sample")
+}

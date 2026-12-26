@@ -132,11 +132,6 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	if err := checkGroupCycles(msl.groupMap); err != nil {
 		return nil, err
 	}
-	for name, group := range msl.groupMap {
-		if _, err := groupPriority(name, group); err != nil {
-			return nil, err
-		}
-	}
 	msl.finalizeGroups()
 	msl.applyVarsFiles()
 
@@ -482,9 +477,15 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 			}
 			msl.groupMap[name] = dst
 		}
-		maps.Copy(dst.Vars, group.Vars)
+		vars := group.Vars
+		if _, err := groupPriority(name, group); err != nil {
+			msl.logger.Warn("%v; ignoring invalid priority", err)
+			vars = maps.Clone(vars)
+			delete(vars, "ansible_group_priority")
+		}
+		maps.Copy(dst.Vars, vars)
 		if msl.trackSources {
-			recordVarSources(msl.sources.Groups, name, group.Vars, source)
+			recordVarSources(msl.sources.Groups, name, vars, source)
 		}
 		for _, child := range group.Children {
 			if !slices.Contains(dst.Children, child) {

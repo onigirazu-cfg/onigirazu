@@ -436,14 +436,17 @@ func groupPriority(name string, group *types.Group) (int, error) {
 	return priority, nil
 }
 
-func (m *Manager) indexGroups(inventory *types.Inventory) error {
+func (m *Manager) indexGroups(inventory *types.Inventory) {
 	m.groupVars = make(map[string]map[string]interface{}, len(inventory.Groups))
 	m.groupPriorities = make(map[string]int, len(inventory.Groups))
 	m.groupParents = make(map[string][]string)
 	for name, group := range inventory.Groups {
 		priority, err := groupPriority(name, group)
 		if err != nil {
-			return err
+			if m.logger != nil {
+				m.logger.Warn("%v; using default priority", err)
+			}
+			priority = 1
 		}
 		m.groupPriorities[name] = priority
 		own := make(map[string]interface{}, len(group.Vars))
@@ -457,15 +460,11 @@ func (m *Manager) indexGroups(inventory *types.Inventory) error {
 			m.groupParents[child] = append(m.groupParents[child], name)
 		}
 	}
-
-	return nil
 }
 
 // processInventory processes and validates inventory
 func (m *Manager) processInventory(inventory *types.Inventory) error {
-	if err := m.indexGroups(inventory); err != nil {
-		return err
-	}
+	m.indexGroups(inventory)
 	// Resolve group inheritance
 	if err := m.resolveGroupInheritance(inventory); err != nil {
 		return fmt.Errorf("failed to resolve group inheritance: %w", err)
@@ -770,6 +769,47 @@ func (m *Manager) getGroupHosts(group *types.Group, groupName string) []types.Ho
 	return hosts
 }
 
+// keepInheritedAliases keeps the spellings of a connection setting that groups
+// used, now with the host's value: templates may refer to any of them.
+func keepInheritedAliases(vars, inherited map[string]interface{}, host *types.Host) {
+	var address, port, user, key interface{}
+	if host.Address != "" && host.Address != host.Name {
+		address = host.Address
+	}
+	if host.Port != 0 && host.Vars["_original_port"] != 0 {
+		port = host.Port
+	}
+	if host.User != "" {
+		user = host.User
+	}
+	if host.KeyFile != "" {
+		key = host.KeyFile
+	}
+	for _, setting := range []struct {
+		value   interface{}
+		aliases []string
+	}{
+		{address, []string{"onigirazu_host", "ansible_host", "ansible_ssh_host"}},
+		{user, []string{"onigirazu_user", "ansible_user", "ansible_ssh_user"}},
+		{port, []string{"onigirazu_port", "ansible_port", "ansible_ssh_port"}},
+		{key, []string{"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"}},
+	} {
+		value := setting.value
+		for _, name := range setting.aliases {
+			if own, ok := host.Vars[name]; ok {
+				value = own
+				break
+			}
+		}
+		for _, name := range setting.aliases {
+			_, had := inherited[name]
+			if _, kept := vars[name]; had && !kept && value != nil {
+				vars[name] = value
+			}
+		}
+	}
+}
+
 // hostView returns a copy of a host with the variables of every group it
 // belongs to: "all" first, then parent groups before their children (by
 // depth, priority, then name), and the host's own variables over all of them. The same
@@ -785,12 +825,14 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	})
 	hostCopy := *host
 	hostCopy.InventorySnapshot = true
-	hostCopy.Vars = make(map[string]interface{}, len(host.Vars))
-	for k, v := range merged {
-		hostCopy.Vars[k] = v
-	}
-	for k, v := range host.Vars {
-		hostCopy.Vars[k] = v
+	// Apply the selected entry last, clearing inherited aliases for each
+	// connection field it sets, just as when merging inventory sources.
+	overlay := types.Host{Vars: maps.Clone(merged)}
+	overlay.MergeInventoryHost(host.Name, host)
+	hostCopy.Vars = overlay.Vars
+	keepInheritedAliases(hostCopy.Vars, merged, host)
+	if original, ok := host.Vars["_original_port"]; ok {
+		hostCopy.Vars["_original_port"] = original
 	}
 
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
@@ -817,6 +859,9 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 		}
 	}
 	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))
+	if host.InventoryFields["insecure_ignore_host_key"] {
+		hostCopy.InsecureIgnoreHostKey = host.InsecureIgnoreHostKey
+	}
 	if len(overrides) > 0 {
 		empty := types.Host{Name: host.Name, Vars: map[string]interface{}{}}
 		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, hostCopy.Vars, data, m.extraVars))

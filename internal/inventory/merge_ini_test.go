@@ -93,9 +93,25 @@ ansible_port=2023
 			require.NotContains(t, h.Vars, "ansible_password")
 		}
 	}
-	writeFiles(t, dir, map[string]string{"bad.ini": "[web]\nh1\n[web:vars]\nansible_group_priority=bad\n"})
-	_, err = loader.LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "bad.ini")})
-	require.ErrorContains(t, err, "ansible_group_priority")
+}
+
+func TestInvalidGroupPriority(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.ini":   "[web]\nh1\n[web:vars]\nansible_group_priority=5\n",
+		"bad.ini": "[web]\nh1\n[web:vars]\nansible_group_priority=bad\n",
+	})
+	a, bad := filepath.Join(dir, "a.ini"), filepath.Join(dir, "bad.ini")
+	for want, paths := range map[int][]string{1: {bad}, 5: {a, bad}} {
+		log := &mockLogger{}
+		loader := NewMultiSourceLoader(parser.NewEnhancedParser(nil, log), log, newMockCache(), 0)
+		inv, err := loader.LoadFromMultipleSources(t.Context(), paths)
+		require.NoError(t, err)
+		require.Positive(t, log.warnCalls)
+		m := setupTestManager(t)
+		require.NoError(t, m.SetInventory(inv))
+		require.Equal(t, want, m.groupPriorities["web"])
+	}
 }
 
 func TestPriorityProvenance(t *testing.T) {
@@ -304,4 +320,26 @@ func TestUngroupedAfterMerge(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, inv.Groups["ungrouped"].Hosts, "node")
 	require.Contains(t, inv.Groups["ungrouped"].Hosts, "other")
+}
+
+func TestAddressOnlySharedHost(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"hosts.yml": "hosts:\n  - address: node\ngroups:\n  web:\n    hosts:\n      node: {user: deploy, port: 2202}\n"})
+	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
+	require.NoError(t, err)
+	h := inv.Groups["web"].Hosts["node"]
+	require.Equal(t, "deploy", h.User)
+	require.Equal(t, 2202, h.Port)
+}
+
+func TestRepeatedINIHostAliases(t *testing.T) {
+	dir := t.TempDir()
+	first, second := "node ansible_user=first\n", "node ansible_ssh_user=second\n"
+	writeFiles(t, dir, map[string]string{"one.ini": first + second, "a.ini": first, "b.ini": second})
+	for _, paths := range [][]string{{filepath.Join(dir, "one.ini")}, {filepath.Join(dir, "a.ini"), filepath.Join(dir, "b.ini")}} {
+		inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), paths)
+		require.NoError(t, err)
+		require.Equal(t, "second", inv.Hosts[0].User)
+		require.NotContains(t, inv.Hosts[0].Vars, "ansible_user")
+	}
 }
