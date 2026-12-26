@@ -313,6 +313,9 @@ func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index 
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
+	if !strings.Contains(hostSpec, ":") {
+		host.Vars["_original_port"] = 0
+	}
 
 	d.logger.Debug("Parsed inline host: name=%s, address=%s, port=%d, user=%s", name, address, port, user)
 	return host

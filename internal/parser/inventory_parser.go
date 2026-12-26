@@ -123,15 +123,8 @@ func (p *InventoryParser) autoDetectAndParse(data []byte, filePath string) (*typ
 		return inv, nil
 	}
 
-	// Try INI
-	if inv, err := p.parseIniInventory(data); err == nil {
-		p.logger.Debug("Successfully parsed as INI: %s", filePath)
-		return inv, nil
-	}
-
-	// Try simple list as fallback
-	p.logger.Debug("Falling back to simple list format for %s", filePath)
-	return p.parseSimpleList(data)
+	// Keep INI syntax errors, including the line number.
+	return p.parseIniInventory(data)
 }
 
 // isSimpleList checks if content looks like a simple list
@@ -265,6 +258,9 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
+	if !strings.Contains(line, ":") {
+		host.Vars["_original_port"] = 0
+	}
 
 	return host
 }
@@ -279,7 +275,11 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 
 	// Otherwise, parse as standard Onigirazu YAML
 	var inventory types.Inventory
-	if err := yaml.Unmarshal(data, &inventory); err != nil {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("error parsing YAML inventory: %w", err)
+	}
+	if err := doc.Decode(&inventory); err != nil {
 		return nil, fmt.Errorf("error parsing YAML inventory: %w", err)
 	}
 
@@ -289,6 +289,53 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 	}
 	if inventory.Hosts == nil {
 		inventory.Hosts = make([]types.Host, 0)
+	}
+	// Native YAML also allows names as keys under groups.<name>.hosts.
+	var groups *yaml.Node
+	if len(doc.Content) > 0 {
+		groups = mappingValue(doc.Content[0], "groups")
+	}
+	for groupName, group := range inventory.Groups {
+		if group == nil {
+			continue
+		}
+		var order []string
+		if hosts := mappingValue(mappingValue(groups, groupName), "hosts"); hosts != nil {
+			order = mappingKeys(hosts)
+		}
+		entries := group.Hosts
+		patterns := orderedKeys(order, entries)
+		// Merge ranges in file order, then apply literal hosts last.
+		sort.SliceStable(patterns, func(i, j int) bool {
+			return hostRange.MatchString(patterns[i]) && !hostRange.MatchString(patterns[j])
+		})
+		group.Hosts = make(map[string]*types.Host, len(entries))
+		for _, pattern := range patterns {
+			names, port, err := expandHostPattern(pattern)
+			if err != nil {
+				return nil, err
+			}
+			entry := entries[pattern]
+			if port != 0 {
+				if entry == nil {
+					entry = &types.Host{}
+				}
+				if !entry.InventoryFields["port"] {
+					entry.Port = port
+				}
+			}
+			for _, name := range names {
+				if prev := group.Hosts[name]; prev != nil {
+					if entry != nil {
+						prev.MergeInventoryHost(name, entry)
+					}
+				} else if entry != nil && len(names) > 1 {
+					group.Hosts[name] = entry.CloneInventoryHost()
+				} else {
+					group.Hosts[name] = entry
+				}
+			}
+		}
 	}
 	linkGroupHosts(&inventory)
 
@@ -319,38 +366,15 @@ func linkGroupHosts(inv *types.Inventory) {
 			if !ok {
 				continue
 			}
-			merged := *base
-			merged.Vars = make(map[string]interface{}, len(base.Vars))
-			for k, v := range base.Vars {
-				merged.Vars[k] = v
-			}
+			merged := base.CloneInventoryHost()
 			if entry != nil {
-				if entry.Address != "" && entry.Address != name {
-					merged.Address = entry.Address
+				if g.HostOverrides == nil {
+					g.HostOverrides = make(map[string]*types.Host)
 				}
-				if entry.Port != 0 {
-					merged.Port = entry.Port
-				}
-				if entry.User != "" {
-					merged.User = entry.User
-				}
-				if entry.Password != "" {
-					merged.Password = entry.Password
-				}
-				if entry.KeyFile != "" {
-					merged.KeyFile = entry.KeyFile
-				}
-				if entry.InsecureIgnoreHostKey {
-					merged.InsecureIgnoreHostKey = true
-				}
-				if entry.BecomePassword != "" {
-					merged.BecomePassword = entry.BecomePassword
-				}
-				for k, v := range entry.Vars {
-					merged.Vars[k] = v
-				}
+				g.HostOverrides[name] = entry
+				merged.MergeInventoryHost(name, entry)
 			}
-			g.Hosts[name] = &merged
+			g.Hosts[name] = merged
 		}
 	}
 }
@@ -405,7 +429,11 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 		if all := mappingValue(doc.Content[0], "all"); all != nil {
 			collectKeyOrder("all", all, order, 0)
 		} else {
-			collectKeyOrder("all", doc.Content[0], order, 0)
+			root := doc.Content[0]
+			order["all/children"] = mappingKeys(root)
+			for i := 0; i+1 < len(root.Content); i += 2 {
+				collectKeyOrder(root.Content[i].Value, root.Content[i+1], order, 0)
+			}
 		}
 	}
 	if ansibleInv.All == nil {
@@ -415,7 +443,6 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 			return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
 		}
 		ansibleInv.All = map[string]interface{}{"children": raw}
-		order["all"] = append([]string{}, order["all"]...)
 	}
 	return p.parseAnsibleTreeOrdered(ansibleInv.All, order)
 }
@@ -442,7 +469,7 @@ func collectKeyOrder(group string, n *yaml.Node, order map[string][]string, dept
 }
 
 func mappingValue(n *yaml.Node, key string) *yaml.Node {
-	if n.Kind != yaml.MappingNode {
+	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
@@ -478,6 +505,9 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	if all != nil {
 		w := &ansibleWalk{inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
+		if w.err != nil {
+			return nil, w.err
+		}
 		// a host may be listed in several groups: its settings from all of
 		// them are merged, then it is parsed once
 		hosts := map[string]*types.Host{}
@@ -525,7 +555,8 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 		}
 	}
 
-	if len(inventory.Hosts) == 0 {
+	// A source can define only group relationships, with hosts in other files.
+	if len(inventory.Hosts) == 0 && len(inventory.Groups) == 0 {
 		return nil, fmt.Errorf("no valid hosts found in Ansible inventory")
 	}
 
@@ -555,7 +586,7 @@ func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}
 	// (hostvars[h].ansible_host, ansible_connection, ansible_ssh_common_args)
 	for key, value := range hostMap {
 		switch key {
-		case "ansible_password", "ansible_ssh_pass", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password":
+		case "onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password":
 			if p.preserveStructure {
 				host.Vars[key] = types.InventoryNameOnly{}
 			} else if v, ok := value.(string); ok && (strings.Contains(v, "{{") || strings.Contains(v, "{%")) {
@@ -565,50 +596,56 @@ func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}
 					host.ConnectionSecrets = make(map[string]interface{})
 				}
 				host.ConnectionSecrets[key] = value
+				logger.Redact(fmt.Sprint(value))
 			}
 		default:
 			host.Vars[key] = value
 		}
-		if v, ok := value.(string); ok && (strings.Contains(v, "{{") || strings.Contains(v, "{%")) {
-			continue
-		}
-		switch key {
-		case "ansible_host":
-			if v, ok := value.(string); ok {
-				host.Address = v
-			}
-		case "ansible_port":
-			switch v := value.(type) {
-			case int:
-				host.Port = v
-			case float64:
-				host.Port = int(v)
-			case string:
-				if _, err := fmt.Sscanf(v, "%d", &host.Port); err != nil {
-					p.logger.Warn("Invalid ansible_port value: %v", value)
+	}
+
+	// Choose the first defined alias, including templates resolved later by the engine.
+	pick := func(names ...string) (string, any) {
+		for _, name := range names {
+			if v := hostMap[name]; v != nil {
+				if text, ok := v.(string); ok && (strings.Contains(text, "{{") || strings.Contains(text, "{%")) {
+					return name, nil
 				}
-			}
-		case "ansible_user":
-			if v, ok := value.(string); ok {
-				host.User = v
-			}
-		case "ansible_ssh_private_key_file":
-			if v, ok := value.(string); ok {
-				host.KeyFile = v
-			}
-		case "ansible_password", "ansible_ssh_pass":
-			if v, ok := value.(string); ok {
-				host.Password = v
-				logger.Redact(v)
-			}
-		case "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password":
-			host.BecomePassword = fmt.Sprint(value)
-			logger.Redact(host.BecomePassword)
-		case "ansible_ssh_host_key_checking":
-			if v, ok := value.(bool); ok && !v {
-				host.InsecureIgnoreHostKey = true
+				return name, v
 			}
 		}
+		return "", nil
+	}
+	if _, v := pick("onigirazu_host", "ansible_host", "ansible_ssh_host"); v != nil {
+		if address, ok := v.(string); ok {
+			host.Address = address
+		}
+	}
+	_, user := pick("onigirazu_user", "ansible_user", "ansible_ssh_user")
+	host.User, _ = user.(string)
+	_, key := pick("onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file")
+	host.KeyFile, _ = key.(string)
+	_, password := pick("onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password")
+	host.Password, _ = password.(string)
+	if _, v := pick("onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"); v != nil {
+		host.BecomePassword = fmt.Sprint(v)
+	}
+	_, port := pick("onigirazu_port", "ansible_port", "ansible_ssh_port")
+	switch v := port.(type) {
+	case int:
+		host.Port = v
+	case float64:
+		host.Port = int(v)
+	case string:
+		if _, err := fmt.Sscanf(v, "%d", &host.Port); err != nil {
+			p.logger.Warn("Invalid ansible_port value: %v", v)
+		}
+	}
+	name, checking := pick("insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key", "ansible_host_key_checking", "ansible_ssh_host_key_checking")
+	switch strings.ToLower(strings.TrimSpace(fmt.Sprint(checking))) {
+	case "true", "yes", "1", "on":
+		host.InsecureIgnoreHostKey = !strings.HasPrefix(name, "ansible_")
+	case "false", "no", "0", "off":
+		host.InsecureIgnoreHostKey = strings.HasPrefix(name, "ansible_")
 	}
 
 	return host
@@ -626,7 +663,7 @@ type tomlHost struct {
 	User                  string                 `toml:"user"`
 	KeyFile               string                 `toml:"key_file"`
 	Password              string                 `toml:"password"`
-	InsecureIgnoreHostKey bool                   `toml:"insecure_ignore_host_key"`
+	InsecureIgnoreHostKey *bool                  `toml:"insecure_ignore_host_key"`
 	Vars                  map[string]interface{} `toml:"vars"`
 }
 
@@ -658,19 +695,21 @@ func (p *InventoryParser) parseTomlInventory(data []byte) (*types.Inventory, err
 			User:                  tomlHost.User,
 			KeyFile:               tomlHost.KeyFile,
 			Password:              tomlHost.Password,
-			InsecureIgnoreHostKey: tomlHost.InsecureIgnoreHostKey,
+			InventoryFields:       map[string]bool{"address": tomlHost.Address != "", "insecure_ignore_host_key": tomlHost.InsecureIgnoreHostKey != nil},
+			InsecureIgnoreHostKey: tomlHost.InsecureIgnoreHostKey != nil && *tomlHost.InsecureIgnoreHostKey,
 			Vars:                  tomlHost.Vars,
 		}
 
+		if host.Vars == nil {
+			host.Vars = make(map[string]interface{})
+		}
 		// Set defaults
 		if host.Port == 0 {
+			host.Vars["_original_port"] = 0
 			host.Port = 22
 		}
 		if host.Address == "" {
 			host.Address = name
-		}
-		if host.Vars == nil {
-			host.Vars = make(map[string]interface{})
 		}
 
 		inventory.Hosts = append(inventory.Hosts, host)
@@ -731,196 +770,6 @@ func (p *InventoryParser) parseJsonInventory(data []byte) (*types.Inventory, err
 	return &inventory, nil
 }
 
-// parseIniInventory parses INI/Ansible format inventory
-func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, error) {
-	inventory := &types.Inventory{
-		Groups: make(map[string]*types.Group),
-		Hosts:  make([]types.Host, 0),
-	}
-
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	var currentGroup *types.Group
-	var isChildrenSection bool
-	var isVarsSection bool
-	lineNum := 0
-
-	for scanner.Scan() {
-		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			groupName := strings.Trim(line, "[]")
-			isChildrenSection = false
-			isVarsSection = false
-
-			if strings.Contains(groupName, ":") {
-				parts := strings.SplitN(groupName, ":", 2)
-				groupName = parts[0]
-				groupType := parts[1]
-
-				if groupType == "children" {
-					isChildrenSection = true
-					if existingGroup, exists := inventory.Groups[groupName]; exists {
-						currentGroup = existingGroup
-					} else {
-						currentGroup = &types.Group{
-							Name:     groupName,
-							Hosts:    make(map[string]*types.Host),
-							Children: make([]string, 0),
-							Vars:     make(map[string]interface{}),
-						}
-						inventory.Groups[groupName] = currentGroup
-					}
-					continue
-				} else if groupType == "vars" {
-					isVarsSection = true
-					if existingGroup, exists := inventory.Groups[groupName]; exists {
-						currentGroup = existingGroup
-					} else {
-						currentGroup = &types.Group{
-							Name:     groupName,
-							Hosts:    make(map[string]*types.Host),
-							Children: make([]string, 0),
-							Vars:     make(map[string]interface{}),
-						}
-						inventory.Groups[groupName] = currentGroup
-					}
-					continue
-				}
-			}
-
-			if existingGroup, exists := inventory.Groups[groupName]; exists {
-				currentGroup = existingGroup
-			} else {
-				currentGroup = &types.Group{
-					Name:     groupName,
-					Hosts:    make(map[string]*types.Host),
-					Children: make([]string, 0),
-					Vars:     make(map[string]interface{}),
-				}
-				inventory.Groups[groupName] = currentGroup
-			}
-			continue
-		}
-
-		// hosts before any section are "ungrouped", as in Ansible
-		if currentGroup == nil {
-			currentGroup = &types.Group{
-				Name:     "ungrouped",
-				Hosts:    make(map[string]*types.Host),
-				Children: make([]string, 0),
-				Vars:     make(map[string]interface{}),
-			}
-			inventory.Groups["ungrouped"] = currentGroup
-		}
-		if currentGroup != nil {
-			if isChildrenSection {
-				currentGroup.Children = append(currentGroup.Children, line)
-			} else if isVarsSection {
-				parts := strings.SplitN(line, "=", 2)
-				if len(parts) == 2 {
-					key := strings.TrimSpace(parts[0])
-					value := strings.TrimSpace(parts[1])
-					currentGroup.Vars[key] = value
-				}
-			} else {
-				host := p.parseIniHostLine(line, lineNum)
-				if host != nil {
-					inventory.Hosts = append(inventory.Hosts, *host)
-					currentGroup.Hosts[host.Name] = host
-				}
-			}
-		} else {
-			host := p.parseIniHostLine(line, lineNum)
-			if host != nil {
-				inventory.Hosts = append(inventory.Hosts, *host)
-			}
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error reading INI inventory: %w", err)
-	}
-
-	p.logger.Info("Parsed INI inventory: %d groups, %d hosts", len(inventory.Groups), len(inventory.Hosts))
-	return inventory, nil
-}
-
-// parseIniHostLine parses a single host line from INI format
-func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host {
-	parts := strings.Fields(line)
-	if len(parts) == 0 {
-		return nil
-	}
-
-	hostSpec := parts[0]
-	var user, address, name string
-	port := 22
-
-	if strings.Contains(hostSpec, "@") {
-		userParts := strings.SplitN(hostSpec, "@", 2)
-		user = userParts[0]
-		hostSpec = userParts[1]
-	}
-
-	if strings.Contains(hostSpec, ":") && !strings.Contains(hostSpec, "://") {
-		portParts := strings.SplitN(hostSpec, ":", 2)
-		address = portParts[0]
-		if _, err := fmt.Sscanf(portParts[1], "%d", &port); err != nil {
-			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
-			port = 22
-		}
-	} else {
-		address = hostSpec
-	}
-
-	name = address
-
-	host := &types.Host{
-		Name:    name,
-		Address: address,
-		Port:    port,
-		User:    user,
-		Vars:    make(map[string]interface{}),
-	}
-
-	for i := 1; i < len(parts); i++ {
-		if strings.Contains(parts[i], "=") {
-			varParts := strings.SplitN(parts[i], "=", 2)
-			key := strings.TrimSpace(varParts[0])
-			value := strings.TrimSpace(varParts[1])
-
-			switch key {
-			case "ansible_host", "onigirazu_host":
-				host.Address = value
-			case "ansible_port", "onigirazu_port":
-				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
-					host.Port = port
-				}
-			case "ansible_user", "onigirazu_user":
-				host.User = value
-			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
-				host.KeyFile = value
-			case "ansible_password", "onigirazu_password":
-				host.Password = value
-				logger.Redact(value)
-			case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
-				host.BecomePassword = value
-				logger.Redact(value)
-			default:
-				host.Vars[key] = value
-			}
-		}
-	}
-
-	return host
-}
-
-// isExecutable checks if file is executable
 func (p *InventoryParser) isExecutable(filePath string) bool {
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -960,6 +809,7 @@ func (p *InventoryParser) ParseInventoryOrInline(ctx context.Context, inventoryP
 
 // ansibleWalk collects the hosts and groups of an Ansible YAML inventory
 type ansibleWalk struct {
+	err       error
 	inventory *types.Inventory
 	raw       map[string]map[string]interface{} // host -> merged settings
 	members   map[string][]string               // group -> host names
@@ -969,12 +819,12 @@ type ansibleWalk struct {
 	keyOrder map[string][]string
 }
 
-// ordered returns the keys of m in document order where it is known, the
+// orderedKeys returns the keys of m in document order where it is known, the
 // rest sorted
-func (w *ansibleWalk) ordered(path string, m map[string]interface{}) []string {
+func orderedKeys[T any](order []string, m map[string]T) []string {
 	names := make([]string, 0, len(m))
 	seen := map[string]bool{}
-	for _, k := range w.keyOrder[path] {
+	for _, k := range order {
 		if _, ok := m[k]; ok && !seen[k] {
 			names = append(names, k)
 			seen[k] = true
@@ -1001,17 +851,31 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 		return group
 	}
 	if hostsData, ok := m["hosts"].(map[string]interface{}); ok {
-		for _, hostName := range w.ordered(name+"/hosts", hostsData) {
-			if _, seen := w.raw[hostName]; !seen {
-				w.raw[hostName] = map[string]interface{}{}
-				w.order = append(w.order, hostName)
+		for _, pattern := range orderedKeys(w.keyOrder[name+"/hosts"], hostsData) {
+			names, port, err := expandHostPattern(pattern)
+			if err != nil {
+				w.err = err
+				return group
 			}
-			if settings, ok := hostsData[hostName].(map[string]interface{}); ok {
-				for k, v := range settings {
-					w.raw[hostName][k] = v
+			for _, hostName := range names {
+				if _, seen := w.raw[hostName]; !seen {
+					w.raw[hostName] = map[string]interface{}{}
+					w.order = append(w.order, hostName)
 				}
+				if port != 0 {
+					w.raw[hostName]["ansible_port"] = port
+				}
+				if settings, ok := hostsData[pattern].(map[string]interface{}); ok {
+					explicit, _ := hostsData[hostName].(map[string]any)
+					for k, v := range settings {
+						if _, set := explicit[k]; pattern != hostName && set {
+							continue
+						}
+						w.raw[hostName][k] = v
+					}
+				}
+				w.members[name] = append(w.members[name], hostName)
 			}
-			w.members[name] = appendUnique(w.members[name], hostName)
 		}
 	}
 	if vars, ok := m["vars"].(map[string]interface{}); ok {
@@ -1021,7 +885,7 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 	}
 	switch children := m["children"].(type) {
 	case map[string]interface{}:
-		for _, childName := range w.ordered(name+"/children", children) {
+		for _, childName := range orderedKeys(w.keyOrder[name+"/children"], children) {
 			w.group(childName, children[childName], depth+1)
 			group.Children = appendUnique(group.Children, childName)
 		}

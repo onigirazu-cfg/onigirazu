@@ -71,44 +71,14 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 		return nil, fmt.Errorf("no inventory loaded")
 	}
 	view := &types.Inventory{Groups: make(map[string]*types.Group, len(inv.Groups))}
-	m := &Manager{inventory: view, groupVars: make(map[string]map[string]interface{}, len(inv.Groups)), groupParents: make(map[string][]string)}
+	m := &Manager{inventory: view}
+	if err := m.indexGroups(inv); err != nil {
+		return nil, err
+	}
 	for name, group := range inv.Groups {
 		copy := *group
 		copy.Hosts = maps.Clone(group.Hosts)
 		view.Groups[name] = &copy
-		m.groupVars[name] = group.Vars
-		for _, child := range group.Children {
-			m.groupParents[child] = append(m.groupParents[child], name)
-		}
-	}
-	// Validate the graph before using the engine's inheritance resolver.
-	visiting, done := make(map[string]bool), make(map[string]bool)
-	var check func(string) error
-	check = func(name string) error {
-		if visiting[name] {
-			return fmt.Errorf("inventory group cycle at %s", name)
-		}
-		if done[name] {
-			return nil
-		}
-		group := view.Groups[name]
-		if group == nil {
-			return fmt.Errorf("inventory group %s not found", name)
-		}
-		visiting[name] = true
-		for _, child := range group.Children {
-			if err := check(child); err != nil {
-				return err
-			}
-		}
-		delete(visiting, name)
-		done[name] = true
-		return nil
-	}
-	for name := range view.Groups {
-		if err := check(name); err != nil {
-			return nil, err
-		}
 	}
 	if err := m.resolveGroupInheritance(view); err != nil {
 		return nil, err

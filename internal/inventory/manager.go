@@ -34,9 +34,10 @@ type Manager struct {
 
 	// Each group's own variables and parents, taken before inheritance
 	// merges hosts into parent groups; host variables are resolved from these
-	groupVars    map[string]map[string]interface{}
-	groupParents map[string][]string
-	runtimeVars  map[string]RuntimeValues
+	groupVars       map[string]map[string]interface{}
+	groupParents    map[string][]string
+	groupPriorities map[string]int
+	runtimeVars     map[string]RuntimeValues
 	// connection variables given with -e: they win over the inventory
 	connOverrides    map[string]interface{}
 	literalOverrides map[string]bool
@@ -416,14 +417,40 @@ func (m *Manager) ValidateConnectivity(ctx context.Context, hosts []types.Host, 
 	return results
 }
 
-// processInventory processes and validates inventory
-func (m *Manager) processInventory(inventory *types.Inventory) error {
+func groupPriority(name string, group *types.Group) (int, error) {
+	v, ok := group.Vars["ansible_group_priority"]
+	if !ok {
+		return 1, nil
+	}
+	// JSON numbers may print in scientific notation even for whole values.
+	if n, ok := v.(float32); ok {
+		v = float64(n)
+	}
+	if n, ok := v.(float64); ok && float64(int(n)) == n {
+		return int(n), nil
+	}
+	priority, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
+	if err != nil {
+		return 0, fmt.Errorf("group %q: ansible_group_priority must be an integer", name)
+	}
+	return priority, nil
+}
+
+func (m *Manager) indexGroups(inventory *types.Inventory) error {
 	m.groupVars = make(map[string]map[string]interface{}, len(inventory.Groups))
+	m.groupPriorities = make(map[string]int, len(inventory.Groups))
 	m.groupParents = make(map[string][]string)
 	for name, group := range inventory.Groups {
+		priority, err := groupPriority(name, group)
+		if err != nil {
+			return err
+		}
+		m.groupPriorities[name] = priority
 		own := make(map[string]interface{}, len(group.Vars))
 		for k, v := range group.Vars {
-			own[k] = v
+			if k != "ansible_group_priority" {
+				own[k] = v
+			}
 		}
 		m.groupVars[name] = own
 		for _, child := range group.Children {
@@ -431,6 +458,14 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 		}
 	}
 
+	return nil
+}
+
+// processInventory processes and validates inventory
+func (m *Manager) processInventory(inventory *types.Inventory) error {
+	if err := m.indexGroups(inventory); err != nil {
+		return err
+	}
 	// Resolve group inheritance
 	if err := m.resolveGroupInheritance(inventory); err != nil {
 		return fmt.Errorf("failed to resolve group inheritance: %w", err)
@@ -441,18 +476,62 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 		return fmt.Errorf("host validation failed: %w", err)
 	}
 
-	// Process group variables
+	// A group_vars file can introduce all after parsing the inventory.
+	if all := inventory.Groups["all"]; all != nil {
+		if all.Hosts == nil {
+			all.Hosts = map[string]*types.Host{}
+		}
+		for _, g := range inventory.Groups {
+			for name, h := range g.Hosts {
+				if all.Hosts[name] == nil {
+					all.Hosts[name] = h
+				}
+			}
+		}
+	}
 	m.processGroupVariables(inventory)
 
 	return nil
 }
 
+// A cycle can span otherwise valid sources. Missing children are handled
+// separately by the manager according to its lenient setting.
+func checkGroupCycles(groups map[string]*types.Group) error {
+	active := make(map[string]int)
+	done := make(map[string]bool)
+	var path []string
+	var visit func(string) error
+	visit = func(name string) error {
+		if i, ok := active[name]; ok {
+			return fmt.Errorf("inventory group cycle: %s -> %s", strings.Join(path[i:], " -> "), name)
+		}
+		if done[name] || groups[name] == nil {
+			return nil
+		}
+		active[name] = len(path)
+		path = append(path, name)
+		for _, child := range groups[name].Children {
+			if err := visit(child); err != nil {
+				return err
+			}
+		}
+		path = path[:len(path)-1]
+		delete(active, name)
+		done[name] = true
+		return nil
+	}
+	for name := range groups {
+		if err := visit(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // resolveGroupInheritance resolves parent-child relationships between groups
 func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
-	// Build dependency graph
-	dependencies := make(map[string][]string)
-	for groupName, group := range inventory.Groups {
-		dependencies[groupName] = group.Children
+	if err := checkGroupCycles(inventory.Groups); err != nil {
+		return err
 	}
 
 	// Resolve inheritance using topological sort
@@ -693,7 +772,7 @@ func (m *Manager) getGroupHosts(group *types.Group, groupName string) []types.Ho
 
 // hostView returns a copy of a host with the variables of every group it
 // belongs to: "all" first, then parent groups before their children (by
-// depth, then name), and the host's own variables over all of them. The same
+// depth, priority, then name), and the host's own variables over all of them. The same
 // host gets the same variables whichever pattern selected it.
 func (m *Manager) hostView(host *types.Host) types.Host {
 	groups := m.orderedHostGroups(host.Name)
@@ -766,6 +845,10 @@ func (m *Manager) orderedHostGroups(hostName string) []string {
 		d := 0
 		if guard < 64 { // cycles are reported elsewhere; do not loop here
 			for _, parent := range m.groupParents[g] {
+				// Every root is implicitly a child of all, even across sources.
+				if parent == "all" {
+					continue
+				}
 				if pd := depthOf(parent, guard+1) + 1; pd > d {
 					d = pd
 				}
@@ -774,10 +857,19 @@ func (m *Manager) orderedHostGroups(hostName string) []string {
 		depth[g] = d
 		return d
 	}
+	priority := func(group string) int {
+		if n, ok := m.groupPriorities[group]; ok {
+			return n
+		}
+		return 1 // Groups created during a play have no inventory priority.
+	}
 	sort.Slice(groups, func(i, j int) bool {
 		di, dj := depthOf(groups[i], 0), depthOf(groups[j], 0)
 		if di != dj {
 			return di < dj
+		}
+		if a, b := priority(groups[i]), priority(groups[j]); a != b {
+			return a < b
 		}
 		return groups[i] < groups[j]
 	})
@@ -813,7 +905,7 @@ func groupVar(vars map[string]interface{}, names ...string) (interface{}, bool) 
 // applyGroupConnectionVars fills connection fields the host leaves at their
 // defaults from group variables (ansible_user in group_vars/all, ...)
 func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interface{}) {
-	if v, ok := groupVar(vars, "onigirazu_host", "ansible_host", "address"); ok && (host.Address == "" || host.Address == host.Name) {
+	if v, ok := groupVar(vars, "onigirazu_host", "ansible_host", "ansible_ssh_host", "address"); ok && (host.Address == "" || host.Address == host.Name) {
 		hostCopy.Address = fmt.Sprint(v)
 	}
 	if v, ok := groupVar(vars, "onigirazu_user", "ansible_user", "ansible_ssh_user", "user"); ok && host.User == "" {
@@ -827,7 +919,7 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 			}
 		}
 	}
-	if v, ok := groupVar(vars, "onigirazu_password", "ansible_password", "ansible_ssh_pass", "password"); ok && host.Password == "" {
+	if v, ok := groupVar(vars, "onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "password"); ok && host.Password == "" {
 		hostCopy.Password = fmt.Sprint(v)
 	}
 	if v, ok := groupVar(vars, "onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file", "key_file"); ok && host.KeyFile == "" {
@@ -1215,8 +1307,8 @@ func (m *Manager) sortHosts(hosts []types.Host) {
 
 // connectionVarNames are the variables that set how a host is reached
 var connectionVarNames = []string{
-	"ansible_host", "ansible_user", "ansible_ssh_user", "ansible_port", "ansible_ssh_port",
-	"ansible_password", "ansible_ssh_pass", "ansible_ssh_private_key_file", "ansible_private_key_file",
+	"ansible_host", "ansible_ssh_host", "ansible_user", "ansible_ssh_user", "ansible_port", "ansible_ssh_port",
+	"ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "ansible_ssh_private_key_file", "ansible_private_key_file",
 	"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass",
 	"ansible_ssh_common_args", "ansible_ssh_extra_args",
 	"onigirazu_host", "onigirazu_user", "onigirazu_port", "onigirazu_password",
@@ -1294,7 +1386,7 @@ func renderInventoryConnections(vars, hostVars, runtime map[string]interface{}, 
 		}
 		out[name] = strings.TrimSpace(rendered)
 		switch name {
-		case "onigirazu_password", "ansible_password", "ansible_ssh_pass", "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass":
+		case "onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass":
 			logger.Redact(strings.TrimSpace(rendered))
 		}
 	}

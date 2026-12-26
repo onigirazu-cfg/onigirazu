@@ -143,6 +143,9 @@ func (msl *MultiSourceLoader) applyVarsFiles() {
 			group.Vars = make(map[string]interface{})
 		}
 		for k, v := range vars {
+			if k == "ansible_group_priority" {
+				continue
+			}
 			group.Vars[k] = v
 			if msl.trackSources {
 				recordSource(msl.sources.Groups, name, k, msl.varsSources.Groups[name][k])

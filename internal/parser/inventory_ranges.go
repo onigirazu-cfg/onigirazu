@@ -1,0 +1,85 @@
+package parser
+
+import (
+	"fmt"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const asciiLetters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+var hostRange = regexp.MustCompile(`\[([0-9]+|[a-zA-Z]):([0-9]+|[a-zA-Z])(:[0-9]+)?\]`)
+
+// Expand each range in order, keeping the leftmost range outermost.
+func expandHostRange(pattern string) ([]string, error) {
+	names := []string{""}
+	for {
+		loc := hostRange.FindStringIndex(pattern)
+		if loc == nil {
+			for i := range names {
+				names[i] += pattern
+			}
+			return names, nil
+		}
+		prefix := pattern[:loc[0]]
+		parts := strings.Split(pattern[loc[0]+1:loc[1]-1], ":")
+		pattern = pattern[loc[1]:]
+		start, e1 := strconv.Atoi(parts[0])
+		end, e2 := strconv.Atoi(parts[1])
+		letters := parts[0][0] > '9' && parts[1][0] > '9'
+		if letters {
+			start, end = strings.IndexByte(asciiLetters, parts[0][0]), strings.IndexByte(asciiLetters, parts[1][0])
+		} else if e1 != nil || e2 != nil {
+			return nil, fmt.Errorf("invalid host range")
+		}
+		step := 1
+		if len(parts) == 3 {
+			step, _ = strconv.Atoi(parts[2])
+		}
+		if step <= 0 || end < start {
+			return nil, fmt.Errorf("invalid host range bounds or step")
+		}
+		// Check the product before allocating, including for multiple ranges.
+		if (end-start)/step >= 1000000/len(names) {
+			return nil, fmt.Errorf("host range expands to more than 1000000 names")
+		}
+		width := 0
+		if parts[0][0] == '0' {
+			width = len(parts[0])
+		}
+		var expanded []string
+		for _, name := range names {
+			for i := start; ; i += step {
+				var value string
+				if letters {
+					value = asciiLetters[i : i+1]
+				} else {
+					value = fmt.Sprintf("%0*d", width, i)
+				}
+				expanded = append(expanded, name+prefix+value)
+				if end-i < step {
+					break
+				}
+			}
+		}
+		names = expanded
+	}
+}
+
+func expandHostPattern(spec string) ([]string, int, error) {
+	var port int
+	if i := strings.LastIndexByte(spec, ':'); i > strings.LastIndexByte(spec, ']') && net.ParseIP(spec) == nil {
+		n, err := strconv.Atoi(spec[i+1:])
+		if err != nil || n < 1 || n > 65535 {
+			return nil, 0, fmt.Errorf("invalid host port")
+		}
+		port, spec = n, spec[:i]
+	}
+	if strings.HasPrefix(spec, "[") && strings.HasSuffix(spec, "]") && net.ParseIP(spec[1:len(spec)-1]) != nil {
+		spec = spec[1 : len(spec)-1]
+	}
+	names, err := expandHostRange(spec)
+	return names, port, err
+}

@@ -127,7 +127,10 @@ func ansibleHostVars(h types.Host) map[string]interface{} {
 	if h.KeyFile != "" {
 		vars["ansible_ssh_private_key_file"] = h.KeyFile
 	}
-	delete(vars, "ansible_password")
-	delete(vars, "ansible_become_password") // secrets stay out of listings
+	// Group credentials can reach the host view under any connection alias.
+	for _, key := range []string{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_password",
+		"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"} {
+		delete(vars, key)
+	}
 	return vars
 }

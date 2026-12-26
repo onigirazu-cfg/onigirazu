@@ -107,8 +107,26 @@ databases
 environment=production
 ```
 
-Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
-empty (`[pending]`, or `pending: {hosts: }` in YAML).
+Hosts before the first section stay in `ungrouped` only if no source puts them in a group
+other than `all` or `ungrouped`. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
+
+As in Ansible, an unquoted `#` starts a comment on a host line, even inside a word.
+A backslash escapes the next character. Use single quotes to preserve either
+character, as in `label='a#b'` or `path='data\archive'`.
+
+After quote removal, Python literals
+such as `5`, `True`, `None`, `"[1, 2]"` and `"{'k': 'v'}"` become typed values.
+Other values such as `true`, `yes` and `0755` stay strings. In a `[group:vars]`
+section the entire right side is read as one value. A comment after a literal
+is ignored (`count=8 # comment`), while `label=val # note` keeps `val # note`.
+
+A host inherits the group port unless it sets its own, including `ansible_port=22`
+or a suffix such as `node:2200`. User names, key paths and passwords stay strings.
+
+INI host names and YAML host keys accept inclusive ranges. For example,
+`n[01:03:2][a:b].example.com` expands to `n01a.example.com`, `n01b.example.com`,
+`n03a.example.com` and `n03b.example.com`. Quote range keys in YAML. A single pattern can
+expand to at most one million names.
 
 ## Plain host list
 
@@ -314,7 +332,7 @@ inventory sets nothing.
 | `onigirazu_ssh_private_key_file` / `ansible_ssh_private_key_file` (`key_file`) | private key | — |
 | `onigirazu_password` / `ansible_password` (`password`) | SSH password | — |
 | `onigirazu_become_password` / `ansible_become_password` (`ansible_become_pass`) | sudo password for `become` (passed on stdin, never on a command line) | — (`sudo -n`) |
-| `ansible_ssh_common_args`, `ansible_ssh_extra_args` | `-o ConnectTimeout=N`; `-J`/`-o ProxyJump=[user@]host[:port][,...]` (aliases from `~/.ssh/config` give HostName, User, Port, IdentityFile); `-o ProxyCommand=...` (`%h`, `%p`, `%r`); `-o StrictHostKeyChecking=no` skips the host key check; other options are ignored | — |
+| `ansible_ssh_common_args`, `ansible_ssh_extra_args` | `-o ConnectTimeout=N`; `-J`/`-o ProxyJump=[user@]host[:port][,...]` (aliases from `~/.ssh/config` give HostName, User, Port, IdentityFile); `-o ProxyCommand=...` (`%h`, `%p`, `%r`); `-o StrictHostKeyChecking=no` skips the host key check unless an explicit host key setting requires it; other options are ignored | — |
 | `onigirazu_connection` / `ansible_connection` | `ssh`; `local` (this machine); `docker` or `podman` (also `community.docker.docker`, `containers.podman.podman`): commands run with `docker exec` in the container named by `ansible_host`, else the host name, as `ansible_user` if set; no SSH in the container; `winrm`: a Windows host (win_* modules); `ssh` with `ansible_shell_type: powershell` (or `cmd`) is a Windows host over OpenSSH | ssh |
 | `ansible_winrm_transport`, `ansible_winrm_scheme`, `ansible_winrm_message_encryption`, `ansible_winrm_server_cert_validation`, `ansible_winrm_ca_trust_path`, `ansible_winrm_read_timeout_sec` | WinRM: `ntlm` (default) or `basic`; `https` unless the port is 5985 (default port 5986); encryption `auto` (NTLM over http), `always`, `never`; `ignore` skips the certificate check | — |
 | any other key | host variable for templates | — |
@@ -361,15 +379,19 @@ so they win). They override variables written in the inventory itself.
 
 ## Several sources and directories
 
-- `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): sources are merged; for the same host or
-  group the later source wins.
+- `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): repeated groups keep all hosts and children
+  in first-seen order. Later sources override individual host and group variables. Native
+  group host entries override the shared host after all sources have been merged.
 - `-i inventory/`: every `.yml`, `.yaml`, `.json`, `.ini` and `.toml` file (alphabetically)
   and then every executable in the directory tree is loaded. Other files, hidden
   directories and `group_vars/`/`host_vars/` are skipped.
 
 For a host's effective variables, the engine applies `all` first, then its groups in
-ascending inheritance depth and name order, then the host's own variables. Later
-assignments win, so child groups override parents and host variables override groups.
+ascending inheritance depth, then the host's own variables. At the same depth,
+groups with higher `ansible_group_priority` win. The default is 1. Ties go to the
+alphabetically later name. Set this integer in the inventory itself. The loader
+ignores it in `group_vars` and keeps it out of host variables.
+
 The loader can record each variable's last source path with the opt-in
 `MultiSourceLoader.TrackSources()`. After loading, `Sources()` returns host and group
 variable source maps, including `group_vars`/`host_vars` file paths and dynamic script

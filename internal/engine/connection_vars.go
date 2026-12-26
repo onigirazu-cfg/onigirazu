@@ -54,9 +54,9 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 		secret bool
 		names  []string
 	}{
-		{&host.Address, false, []string{"onigirazu_host", "ansible_host"}},
+		{&host.Address, false, []string{"onigirazu_host", "ansible_host", "ansible_ssh_host"}},
 		{&host.User, false, []string{"onigirazu_user", "ansible_user", "ansible_ssh_user"}},
-		{&host.Password, true, []string{"onigirazu_password", "ansible_password", "ansible_ssh_pass"}},
+		{&host.Password, true, []string{"onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password"}},
 		{&host.KeyFile, false, []string{"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"}},
 		{&host.BecomePassword, true, []string{"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"}},
 	}
@@ -106,25 +106,22 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 	}
 	if argsPresent {
 		host.SSHArgs = strings.Join(args, " ")
-		explicitInsecure := false
-		for _, name := range []string{"insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key", "ansible_ssh_host_key_checking"} {
-			value, _, present, err := resolve(false, name)
-			if err != nil {
-				return host, err
-			}
-			if present {
-				switch strings.ToLower(value) {
-				case "true", "yes", "1":
-					explicitInsecure = explicitInsecure || name != "ansible_ssh_host_key_checking"
-				case "false", "no", "0":
-					explicitInsecure = explicitInsecure || name == "ansible_ssh_host_key_checking"
-				}
-			}
-		}
-		if strings.Contains(host.SSHArgs, "StrictHostKeyChecking=no") || explicitInsecure {
+		if strings.Contains(host.SSHArgs, "StrictHostKeyChecking=no") {
 			host.InsecureIgnoreHostKey = true
 		} else if rawInsecure {
 			host.InsecureIgnoreHostKey = false
+		}
+	}
+	value, name, present, err = resolve(false, "insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key", "ansible_host_key_checking", "ansible_ssh_host_key_checking")
+	if err != nil {
+		return host, err
+	}
+	if present {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true", "yes", "1", "on":
+			host.InsecureIgnoreHostKey = !strings.HasPrefix(name, "ansible_")
+		case "false", "no", "0", "off":
+			host.InsecureIgnoreHostKey = strings.HasPrefix(name, "ansible_")
 		}
 	}
 	return host, nil

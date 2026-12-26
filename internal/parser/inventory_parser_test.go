@@ -759,7 +759,7 @@ env=production
 
 	webservers := inventory.Groups["webservers"]
 	assert.Len(t, webservers.Hosts, 2)
-	assert.Equal(t, "80", webservers.Vars["http_port"])
+	assert.Equal(t, 80, webservers.Vars["http_port"])
 
 	production := inventory.Groups["production"]
 	assert.Len(t, production.Children, 2)
@@ -933,7 +933,10 @@ func TestInventoryParser_ParseIniHostLine(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			host := parser.parseIniHostLine(tt.line, 1)
+			inv, err := parser.parseIniInventory([]byte(tt.line))
+			require.NoError(t, err)
+			require.Len(t, inv.Hosts, 1)
+			host := inv.Groups["ungrouped"].Hosts[inv.Hosts[0].Name]
 
 			assert.NotNil(t, host)
 			assert.Equal(t, tt.expected.name, host.Name)
@@ -949,7 +952,10 @@ func TestInventoryParser_ParseIniHostLineWithKeyFile(t *testing.T) {
 	parser := NewInventoryParser(logger)
 
 	line := "web1 ansible_host=192.168.1.10 ansible_user=deploy ansible_ssh_private_key_file=/home/user/.ssh/id_rsa"
-	host := parser.parseIniHostLine(line, 1)
+	inv, err := parser.parseIniInventory([]byte(line))
+	require.NoError(t, err)
+	require.Len(t, inv.Hosts, 1)
+	host := inv.Groups["ungrouped"].Hosts[inv.Hosts[0].Name]
 
 	assert.NotNil(t, host)
 	assert.Equal(t, "web1", host.Name)
@@ -1456,4 +1462,158 @@ func TestAnsibleHostConnectionTemplatesStayInVars(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIniValues(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	inv, err := p.parseIniInventory([]byte(`[web]
+h1 int=5 neg=-3 fl=1.5 t=True f=False lowt=true yes=yes none=None oct=0755 # trailing comment
+h2 dq="a b" sq='c d' list="[1, 2]" dict="{'k': 'v'}" qint="5" empty= eq=a=b hash=a#b
+h3 ansible_ssh_common_args='-o ProxyCommand="ssh -W %h:%p bastion" -o X=1' path=/a/b url=http://example.com:80/
+h4 escaped=a\ b\#c quoted="a#b" tuple="(1, 'x')"
+[web:vars]
+gint=7
+gstr=two words
+gq="quoted words"
+glist=[1, 'x']
+gt=True
+gf=false
+gc=val # not comment
+gnum=8 # comment
+gempty=
+`))
+	require.NoError(t, err)
+	web := inv.Groups["web"]
+	for name, want := range map[string]map[string]any{
+		"h1": {"int": 5, "neg": -3, "fl": 1.5, "t": true, "f": false, "lowt": "true", "yes": "yes", "none": nil, "oct": "0755"},
+		"h2": {"dq": "a b", "sq": "c d", "list": []any{1, 2}, "dict": map[string]any{"k": "v"}, "qint": 5, "empty": "", "eq": "a=b", "hash": "a"},
+		"h3": {"ansible_ssh_common_args": `-o ProxyCommand="ssh -W %h:%p bastion" -o X=1`, "path": "/a/b", "url": "http://example.com:80/"},
+		"h4": {"escaped": "a b#c", "quoted": "a#b", "tuple": []any{1, "x"}},
+	} {
+		require.Contains(t, web.Hosts, name)
+		got := web.Hosts[name].Vars
+		delete(got, "_original_port")
+		assert.Equal(t, want, got, name)
+	}
+	assert.Equal(t, map[string]any{"gint": 7, "gstr": "two words", "gq": "quoted words", "glist": []any{1, "x"}, "gt": true, "gf": "false", "gc": "val # not comment", "gnum": 8, "gempty": ""}, web.Vars)
+	_, err = p.parseIniInventory([]byte("[web]\nh1 bad='open"))
+	require.ErrorContains(t, err, "line 2")
+}
+
+func TestInventoryHostRanges(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	for _, tc := range []struct {
+		pattern string
+		names   []string
+	}{
+		{"n[1:3].example.com", []string{"n1.example.com", "n2.example.com", "n3.example.com"}},
+		{"n[01:02:1]z", []string{"n01z", "n02z"}},
+		{"[a:c]", []string{"a", "b", "c"}},
+		{"n[1:3:2][a:b]", []string{"n1a", "n1b", "n3a", "n3b"}},
+	} {
+		t.Run("native/"+tc.pattern, func(t *testing.T) {
+			inv, err := p.parseYamlInventory([]byte("groups:\n  web:\n    hosts:\n      '" + tc.pattern + "': {}\n"))
+			require.NoError(t, err)
+			require.Len(t, inv.Groups["web"].Hosts, len(tc.names))
+			for _, name := range tc.names {
+				require.Contains(t, inv.Groups["web"].Hosts, name)
+			}
+		})
+		for _, format := range []string{"ini", "yaml"} {
+			t.Run(format+"/"+tc.pattern, func(t *testing.T) {
+				inv, err := p.parseIniInventory([]byte("[web]\n" + tc.pattern + "\n"))
+				if format == "yaml" {
+					inv, err = p.parseYamlInventory([]byte("all:\n  hosts:\n    '" + tc.pattern + "': {}\n"))
+				}
+				require.NoError(t, err)
+				var got []string
+				for _, h := range inv.Hosts {
+					got = append(got, h.Name)
+				}
+				assert.Equal(t, tc.names, got)
+			})
+		}
+	}
+}
+
+func TestOverlappingYamlRanges(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	for _, root := range []string{"groups:\n  web:", "all:", "web:"} {
+		inv, err := p.parseYamlInventory([]byte(root + `
+    hosts:
+      n3: {label: explicit}
+      'n[2:4]': {label: first}
+      'n[1:3]': {label: last}
+`))
+		require.NoError(t, err)
+		g := inv.Groups["web"]
+		if root == "all:" {
+			g = inv.Groups["ungrouped"]
+		}
+		require.Equal(t, "last", g.Hosts["n2"].Vars["label"])
+		require.Equal(t, "explicit", g.Hosts["n3"].Vars["label"])
+	}
+}
+
+func TestMixedCaseHostRange(t *testing.T) {
+	names, err := expandHostRange("[y:B]")
+	require.NoError(t, err)
+	require.Equal(t, []string{"y", "z", "A", "B"}, names)
+	_, err = expandHostRange("[Z:a]")
+	require.Error(t, err)
+}
+
+func TestHostAliasPrecedence(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	h := p.parseAnsibleHost("node", map[string]any{
+		"ansible_host": "192.0.2.1", "ansible_ssh_host": "192.0.2.2",
+		"onigirazu_user": "deploy", "ansible_user": "other",
+		"ansible_port": 2200, "ansible_ssh_port": 2222,
+		"ansible_ssh_private_key_file": "first", "ansible_private_key_file": "second",
+		"ansible_password": "first", "ansible_ssh_pass": "second",
+		"onigirazu_become_password": "first", "ansible_become_password": "second",
+	})
+	require.Equal(t, "192.0.2.1", h.Address)
+	require.Equal(t, "deploy", h.User)
+	require.Equal(t, 2200, h.Port)
+	require.Equal(t, "first", h.KeyFile)
+	require.True(t, h.Password == "first" && h.BecomePassword == "first")
+}
+
+func TestYamlRangePort(t *testing.T) {
+	for _, root := range []string{"groups:\n  web:", "web:"} {
+		inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(root + "\n    hosts:\n      'node[1:2].example.com:2200': {}\n"))
+		require.NoError(t, err)
+		hosts := inv.Groups["web"].Hosts
+		require.Len(t, hosts, 2)
+		for _, name := range []string{"node1.example.com", "node2.example.com"} {
+			require.NotNil(t, hosts[name])
+			require.Equal(t, 2200, hosts[name].Port)
+		}
+	}
+}
+
+func TestNativeRangeOverlay(t *testing.T) {
+	inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(`groups:
+  web:
+    hosts:
+      n2: {user: deploy}
+      'n[1:3]': {user: default, port: 2200, tier: front}
+      'n[2:4]': {port: 2222}
+`))
+	require.NoError(t, err)
+	h := inv.Groups["web"].Hosts["n2"]
+	require.Equal(t, "deploy", h.User)
+	require.Equal(t, 2222, h.Port)
+	require.Equal(t, "front", h.Vars["tier"])
+	require.Equal(t, 2200, inv.Groups["web"].Hosts["n1"].Port)
+}
+
+func TestIniInvalidPort(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	_, err := p.parseIniInventory([]byte("[web]\nnode.example.com:notaport\n"))
+	require.ErrorContains(t, err, "line 2")
+	inv, err := p.parseIniInventory([]byte("[web]\n2001:db8::1\n"))
+	require.NoError(t, err)
+	require.Equal(t, "2001:db8::1", inv.Hosts[0].Name)
 }
