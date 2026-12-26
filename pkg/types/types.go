@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,9 +18,6 @@ type InventoryNameOnly struct{}
 
 // Host represents a target host
 type Host struct {
-	// Native fields explicitly supplied before inventory defaults are applied.
-	InventoryFields map[string]bool `yaml:"-" json:"-"`
-
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
@@ -34,8 +30,6 @@ type Host struct {
 	// (ConnectTimeout, ProxyJump, ProxyCommand are used)
 	SSHArgs string                 `yaml:"-" json:"-"`
 	Vars    map[string]interface{} `yaml:"vars,omitempty"`
-	// ShadowedAliases remain available to templates but cannot select a connection.
-	ShadowedAliases map[string]bool `yaml:"-" json:"-"`
 	// ConnectionSecrets preserves host-level password variables outside inventory listings.
 	ConnectionSecrets map[string]interface{} `yaml:"-" json:"-"`
 	// BecomePassword is given to sudo (ansible_become_password); never
@@ -60,27 +54,6 @@ func (h *Host) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		return err
 	}
 
-	h.decodeInventoryHost(hostMap)
-	return nil
-}
-
-// UnmarshalJSON implements custom JSON unmarshaling for Host
-func (h *Host) UnmarshalJSON(data []byte) error {
-	// First unmarshal as a map to get all fields
-	var hostMap map[string]interface{}
-	if err := json.Unmarshal(data, &hostMap); err != nil {
-		return err
-	}
-
-	// JSON numbers are float64 by default.
-	if port, ok := hostMap["port"].(float64); ok {
-		hostMap["port"] = int(port)
-	}
-	h.decodeInventoryHost(hostMap)
-	return nil
-}
-
-func (h *Host) decodeInventoryHost(hostMap map[string]any) {
 	// Define reserved field names that map to struct fields
 	reservedFields := map[string]bool{
 		"name":                     true,
@@ -93,7 +66,7 @@ func (h *Host) decodeInventoryHost(hostMap map[string]any) {
 		"vars":                     true,
 	}
 
-	h.InventoryFields = nil
+	// Initialize Vars map
 	h.Vars = make(map[string]interface{})
 
 	// Extract known fields
@@ -130,95 +103,74 @@ func (h *Host) decodeInventoryHost(hostMap map[string]any) {
 	for key, value := range hostMap {
 		if !reservedFields[key] {
 			h.Vars[key] = value
-		} else if key != "name" && key != "vars" {
-			if h.InventoryFields == nil {
-				h.InventoryFields = make(map[string]bool)
-			}
-			h.InventoryFields[key] = true
 		}
 	}
+
+	return nil
 }
 
-// CloneInventoryHost copies the maps changed while combining inventory sources.
-func (h *Host) CloneInventoryHost() *Host {
-	clone := *h
-	clone.Vars = maps.Clone(h.Vars)
-	clone.InventoryFields = maps.Clone(h.InventoryFields)
-	clone.ShadowedAliases = maps.Clone(h.ShadowedAliases)
-	clone.ConnectionSecrets = maps.Clone(h.ConnectionSecrets)
-	return &clone
-}
+// UnmarshalJSON implements custom JSON unmarshaling for Host
+func (h *Host) UnmarshalJSON(data []byte) error {
+	// First unmarshal as a map to get all fields
+	var hostMap map[string]interface{}
+	if err := json.Unmarshal(data, &hostMap); err != nil {
+		return err
+	}
 
-// MergeInventoryHost overlays a later host definition. A connection setting
-// replaces all earlier spellings, including a literal replaced by a template.
-// The destination owns its maps, while src may belong to a cached inventory.
-func (h *Host) MergeInventoryHost(name string, src *Host) {
-	if h.Vars == nil {
-		h.Vars = make(map[string]any)
+	// Define reserved field names that map to struct fields
+	reservedFields := map[string]bool{
+		"name":                     true,
+		"address":                  true,
+		"port":                     true,
+		"user":                     true,
+		"password":                 true,
+		"key_file":                 true,
+		"insecure_ignore_host_key": true,
+		"vars":                     true,
 	}
-	replace := func(field string, set bool, aliases ...string) bool {
-		set = set || src.InventoryFields[field]
-		for _, key := range aliases {
-			_, variable := src.Vars[key]
-			_, secret := src.ConnectionSecrets[key]
-			set = set || variable || secret
-		}
-		if set {
-			for _, key := range aliases {
-				delete(h.Vars, key)
-				delete(h.ConnectionSecrets, key)
-			}
-		}
-		return set
+
+	// Initialize Vars map
+	h.Vars = make(map[string]interface{})
+
+	// Extract known fields
+	if name, ok := hostMap["name"].(string); ok {
+		h.Name = name
 	}
-	if replace("address", src.Address != "" && src.Address != name, "onigirazu_host", "ansible_host", "ansible_ssh_host") {
-		h.Address = src.Address
+	if address, ok := hostMap["address"].(string); ok {
+		h.Address = address
 	}
-	if replace("user", src.User != "", "onigirazu_user", "ansible_user", "ansible_ssh_user") {
-		h.User = src.User
+	// JSON numbers are float64 by default
+	if port, ok := hostMap["port"].(float64); ok {
+		h.Port = int(port)
 	}
-	if replace("key_file", src.KeyFile != "", "onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file") {
-		h.KeyFile = src.KeyFile
+	if user, ok := hostMap["user"].(string); ok {
+		h.User = user
 	}
-	if replace("password", src.Password != "", "onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password") {
-		h.Password = src.Password
+	if password, ok := hostMap["password"].(string); ok {
+		h.Password = password
 	}
-	if replace("become_password", src.BecomePassword != "", "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass") {
-		h.BecomePassword = src.BecomePassword
+	if keyFile, ok := hostMap["key_file"].(string); ok {
+		h.KeyFile = keyFile
 	}
-	if replace("insecure_ignore_host_key", src.InsecureIgnoreHostKey, "insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key", "ansible_host_key_checking", "ansible_ssh_host_key_checking") {
-		h.InsecureIgnoreHostKey = src.InsecureIgnoreHostKey
-		// Set again below if src uses the native field too.
-		delete(h.InventoryFields, "insecure_ignore_host_key")
+	if insecure, ok := hostMap["insecure_ignore_host_key"].(bool); ok {
+		h.InsecureIgnoreHostKey = insecure
 	}
-	if replace("port", src.Port != 0 && src.Vars["_original_port"] != 0, "onigirazu_port", "ansible_port", "ansible_ssh_port") {
-		h.Port = src.Port
-		h.Vars["_original_port"] = src.Port
-		if src.Vars["_original_port"] == 0 {
-			h.Vars["_original_port"] = 0
+
+	// Handle vars field if it exists (nested vars)
+	if vars, ok := hostMap["vars"].(map[string]interface{}); ok {
+		for k, v := range vars {
+			h.Vars[k] = v
 		}
 	}
-	for key, value := range src.Vars {
-		if key != "_original_port" {
+
+	// Collect all other fields into Vars
+	for key, value := range hostMap {
+		if !reservedFields[key] {
 			h.Vars[key] = value
 		}
 	}
-	if len(src.ConnectionSecrets) > 0 {
-		if h.ConnectionSecrets == nil {
-			h.ConnectionSecrets = make(map[string]any)
-		}
-		maps.Copy(h.ConnectionSecrets, src.ConnectionSecrets)
-	}
-	if len(src.InventoryFields) > 0 {
-		if h.InventoryFields == nil {
-			h.InventoryFields = make(map[string]bool)
-		}
-		for field, set := range src.InventoryFields {
-			if set {
-				h.InventoryFields[field] = true
-			}
-		}
-	}
+
+	return nil
 }
 
 // Inventory represents a host inventory
@@ -1356,13 +1308,11 @@ var WithLookups = map[string]bool{
 
 // Group represents a host group
 type Group struct {
-	// Native entries before linking them to top-level hosts in the same source.
-	HostOverrides map[string]*Host       `yaml:"-" json:"-"`
-	Name          string                 `yaml:"name" json:"name"`
-	Hosts         map[string]*Host       `yaml:"hosts,omitempty" json:"hosts,omitempty"`
-	Children      []string               `yaml:"children,omitempty" json:"children,omitempty"`
-	Variables     map[string]interface{} `yaml:"vars,omitempty" json:"vars,omitempty"`
-	Vars          map[string]interface{} `yaml:"-" json:"-"` // Alias for Variables
+	Name      string                 `yaml:"name" json:"name"`
+	Hosts     map[string]*Host       `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	Children  []string               `yaml:"children,omitempty" json:"children,omitempty"`
+	Variables map[string]interface{} `yaml:"vars,omitempty" json:"vars,omitempty"`
+	Vars      map[string]interface{} `yaml:"-" json:"-"` // Alias for Variables
 }
 
 // Role represents a reusable role

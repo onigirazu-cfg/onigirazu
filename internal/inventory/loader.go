@@ -441,33 +441,96 @@ func (msl *MultiSourceLoader) parseDynamicInventoryOutput(
 	return nil
 }
 
-func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
-	msl.mergeInventorySource(inv, "")
+func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source string) {
+	if msl.trackSources && inv != nil {
+		for i := range inv.Hosts {
+			host := &inv.Hosts[i]
+			name := host.Name
+			if name == "" {
+				name = host.Address
+			}
+			if name != "" {
+				recordVarSources(msl.sources.Hosts, name, host.Vars, source)
+				msl.sources.recordHostVars(host, host.Vars, source)
+			}
+		}
+		for name, group := range inv.Groups {
+			recordVarSources(msl.sources.Groups, name, group.Vars, source)
+			for name, host := range group.Hosts {
+				if host != nil {
+					recordVarSources(msl.sources.Hosts, name, host.Vars, source)
+					msl.sources.recordHostVars(host, host.Vars, source)
+				}
+			}
+		}
+	}
+	msl.mergeInventory(inv)
+	if msl.trackSources && inv != nil {
+		for _, host := range inv.Hosts {
+			name := host.Name
+			if name == "" {
+				name = host.Address
+			}
+			if merged := msl.hostMap[name]; merged != nil {
+				msl.sources.recordHostVars(merged, host.Vars, source)
+			}
+		}
+	}
 }
 
-func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source string) {
+// mergeInventory merges an inventory into the current state using last-occurrence-wins strategy
+func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 	if inv == nil {
 		return
 	}
 
-	shared := make(map[string]bool, len(inv.Hosts))
+	// Merge hosts (last-occurrence-wins)
 	for i := range inv.Hosts {
-		host := &inv.Hosts[i]
-		name := host.Name
-		if name == "" {
-			name = host.Address
+		host := inv.Hosts[i]
+		hostname := host.Name
+		if hostname == "" {
+			hostname = host.Address
 		}
-		if name == "" {
+
+		if hostname == "" {
 			msl.logger.Warn("Skipping host with no name or address")
 			continue
 		}
-		shared[name] = true
-		if msl.hostMap[name] == nil {
-			msl.hostOrder = append(msl.hostOrder, name)
+
+		// Track insertion order for building the final list
+		if _, exists := msl.hostMap[hostname]; !exists {
+			msl.hostOrder = append(msl.hostOrder, hostname)
 		}
-		msl.hostMap[name] = msl.mergeHost(name, msl.hostMap[name], host, source)
+
+		// Merge host: for each host, merge variables (last-occurrence wins for individual vars)
+		if existingHost, exists := msl.hostMap[hostname]; exists {
+			// Update connection parameters if provided
+			if host.Address != "" && host.Address != existingHost.Address {
+				existingHost.Address = host.Address
+			}
+			if host.Port != 0 && host.Port != existingHost.Port {
+				existingHost.Port = host.Port
+			}
+			if host.User != "" && host.User != existingHost.User {
+				existingHost.User = host.User
+			}
+			// Merge variables (last-occurrence wins)
+			if host.Vars != nil {
+				if existingHost.Vars == nil {
+					existingHost.Vars = make(map[string]interface{})
+				}
+				for k, v := range host.Vars {
+					existingHost.Vars[k] = v
+				}
+			}
+		} else {
+			// New host
+			msl.hostMap[hostname] = &host
+		}
 	}
 
+	// Group membership accumulates, but a repeated entry still belongs
+	// to the last source that defined it in this group.
 	for name, group := range inv.Groups {
 		dst := msl.groupMap[name]
 		if dst == nil {
@@ -477,6 +540,7 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 			}
 			msl.groupMap[name] = dst
 		}
+		maps.Copy(dst.Hosts, group.Hosts)
 		vars := group.Vars
 		if _, err := groupPriority(name, group); err != nil {
 			msl.logger.Warn("%v; ignoring invalid priority", err)
@@ -484,66 +548,71 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 			delete(vars, "ansible_group_priority")
 		}
 		maps.Copy(dst.Vars, vars)
-		if msl.trackSources {
-			recordVarSources(msl.sources.Groups, name, vars, source)
-		}
 		for _, child := range group.Children {
 			if !slices.Contains(dst.Children, child) {
 				dst.Children = append(dst.Children, child)
 			}
 		}
-		for key, h := range group.Hosts {
-			// Until all sources are loaded, nil means membership only.
-			if shared[key] {
-				h = group.HostOverrides[key]
-			}
-			dst.Hosts[key] = msl.mergeHost(key, dst.Hosts[key], h, source)
-		}
 	}
 }
 
+// A bare membership can be the only reference to a host configured in
+// ungrouped. Keep that definition when removing the redundant membership.
 func (msl *MultiSourceLoader) finalizeGroups() {
 	ungrouped := msl.groupMap["ungrouped"]
-	for name, group := range msl.groupMap {
-		for key, local := range group.Hosts {
-			if ungrouped != nil && name != "all" && name != "ungrouped" {
-				delete(ungrouped.Hosts, key)
-			}
-			common := msl.hostMap[key]
-			if common == nil {
-				continue
-			}
-			if local == nil {
-				group.Hosts[key] = common
-				continue
-			}
-			merged := common.CloneInventoryHost()
-			merged.MergeInventoryHost(key, local)
-			group.Hosts[key] = merged
-			if msl.trackSources {
-				labels := msl.sources.hostLabels(merged)
-				maps.Copy(labels, msl.sources.hostDefinitions[common])
-				maps.Copy(labels, msl.sources.hostDefinitions[local])
+	if ungrouped == nil {
+		return
+	}
+	grouped := make(map[string]bool)
+	for groupName, group := range msl.groupMap {
+		if groupName == "all" || groupName == "ungrouped" {
+			continue
+		}
+		for name := range group.Hosts {
+			if _, ok := ungrouped.Hosts[name]; ok {
+				grouped[name] = true
 			}
 		}
 	}
-}
-
-// Keep the merged maps separate from the input (which may be cached).
-func (msl *MultiSourceLoader) mergeHost(name string, dst, h *types.Host, source string) *types.Host {
-	if h == nil {
-		return dst
+	for groupName, group := range msl.groupMap {
+		if groupName == "ungrouped" {
+			continue
+		}
+		for name, h := range group.Hosts {
+			fallback := ungrouped.Hosts[name]
+			if !grouped[name] || fallback == nil || fallback == h {
+				continue
+			}
+			if h == nil {
+				group.Hosts[name] = fallback
+				continue
+			}
+			// A membership may carry ordinary variables of its own. Preserve
+			// these while moving the otherwise orphaned definition.
+			if (h.Address != "" && h.Address != name) || (h.Port != 0 && h.Vars["_original_port"] != 0) ||
+				h.User != "" || h.Password != "" || h.KeyFile != "" || h.BecomePassword != "" ||
+				h.InsecureIgnoreHostKey || len(h.ConnectionSecrets) != 0 {
+				continue
+			}
+			merged := *fallback
+			merged.Vars = make(map[string]any, len(fallback.Vars)+len(h.Vars))
+			maps.Copy(merged.Vars, fallback.Vars)
+			for k, v := range h.Vars {
+				if k != "_original_port" {
+					merged.Vars[k] = v
+				}
+			}
+			group.Hosts[name] = &merged
+			if msl.trackSources {
+				labels := msl.sources.hostLabels(&merged)
+				maps.Copy(labels, msl.sources.hostDefinitions[fallback])
+				maps.Copy(labels, msl.sources.hostDefinitions[h])
+			}
+		}
 	}
-	if dst == nil {
-		dst = h.CloneInventoryHost()
-	} else {
-		dst.MergeInventoryHost(name, h)
+	for name := range grouped {
+		delete(ungrouped.Hosts, name)
 	}
-	if msl.trackSources {
-		recordVarSources(msl.sources.Hosts, name, h.Vars, source)
-		msl.sources.recordHostVars(dst, h.Vars, source)
-	}
-	return dst
 }
 
 // buildHostsList builds the final hosts list from the merged host map, maintaining insertion order

@@ -1507,6 +1507,7 @@ func TestInventoryHostRanges(t *testing.T) {
 		names   []string
 	}{
 		{"n[1:3].example.com", []string{"n1.example.com", "n2.example.com", "n3.example.com"}},
+		{"node[:2]", []string{"node0", "node1", "node2"}},
 		{"n[01:02:1]z", []string{"n01z", "n02z"}},
 		{"[a:c]", []string{"a", "b", "c"}},
 		{"n[1:3:2][a:b]", []string{"n1a", "n1b", "n3a", "n3b"}},
@@ -1563,21 +1564,22 @@ func TestMixedCaseHostRange(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestHostAliasPrecedence(t *testing.T) {
+func TestMissingLetterStart(t *testing.T) {
 	p := NewInventoryParser(&mockLogger{})
-	h := p.parseAnsibleHost("node", map[string]any{
-		"ansible_host": "192.0.2.1", "ansible_ssh_host": "192.0.2.2",
-		"onigirazu_user": "deploy", "ansible_user": "other",
-		"ansible_port": 2200, "ansible_ssh_port": 2222,
-		"ansible_ssh_private_key_file": "first", "ansible_private_key_file": "second",
-		"ansible_password": "first", "ansible_ssh_pass": "second",
-		"onigirazu_become_password": "first", "ansible_become_password": "second",
-	})
-	require.Equal(t, "192.0.2.1", h.Address)
-	require.Equal(t, "deploy", h.User)
-	require.Equal(t, 2200, h.Port)
-	require.Equal(t, "first", h.KeyFile)
-	require.True(t, h.Password == "first" && h.BecomePassword == "first")
+	_, err := p.parseIniInventory([]byte("[web]\n[:c]\n"))
+	require.ErrorContains(t, err, "line 2")
+	_, err = p.parseYamlInventory([]byte("web: {hosts: {'node[:c]': {}}}"))
+	require.Error(t, err)
+}
+
+func TestIniExplicitPortOverRangeSuffix(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	for _, lines := range []string{"n2 ansible_port=22\nn[1:3]:2200", "n[1:3]:2200\nn2 ansible_port=22"} {
+		inv, err := p.parseIniInventory([]byte("[web]\n" + lines))
+		require.NoError(t, err)
+		require.Equal(t, 22, inv.Groups["web"].Hosts["n2"].Port)
+		require.Equal(t, 2200, inv.Groups["web"].Hosts["n1"].Port)
+	}
 }
 
 func TestYamlRangePort(t *testing.T) {
@@ -1620,7 +1622,7 @@ func TestIniInvalidPort(t *testing.T) {
 
 func TestExplicitPortOverRangeSuffix(t *testing.T) {
 	p := NewInventoryParser(&mockLogger{})
-	for _, entries := range []string{"n2: {ansible_port: 2202}\n    'n[1:3]:2200': {}", "'n[1:3]:2200': {}\n    n2: {ansible_port: 2202}"} {
+	for _, entries := range []string{"'n2:2202': {}\n    'n[1:3]:2200': {}", "'n[1:3]:2200': {}\n    'n2:2202': {}", "n2: {ansible_port: 2202}\n    'n[1:3]:2200': {}", "'n[1:3]:2200': {}\n    n2: {ansible_port: 2202}"} {
 		inv, err := p.parseYamlInventory([]byte("web:\n  hosts:\n    " + entries + "\n"))
 		require.NoError(t, err)
 		for name, port := range map[string]int{"n1": 2200, "n2": 2202, "n3": 2200} {
@@ -1667,4 +1669,20 @@ func TestIniHeadersAndRangeLines(t *testing.T) {
 	require.Len(t, inv.Groups["db"].Hosts, 3)
 	require.Contains(t, inv.Groups["db"].Hosts, "2")
 	require.Equal(t, 5, inv.Groups["db"].Vars["count"])
+}
+
+func TestNativeRangePortDefault(t *testing.T) {
+	inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(`groups:
+  web:
+    hosts:
+      'n[1:3]:2200': {}
+      n2: {ansible_port: 22}
+      n3: {port: 2222}
+`))
+	require.NoError(t, err)
+	hosts := inv.Groups["web"].Hosts
+	require.Equal(t, 2200, hosts["n1"].Port)
+	require.Equal(t, 22, hosts["n2"].Vars["ansible_port"])
+	require.Zero(t, hosts["n2"].Port, "leave ansible_port to the manager")
+	require.Equal(t, 2222, hosts["n3"].Port)
 }

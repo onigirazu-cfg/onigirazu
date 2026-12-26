@@ -125,13 +125,14 @@ is ignored (`count=8 # comment`), while `label=val # note` keeps `val # note`.
 
 A host inherits the group port unless it sets its own, including `ansible_port=22`
 or a suffix such as `node:2200`. User names, key paths and passwords stay strings.
-Repeated INI host lines merge in order. A later `ansible_ssh_user` replaces
-an earlier `ansible_user`, even within one file.
+Within an INI file, repeated lines for a host update variables by name.
 
-INI host names and YAML host keys accept inclusive ranges. For example,
+INI host names and YAML host keys accept inclusive ranges. A missing numeric
+start defaults to zero. For example, `node[:2]` gives `node0`, `node1` and `node2`.
+Letter ranges require both endpoints. The pattern
 `n[01:03:2][a:b].example.com` expands to `n01a.example.com`, `n01b.example.com`,
 `n03a.example.com` and `n03b.example.com`. Quote range keys in YAML. A single pattern can
-expand to at most one million names. In Ansible YAML, an explicit host's
+expand to at most one million names. In INI and Ansible YAML, an explicit host's
 `ansible_port` takes precedence over a range's port suffix even across groups, in either order.
 YAML and dynamic JSON treat `node:blue` as a literal name. Only a numeric suffix
 from 1 through 65535 sets a port. INI rejects invalid port suffixes.
@@ -340,21 +341,13 @@ inventory sets nothing.
 | `onigirazu_ssh_private_key_file` / `ansible_ssh_private_key_file` (`key_file`) | private key | — |
 | `onigirazu_password` / `ansible_password` (`password`) | SSH password | — |
 | `onigirazu_become_password` / `ansible_become_password` (`ansible_become_pass`) | sudo password for `become` (passed on stdin, never on a command line) | — (`sudo -n`) |
-| `ansible_ssh_common_args`, `ansible_ssh_extra_args` | `-o ConnectTimeout=N`; `-J`/`-o ProxyJump=[user@]host[:port][,...]` (aliases from `~/.ssh/config` give HostName, User, Port, IdentityFile); `-o ProxyCommand=...` (`%h`, `%p`, `%r`); `-o StrictHostKeyChecking=no` skips the host key check unless an explicit host key setting requires it; other options are ignored | — |
+| `ansible_ssh_common_args`, `ansible_ssh_extra_args` | `-o ConnectTimeout=N`; `-J`/`-o ProxyJump=[user@]host[:port][,...]` (aliases from `~/.ssh/config` give HostName, User, Port, IdentityFile); `-o ProxyCommand=...` (`%h`, `%p`, `%r`); `-o StrictHostKeyChecking=no` skips the host key check; other options are ignored | — |
 | `onigirazu_connection` / `ansible_connection` | `ssh`; `local` (this machine); `docker` or `podman` (also `community.docker.docker`, `containers.podman.podman`): commands run with `docker exec` in the container named by `ansible_host`, else the host name, as `ansible_user` if set; no SSH in the container; `winrm`: a Windows host (win_* modules); `ssh` with `ansible_shell_type: powershell` (or `cmd`) is a Windows host over OpenSSH | ssh |
 | `ansible_winrm_transport`, `ansible_winrm_scheme`, `ansible_winrm_message_encryption`, `ansible_winrm_server_cert_validation`, `ansible_winrm_ca_trust_path`, `ansible_winrm_read_timeout_sec` | WinRM: `ntlm` (default) or `basic`; `https` unless the port is 5985 (default port 5986); encryption `auto` (NTLM over http), `always`, `never`; `ignore` skips the certificate check | — |
 | any other key | host variable for templates | — |
 
 These variables also work as group variables (`all: vars: ansible_user: deploy`, group_vars
-files): a host takes them unless it sets its own. Connection fields on the selected
-group's host entry take precedence over aliases from other groups. Templates can
-still read inherited values under their original names. For example, a host can
-set `onigirazu_user: "{{ ansible_user }}"` to use the group's `ansible_user`.
-
-A native host setting of `insecure_ignore_host_key: false` keeps host key checking enabled even if a group
-sets `ansible_host_key_checking` or `ansible_ssh_host_key_checking` to false or
-passes `StrictHostKeyChecking=no`. Only an explicit checking setting in `-e` can
-override the native setting.
+files): a host takes them unless it sets its own.
 
 `apply -u USER` and `--private-key FILE` (`run -u`/`-k`) override user and key for every host.
 As in Ansible, these variables given with `-e` override the inventory for every host
@@ -391,14 +384,13 @@ As in Ansible, variables are also read from `group_vars/<group>.yml` and
 `host_vars/<host>.yml` (`.yaml`, `.json`, no extension, or a directory of such files
 merged in name order). They are looked up next to each inventory file, inside an
 inventory directory, and, for `apply`/`plan`/`drift`, next to the playbook (read last,
-so they win). They override variables written in the inventory itself. A password or become
-password in `host_vars` replaces its inline value even when the two use different aliases.
+so they win). They override variables written in the inventory itself.
 
 ## Several sources and directories
 
 - `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): repeated groups keep all hosts and children
-  in first-seen order. Later sources override individual host and group variables. Native
-  group host entries override the shared host after all sources have been merged.
+  in first-seen order. Later sources update top-level host and group variables by name.
+  When a host appears twice in the same group, the later group entry is used.
 - `-i inventory/`: every `.yml`, `.yaml`, `.json`, `.ini` and `.toml` file (alphabetically)
   and then every executable in the directory tree is loaded. Other files, hidden
   directories and `group_vars/`/`host_vars/` are skipped.

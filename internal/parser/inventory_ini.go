@@ -3,6 +3,7 @@ package parser
 import (
 	"bufio"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
@@ -79,33 +80,67 @@ func iniValue(key, text string) any {
 	return text
 }
 
-func parseIniHostLine(line string) ([]string, map[string]any, error) {
+// Keep the original INI field mappings. Other variables are assigned by
+// name, so a later line can update one without dropping the rest.
+func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, order *[]string) error {
 	words, err := iniWords(line)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(words) == 0 {
-		return nil, nil, nil
+	if err != nil || len(words) == 0 {
+		return err
 	}
 	spec := words[0]
-	vars := map[string]any{}
-	if user, address, ok := strings.Cut(spec, "@"); ok {
-		vars["ansible_user"] = user
+	user, address, hasUser := strings.Cut(spec, "@")
+	if hasUser {
 		spec = address
 	}
 	names, port, err := expandHostPattern(spec, true)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	if port != 0 {
-		vars["ansible_port"] = port
-	}
-	for _, word := range words[1:] {
-		if key, value, ok := strings.Cut(word, "="); ok {
-			vars[key] = iniValue(key, value)
+	for _, name := range names {
+		h := hosts[name]
+		if h == nil {
+			h = &types.Host{Name: name, Address: name, Vars: map[string]any{}}
+			hosts[name] = h
+			*order = append(*order, name)
+		}
+		group.Hosts[name] = h
+		if hasUser {
+			h.User = user
+		}
+		if port != 0 && (h.Vars["ansible_port"] == nil || !hostRange.MatchString(spec)) {
+			h.Port = port
+			h.Vars["ansible_port"] = port
+		}
+		for _, word := range words[1:] {
+			key, text, ok := strings.Cut(word, "=")
+			if !ok {
+				continue
+			}
+			value := iniValue(key, text)
+			switch key {
+			case "ansible_host", "onigirazu_host":
+				h.Address = fmt.Sprint(value)
+			case "ansible_port", "onigirazu_port":
+				if n, err := strconv.Atoi(fmt.Sprint(value)); err == nil && n > 0 {
+					h.Port = n
+					h.Vars[key] = n
+				} else {
+					h.Vars[key] = value
+				}
+			case "ansible_user", "onigirazu_user":
+				h.User = fmt.Sprint(value)
+			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
+				h.KeyFile = fmt.Sprint(value)
+			case "ansible_password", "onigirazu_password":
+				h.Password = fmt.Sprint(value)
+			case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
+				h.BecomePassword = fmt.Sprint(value)
+			default:
+				h.Vars[key] = value
+			}
 		}
 	}
-	return names, vars, nil
+	return nil
 }
 
 func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, error) {
@@ -147,25 +182,8 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 				current.Vars[key] = iniValue(key, strings.TrimSpace(value))
 			}
 		default:
-			names, vars, err := parseIniHostLine(line)
-			if err != nil {
+			if err := addIniHosts(line, current, hosts, &order); err != nil {
 				return nil, fmt.Errorf("INI line %d: %w", lineNum, err)
-			}
-			for _, suffix := range []string{"host", "user", "port", "ssh_private_key_file", "password"} {
-				if v, ok := vars["onigirazu_"+suffix]; ok {
-					vars["ansible_"+suffix] = v
-					delete(vars, "onigirazu_"+suffix)
-				}
-			}
-			for _, name := range names {
-				entry := p.parseAnsibleHost(name, vars)
-				if hosts[name] == nil {
-					hosts[name] = entry
-					order = append(order, name)
-				} else {
-					hosts[name].MergeInventoryHost(name, entry)
-				}
-				current.Hosts[name] = hosts[name]
 			}
 		}
 	}

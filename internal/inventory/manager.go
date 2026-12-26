@@ -475,18 +475,18 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 		if all.Hosts == nil {
 			all.Hosts = map[string]*types.Host{}
 		}
-		for i := range inventory.Hosts {
-			h := &inventory.Hosts[i]
-			if all.Hosts[h.Name] == nil { // an entry written in all keeps its overrides
-				all.Hosts[h.Name] = h
-			}
-		}
 		for _, groupName := range slices.Sorted(maps.Keys(inventory.Groups)) {
 			g := inventory.Groups[groupName]
 			for name, h := range g.Hosts {
 				if all.Hosts[name] == nil {
 					all.Hosts[name] = h
 				}
+			}
+		}
+		for i := range inventory.Hosts {
+			h := &inventory.Hosts[i]
+			if h.Name != "" && all.Hosts[h.Name] == nil {
+				all.Hosts[h.Name] = h
 			}
 		}
 	}
@@ -526,7 +526,7 @@ func checkGroupCycles(groups map[string]*types.Group) error {
 		done[name] = true
 		return nil
 	}
-	for name := range groups {
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		if err := visit(name); err != nil {
 			return err
 		}
@@ -603,7 +603,8 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 
 // findHostInOtherGroups searches for a host with the given name in other groups
 func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, excludeGroup string) *types.Host {
-	for groupName, group := range inventory.Groups {
+	for _, groupName := range slices.Sorted(maps.Keys(inventory.Groups)) {
+		group := inventory.Groups[groupName]
 		if groupName == excludeGroup {
 			continue
 		}
@@ -734,8 +735,7 @@ func (m *Manager) getAllHosts() []types.Host {
 	// The play and hostvars both need this inventory. Avoid repeatedly
 	// reallocating the full host slice as the snapshot grows.
 	n := len(m.inventory.Hosts)
-	all := m.inventory.Groups["all"]
-	if all != nil {
+	if all := m.inventory.Groups["all"]; all != nil {
 		n = len(all.Hosts)
 	}
 	hosts := make([]types.Host, 0, n)
@@ -744,9 +744,6 @@ func (m *Manager) getAllHosts() []types.Host {
 	for _, name := range slices.Sorted(maps.Keys(m.inventory.Groups)) {
 		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] {
-				if all != nil && all.Hosts[host.Name] != nil {
-					host = all.Hosts[host.Name]
-				}
 				hosts = append(hosts, m.hostView(host))
 				seen[host.Name] = true
 			}
@@ -791,23 +788,18 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	})
 	hostCopy := *host
 	hostCopy.InventorySnapshot = true
-	// Keep inherited values for templates. Only the connection lookup
-	// drops aliases replaced by the selected entry.
-	overlay := types.Host{Vars: maps.Clone(merged)}
-	overlay.MergeInventoryHost(host.Name, host)
-	connectionVars := overlay.Vars
-	for name := range merged {
-		_, kept := connectionVars[name]
-		_, secret := overlay.ConnectionSecrets[name]
-		if !kept && !secret {
-			if hostCopy.ShadowedAliases == nil {
-				hostCopy.ShadowedAliases = make(map[string]bool)
-			}
-			hostCopy.ShadowedAliases[name] = true
-		}
+	hostCopy.Vars = make(map[string]interface{}, len(host.Vars))
+	for k, v := range merged {
+		hostCopy.Vars[k] = v
 	}
-	maps.Copy(merged, host.Vars)
-	hostCopy.Vars = merged
+	for k, v := range host.Vars {
+		hostCopy.Vars[k] = v
+	}
+
+	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
+	for name, value := range hostCopy.Vars {
+		connectionVars[name] = value
+	}
 	overrides := make(map[string]interface{}, len(m.connOverrides))
 	for name, value := range m.connOverrides {
 		switch name {
@@ -828,9 +820,6 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 		}
 	}
 	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))
-	if host.InventoryFields["insecure_ignore_host_key"] {
-		hostCopy.InsecureIgnoreHostKey = host.InsecureIgnoreHostKey
-	}
 	if len(overrides) > 0 {
 		empty := types.Host{Name: host.Name, Vars: map[string]interface{}{}}
 		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, hostCopy.Vars, data, m.extraVars))
@@ -919,7 +908,7 @@ func groupVar(vars map[string]interface{}, names ...string) (interface{}, bool) 
 // applyGroupConnectionVars fills connection fields the host leaves at their
 // defaults from group variables (ansible_user in group_vars/all, ...)
 func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interface{}) {
-	if v, ok := groupVar(vars, "onigirazu_host", "ansible_host", "ansible_ssh_host", "address"); ok && !host.InventoryFields["address"] && (host.Address == "" || host.Address == host.Name) {
+	if v, ok := groupVar(vars, "onigirazu_host", "ansible_host", "address"); ok && (host.Address == "" || host.Address == host.Name) {
 		hostCopy.Address = fmt.Sprint(v)
 	}
 	if v, ok := groupVar(vars, "onigirazu_user", "ansible_user", "ansible_ssh_user", "user"); ok && host.User == "" {
@@ -933,7 +922,7 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 			}
 		}
 	}
-	if v, ok := groupVar(vars, "onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "password"); ok && host.Password == "" {
+	if v, ok := groupVar(vars, "onigirazu_password", "ansible_password", "ansible_ssh_pass", "password"); ok && host.Password == "" {
 		hostCopy.Password = fmt.Sprint(v)
 	}
 	if v, ok := groupVar(vars, "onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file", "key_file"); ok && host.KeyFile == "" {
@@ -973,8 +962,8 @@ func (m *Manager) getHostsByPattern(pattern string) []types.Host {
 	hosts := make([]types.Host, 0)
 	seen := make(map[string]bool)
 
-	for _, group := range m.inventory.Groups {
-		for _, host := range group.Hosts {
+	for _, name := range slices.Sorted(maps.Keys(m.inventory.Groups)) {
+		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] && m.matchPattern(host.Name, pattern) {
 				hosts = append(hosts, m.hostView(host))
 				seen[host.Name] = true
@@ -1256,13 +1245,19 @@ func (m *Manager) GetAllHostsInGroup(groupName string) ([]string, error) {
 		return nil, fmt.Errorf("no inventory loaded")
 	}
 
-	group, exists := m.inventory.Groups[groupName]
-	if !exists {
+	hostSet := make(map[string]bool)
+	if group, exists := m.inventory.Groups[groupName]; exists {
+		m.collectHostsRecursive(group, hostSet)
+	} else if groupName == "all" {
+		// Parsers can omit the implicit all group.
+		for _, group := range m.inventory.Groups {
+			for name := range group.Hosts {
+				hostSet[name] = true
+			}
+		}
+	} else {
 		return nil, fmt.Errorf("group '%s' not found", groupName)
 	}
-
-	hostSet := make(map[string]bool)
-	m.collectHostsRecursive(group, hostSet)
 
 	hosts := make([]string, 0, len(hostSet))
 	for hostName := range hostSet {
@@ -1321,8 +1316,8 @@ func (m *Manager) sortHosts(hosts []types.Host) {
 
 // connectionVarNames are the variables that set how a host is reached
 var connectionVarNames = []string{
-	"ansible_host", "ansible_ssh_host", "ansible_user", "ansible_ssh_user", "ansible_port", "ansible_ssh_port",
-	"ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "ansible_ssh_private_key_file", "ansible_private_key_file",
+	"ansible_host", "ansible_user", "ansible_ssh_user", "ansible_port", "ansible_ssh_port",
+	"ansible_password", "ansible_ssh_pass", "ansible_ssh_private_key_file", "ansible_private_key_file",
 	"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass",
 	"ansible_ssh_common_args", "ansible_ssh_extra_args",
 	"onigirazu_host", "onigirazu_user", "onigirazu_port", "onigirazu_password",
@@ -1400,7 +1395,7 @@ func renderInventoryConnections(vars, hostVars, runtime map[string]interface{}, 
 		}
 		out[name] = strings.TrimSpace(rendered)
 		switch name {
-		case "onigirazu_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass":
+		case "onigirazu_password", "ansible_password", "ansible_ssh_pass", "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass":
 			logger.Redact(strings.TrimSpace(rendered))
 		}
 	}

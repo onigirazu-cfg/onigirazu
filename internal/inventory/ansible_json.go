@@ -1,6 +1,8 @@
 package inventory
 
 import (
+	"maps"
+	"slices"
 	"sort"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -27,11 +29,7 @@ func (m *Manager) AnsibleList() map[string]interface{} {
 	}
 	grouped := map[string]bool{}
 	var top []string
-	names := make([]string, 0, len(m.inventory.Groups))
-	for name := range m.inventory.Groups {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(m.inventory.Groups))
 	for _, name := range names {
 		if name == "all" || name == "ungrouped" {
 			continue
@@ -69,8 +67,8 @@ func (m *Manager) AnsibleList() map[string]interface{} {
 	}
 	var ungrouped []string
 	seen := map[string]bool{}
-	for _, g := range m.inventory.Groups {
-		for name, host := range g.Hosts {
+	for _, group := range names {
+		for name, host := range m.inventory.Groups[group].Hosts {
 			if seen[name] {
 				continue
 			}
@@ -99,8 +97,8 @@ func (m *Manager) AnsibleHostVars(name string) (map[string]interface{}, bool) {
 	if m.inventory == nil {
 		return nil, false
 	}
-	for _, g := range m.inventory.Groups {
-		if host, ok := g.Hosts[name]; ok {
+	for _, group := range slices.Sorted(maps.Keys(m.inventory.Groups)) {
+		if host, ok := m.inventory.Groups[group].Hosts[name]; ok {
 			return ansibleHostVars(m.hostView(host)), true
 		}
 	}
@@ -128,7 +126,7 @@ func ansibleHostVars(h types.Host) map[string]interface{} {
 		vars["ansible_ssh_private_key_file"] = h.KeyFile
 	}
 	// Group credentials can reach the host view under any connection alias.
-	for _, key := range []string{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_password",
+	for _, key := range []string{"password", "become_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_password",
 		"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"} {
 		delete(vars, key)
 	}

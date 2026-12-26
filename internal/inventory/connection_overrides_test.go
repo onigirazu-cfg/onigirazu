@@ -197,19 +197,3 @@ func TestApplyHostOverridesPreservesEffectiveConnectionVars(t *testing.T) {
 	assert.NotContains(t, hosts[0].Vars, "onigirazu_user")
 	assert.NotContains(t, hosts[0].Vars, "onigirazu_ssh_private_key_file")
 }
-
-// A group sets one spelling of a connection setting, the host another: the host
-// wins for the connection, and templates using either spelling still render.
-func TestInheritedConnectionAliasStaysVisible(t *testing.T) {
-	host := &types.Host{Name: "target", Address: "target", Vars: map[string]interface{}{"ansible_user": "host-user"}}
-	m := NewManager(nil, &mockLogger{}, newMockCache())
-	require.NoError(t, m.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
-		"all": {Name: "all", Hosts: map[string]*types.Host{"target": host}, Vars: map[string]interface{}{"ansible_ssh_user": "group-user"}},
-	}}))
-	hosts, err := m.GetHosts("target")
-	require.NoError(t, err)
-	require.Len(t, hosts, 1)
-	assert.Equal(t, "host-user", hosts[0].User)
-	assert.Equal(t, "host-user", hosts[0].Vars["ansible_user"])
-	assert.Equal(t, "group-user", hosts[0].Vars["ansible_ssh_user"])
-}

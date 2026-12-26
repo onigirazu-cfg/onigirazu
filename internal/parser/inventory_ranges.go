@@ -10,7 +10,7 @@ import (
 
 const asciiLetters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-var hostRange = regexp.MustCompile(`\[([0-9]+|[a-zA-Z]):([0-9]+|[a-zA-Z])(:[0-9]+)?\]`)
+var hostRange = regexp.MustCompile(`\[([0-9]+|[a-zA-Z])?:([0-9]+|[a-zA-Z])(:[0-9]+)?\]`)
 
 // Expand each range in order, keeping the leftmost range outermost.
 func expandHostRange(pattern string) ([]string, error) {
@@ -26,6 +26,9 @@ func expandHostRange(pattern string) ([]string, error) {
 		prefix := pattern[:loc[0]]
 		parts := strings.Split(pattern[loc[0]+1:loc[1]-1], ":")
 		pattern = pattern[loc[1]:]
+		if parts[0] == "" {
+			parts[0] = "0"
+		}
 		start, e1 := strconv.Atoi(parts[0])
 		end, e2 := strconv.Atoi(parts[1])
 		letters := parts[0][0] > '9' && parts[1][0] > '9'
