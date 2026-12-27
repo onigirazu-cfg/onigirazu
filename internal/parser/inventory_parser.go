@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -337,7 +338,9 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 		}
 		for name, port := range suffixPorts {
 			h := group.Hosts[name]
-			if h.Port == 0 && h.Vars["ansible_port"] == nil {
+			if h.Port == 0 && h.Vars["ansible_port"] == nil && !slices.ContainsFunc(inventory.Hosts, func(top types.Host) bool {
+				return top.Name == name && (top.Port != 0 || top.Vars["ansible_port"] != nil)
+			}) {
 				h.Port = port
 			}
 		}
@@ -480,7 +483,7 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 		}
 		ansibleInv.All = map[string]interface{}{"children": raw}
 	}
-	return p.parseAnsibleTreeOrdered(ansibleInv.All, order)
+	return p.parseAnsibleTreeOrdered(ansibleInv.All, order, false)
 }
 
 // collectKeyOrder records the document order of the hosts and children of
@@ -524,12 +527,13 @@ func mappingKeys(n *yaml.Node) []string {
 	return keys
 }
 
-// parseAnsibleTree builds an inventory from the Ansible tree under "all"
+// parseAnsibleTree builds an inventory from the tree of a script's JSON, where
+// host names are final: no ranges and no port suffixes
 func (p *InventoryParser) parseAnsibleTree(all map[string]interface{}) (*types.Inventory, error) {
-	return p.parseAnsibleTreeOrdered(all, nil)
+	return p.parseAnsibleTreeOrdered(all, nil, true)
 }
 
-func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, keyOrder map[string][]string) (*types.Inventory, error) {
+func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, keyOrder map[string][]string, literalNames bool) (*types.Inventory, error) {
 	inventory := &types.Inventory{
 		Groups: make(map[string]*types.Group),
 		Hosts:  make([]types.Host, 0),
@@ -539,7 +543,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
 	if all != nil {
-		w := &ansibleWalk{inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w := &ansibleWalk{literalNames: literalNames, inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
 		if w.err != nil {
 			return nil, w.err
@@ -838,12 +842,13 @@ func (p *InventoryParser) ParseInventoryOrInline(ctx context.Context, inventoryP
 
 // ansibleWalk collects the hosts and groups of an Ansible YAML inventory
 type ansibleWalk struct {
-	suffixPorts map[string]int // defaults applied after merging settings from every group
-	err         error
-	inventory   *types.Inventory
-	raw         map[string]map[string]interface{} // host -> merged settings
-	members     map[string][]string               // group -> host names
-	order       []string                          // hosts as they first appear
+	literalNames bool
+	suffixPorts  map[string]int // defaults applied after merging settings from every group
+	err          error
+	inventory    *types.Inventory
+	raw          map[string]map[string]interface{} // host -> merged settings
+	members      map[string][]string               // group -> host names
+	order        []string                          // hosts as they first appear
 	// keyOrder: the order of the keys under "<group>/hosts" and
 	// "<group>/children" in the document; Ansible runs hosts in that order
 	keyOrder map[string][]string
@@ -882,10 +887,13 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 	}
 	if hostsData, ok := m["hosts"].(map[string]interface{}); ok {
 		for _, pattern := range orderedKeys(w.keyOrder[name+"/hosts"], hostsData) {
-			names, port, err := expandHostPattern(pattern, false)
-			if err != nil {
-				w.err = err
-				return group
+			names, port := []string{pattern}, 0
+			if !w.literalNames {
+				var err error
+				if names, port, err = expandHostPattern(pattern, false); err != nil {
+					w.err = err
+					return group
+				}
 			}
 			for _, hostName := range names {
 				if _, seen := w.raw[hostName]; !seen {

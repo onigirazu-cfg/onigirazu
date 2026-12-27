@@ -1644,7 +1644,11 @@ func TestLiteralColonHostNames(t *testing.T) {
 		for _, name := range []string{"node:blue", "node:0", "node:65536"} {
 			require.Contains(t, hosts, name)
 		}
-		require.Equal(t, 65535, hosts["node"].Port)
+		if input[0] == '{' { // names from a script are final, as in Ansible
+			require.Contains(t, hosts, "node:65535")
+		} else {
+			require.Equal(t, 65535, hosts["node"].Port)
+		}
 	}
 }
 
@@ -1685,4 +1689,23 @@ func TestNativeRangePortDefault(t *testing.T) {
 	require.Equal(t, 22, hosts["n2"].Vars["ansible_port"])
 	require.Zero(t, hosts["n2"].Port, "leave ansible_port to the manager")
 	require.Equal(t, 2222, hosts["n3"].Port)
+}
+
+func TestHostNameAndPortSources(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	inv, err := p.parseJsonInventory([]byte(`{"web": {"hosts": ["n[1:2]", "n:2200"]}, "_meta": {"hostvars": {}}}`))
+	require.NoError(t, err)
+	require.Len(t, inv.Hosts, 2)
+	require.Contains(t, inv.Groups["web"].Hosts, "n[1:2]")
+	require.Contains(t, inv.Groups["web"].Hosts, "n:2200")
+
+	inv, err = p.parseYamlInventory([]byte("hosts:\n  - {name: n2, port: 22}\ngroups:\n  web:\n    hosts:\n      'n[1:2]:2200': {}\n"))
+	require.NoError(t, err)
+	require.Equal(t, 2200, inv.Groups["web"].Hosts["n1"].Port)
+	require.Equal(t, 22, inv.Groups["web"].Hosts["n2"].Port)
+
+	inv, err = p.parseIniInventory([]byte("[web]\nn onigirazu_port=2200\nn ansible_port=22\n"))
+	require.NoError(t, err)
+	require.Equal(t, 22, inv.Hosts[0].Port)
+	require.NotContains(t, inv.Hosts[0].Vars, "onigirazu_port")
 }

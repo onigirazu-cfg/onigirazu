@@ -132,7 +132,6 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	if err := checkGroupCycles(msl.groupMap); err != nil {
 		return nil, err
 	}
-	msl.finalizeGroups()
 	msl.applyVarsFiles()
 
 	// Build final inventory with merged data
@@ -553,65 +552,6 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 				dst.Children = append(dst.Children, child)
 			}
 		}
-	}
-}
-
-// A bare membership can be the only reference to a host configured in
-// ungrouped. Keep that definition when removing the redundant membership.
-func (msl *MultiSourceLoader) finalizeGroups() {
-	ungrouped := msl.groupMap["ungrouped"]
-	if ungrouped == nil {
-		return
-	}
-	grouped := make(map[string]bool)
-	for groupName, group := range msl.groupMap {
-		if groupName == "all" || groupName == "ungrouped" {
-			continue
-		}
-		for name := range group.Hosts {
-			if _, ok := ungrouped.Hosts[name]; ok {
-				grouped[name] = true
-			}
-		}
-	}
-	for groupName, group := range msl.groupMap {
-		if groupName == "ungrouped" {
-			continue
-		}
-		for name, h := range group.Hosts {
-			fallback := ungrouped.Hosts[name]
-			if !grouped[name] || fallback == nil || fallback == h {
-				continue
-			}
-			if h == nil {
-				group.Hosts[name] = fallback
-				continue
-			}
-			// A membership may carry ordinary variables of its own. Preserve
-			// these while moving the otherwise orphaned definition.
-			if (h.Address != "" && h.Address != name) || (h.Port != 0 && h.Vars["_original_port"] != 0) ||
-				h.User != "" || h.Password != "" || h.KeyFile != "" || h.BecomePassword != "" ||
-				h.InsecureIgnoreHostKey || len(h.ConnectionSecrets) != 0 {
-				continue
-			}
-			merged := *fallback
-			merged.Vars = make(map[string]any, len(fallback.Vars)+len(h.Vars))
-			maps.Copy(merged.Vars, fallback.Vars)
-			for k, v := range h.Vars {
-				if k != "_original_port" {
-					merged.Vars[k] = v
-				}
-			}
-			group.Hosts[name] = &merged
-			if msl.trackSources {
-				labels := msl.sources.hostLabels(&merged)
-				maps.Copy(labels, msl.sources.hostDefinitions[fallback])
-				maps.Copy(labels, msl.sources.hostDefinitions[h])
-			}
-		}
-	}
-	for name := range grouped {
-		delete(ungrouped.Hosts, name)
 	}
 }
 

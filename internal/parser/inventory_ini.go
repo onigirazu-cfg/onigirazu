@@ -121,6 +121,8 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 			case "ansible_host", "onigirazu_host":
 				h.Address = fmt.Sprint(value)
 			case "ansible_port", "onigirazu_port":
+				delete(h.Vars, "ansible_port") // a later line replaces either spelling
+				delete(h.Vars, "onigirazu_port")
 				if n, err := strconv.Atoi(fmt.Sprint(value)); err == nil && n > 0 {
 					h.Port = n
 					h.Vars[key] = n

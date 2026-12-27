@@ -110,8 +110,7 @@ environment=production
 `[web:hosts]` and `[web]` both start a host section. Section headers can end with a
 comment, as in `[web:vars] # defaults`.
 
-Hosts before the first section stay in `ungrouped` only if no source puts them in a group
-other than `all` or `ungrouped`. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
+Hosts before the first section are in `ungrouped`. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
 As in Ansible, an unquoted `#` starts a comment on a host line, even inside a word.
 A backslash escapes the next character. Use single quotes to preserve either
@@ -134,8 +133,9 @@ Letter ranges require both endpoints. The pattern
 `n03a.example.com` and `n03b.example.com`. Quote range keys in YAML. A single pattern can
 expand to at most one million names. In INI and Ansible YAML, an explicit host's
 `ansible_port` takes precedence over a range's port suffix even across groups, in either order.
-YAML and dynamic JSON treat `node:blue` as a literal name. Only a numeric suffix
-from 1 through 65535 sets a port. INI rejects invalid port suffixes.
+YAML treats `node:blue` as a literal name. Only a numeric suffix from 1 through
+65535 sets a port. INI rejects invalid port suffixes. Host names from a dynamic
+inventory script are always literal.
 
 ## Plain host list
 

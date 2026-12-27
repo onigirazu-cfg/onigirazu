@@ -196,30 +196,19 @@ func TestNumericGroupPriority(t *testing.T) {
 	}
 }
 
-func TestUngroupedAfterMerge(t *testing.T) {
+// A host first listed without a group keeps the variables set there.
+func TestUngroupedVariablesSurviveLaterGroup(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"a.ini": "node\nother\n", "b.ini": "[web]\nnode\n"})
+	writeFiles(t, dir, map[string]string{"a.ini": "node label=blue\n", "b.ini": "[web]\nnode ansible_user=deploy\n"})
 	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
 	require.NoError(t, err)
-	require.NotContains(t, inv.Groups["ungrouped"].Hosts, "node")
-	require.Contains(t, inv.Groups["ungrouped"].Hosts, "other")
-}
-
-func TestUngroupedSettingsSurviveMembershipChange(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"a.yml": "groups:\n  ungrouped:\n    hosts:\n      node: {address: 192.0.2.1, user: deploy, port: 2202, insecure_ignore_host_key: true, label: local}\n",
-		"b.ini": "[web]\nnode\n",
-	})
-	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
+	m := NewManager(nil, &mockLogger{}, newMockCache())
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
 	require.NoError(t, err)
-	require.NotContains(t, inv.Groups["ungrouped"].Hosts, "node")
-	h := inv.Groups["web"].Hosts["node"]
-	require.Equal(t, "192.0.2.1", h.Address)
-	require.Equal(t, "deploy", h.User)
-	require.Equal(t, 2202, h.Port)
-	require.Equal(t, "local", h.Vars["label"])
-	require.True(t, h.InsecureIgnoreHostKey)
+	require.Len(t, hosts, 1)
+	require.Equal(t, "deploy", hosts[0].User)
+	require.Equal(t, "blue", hosts[0].Vars["label"])
 }
 
 func TestRepeatedINIHostVariables(t *testing.T) {
