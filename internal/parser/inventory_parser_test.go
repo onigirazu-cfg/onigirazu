@@ -1512,14 +1512,6 @@ func TestInventoryHostRanges(t *testing.T) {
 		{"[a:c]", []string{"a", "b", "c"}},
 		{"n[1:3:2][a:b]", []string{"n1a", "n1b", "n3a", "n3b"}},
 	} {
-		t.Run("native/"+tc.pattern, func(t *testing.T) {
-			inv, err := p.parseYamlInventory([]byte("groups:\n  web:\n    hosts:\n      '" + tc.pattern + "': {}\n"))
-			require.NoError(t, err)
-			require.Len(t, inv.Groups["web"].Hosts, len(tc.names))
-			for _, name := range tc.names {
-				require.Contains(t, inv.Groups["web"].Hosts, name)
-			}
-		})
 		for _, format := range []string{"ini", "yaml"} {
 			t.Run(format+"/"+tc.pattern, func(t *testing.T) {
 				inv, err := p.parseIniInventory([]byte("[web]\n" + tc.pattern + "\n"))
@@ -1539,7 +1531,7 @@ func TestInventoryHostRanges(t *testing.T) {
 
 func TestOverlappingYamlRanges(t *testing.T) {
 	p := NewInventoryParser(&mockLogger{})
-	for _, root := range []string{"groups:\n  web:", "all:", "web:"} {
+	for _, root := range []string{"all:", "web:"} {
 		inv, err := p.parseYamlInventory([]byte(root + `
     hosts:
       n3: {label: explicit}
@@ -1583,7 +1575,7 @@ func TestIniExplicitPortOverRangeSuffix(t *testing.T) {
 }
 
 func TestYamlRangePort(t *testing.T) {
-	for _, root := range []string{"groups:\n  web:", "web:"} {
+	for _, root := range []string{"web:"} {
 		inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(root + "\n    hosts:\n      'node[1:2].example.com:2200': {}\n"))
 		require.NoError(t, err)
 		hosts := inv.Groups["web"].Hosts
@@ -1593,22 +1585,6 @@ func TestYamlRangePort(t *testing.T) {
 			require.Equal(t, 2200, hosts[name].Port)
 		}
 	}
-}
-
-func TestNativeRangeOverlay(t *testing.T) {
-	inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(`groups:
-  web:
-    hosts:
-      n2: {user: deploy}
-      'n[1:3]': {user: default, port: 2200, tier: front}
-      'n[2:4]': {port: 2222}
-`))
-	require.NoError(t, err)
-	h := inv.Groups["web"].Hosts["n2"]
-	require.Equal(t, "deploy", h.User)
-	require.Equal(t, 2222, h.Port)
-	require.Equal(t, "front", h.Vars["tier"])
-	require.Equal(t, 2200, inv.Groups["web"].Hosts["n1"].Port)
 }
 
 func TestIniInvalidPort(t *testing.T) {
@@ -1675,22 +1651,6 @@ func TestIniHeadersAndRangeLines(t *testing.T) {
 	require.Equal(t, 5, inv.Groups["db"].Vars["count"])
 }
 
-func TestNativeRangePortDefault(t *testing.T) {
-	inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(`groups:
-  web:
-    hosts:
-      'n[1:3]:2200': {}
-      n2: {ansible_port: 22}
-      n3: {port: 2222}
-`))
-	require.NoError(t, err)
-	hosts := inv.Groups["web"].Hosts
-	require.Equal(t, 2200, hosts["n1"].Port)
-	require.Equal(t, 22, hosts["n2"].Vars["ansible_port"])
-	require.Zero(t, hosts["n2"].Port, "leave ansible_port to the manager")
-	require.Equal(t, 2222, hosts["n3"].Port)
-}
-
 func TestHostNameAndPortSources(t *testing.T) {
 	p := NewInventoryParser(&mockLogger{})
 	inv, err := p.parseJsonInventory([]byte(`{"web": {"hosts": ["n[1:2]", "n:2200"]}, "_meta": {"hostvars": {}}}`))
@@ -1699,10 +1659,20 @@ func TestHostNameAndPortSources(t *testing.T) {
 	require.Contains(t, inv.Groups["web"].Hosts, "n[1:2]")
 	require.Contains(t, inv.Groups["web"].Hosts, "n:2200")
 
-	inv, err = p.parseYamlInventory([]byte("hosts:\n  - {name: n2, port: 22}\ngroups:\n  web:\n    hosts:\n      'n[1:2]:2200': {}\n"))
+	// Ports of one machine as separate hosts, and the older port variable.
+	inv, err = p.parseYamlInventory([]byte("web:\n  hosts:\n    'n:2201': {ansible_host: n, ansible_port: 2201}\n    'n:2202': {ansible_host: n, ansible_port: 2202}\n    m2: {ansible_ssh_port: 2203}\n    'm[1:2]:2200': {}\n"))
 	require.NoError(t, err)
-	require.Equal(t, 2200, inv.Groups["web"].Hosts["n1"].Port)
-	require.Equal(t, 22, inv.Groups["web"].Hosts["n2"].Port)
+	require.Equal(t, 2201, inv.Groups["web"].Hosts["n:2201"].Port)
+	require.Equal(t, 2202, inv.Groups["web"].Hosts["n:2202"].Port)
+	require.Equal(t, 2200, inv.Groups["web"].Hosts["m1"].Port)
+	require.NotContains(t, inv.Groups["web"].Hosts["m2"].Vars, "ansible_port")
+
+	inv, err = p.parseIniInventory([]byte("[web]\nn:2200 ansible_ssh_port=2202\nm ansible_ssh_pass=old\nm ansible_password=new\n[all:children]\nweb # front\nweb\n"))
+	require.NoError(t, err)
+	require.NotContains(t, inv.Groups["web"].Hosts["n"].Vars, "ansible_port")
+	require.Equal(t, "new", inv.Groups["web"].Hosts["m"].Password)
+	require.NotContains(t, inv.Groups["web"].Hosts["m"].Vars, "ansible_ssh_pass")
+	require.Equal(t, []string{"web"}, inv.Groups["all"].Children)
 
 	inv, err = p.parseIniInventory([]byte("[web]\nn onigirazu_port=2200\nn ansible_port=22\n"))
 	require.NoError(t, err)

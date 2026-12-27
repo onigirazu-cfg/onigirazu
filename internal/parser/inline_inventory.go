@@ -308,10 +308,10 @@ func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index 
 	// no user: SSH connects as the local user, as Ansible does
 	host := &types.Host{
 		Name:    name,
-		Address: address, AddressDefault: name == address,
-		Port: port,
-		User: user,
-		Vars: make(map[string]interface{}),
+		Address: address,
+		Port:    port,
+		User:    user,
+		Vars:    make(map[string]interface{}),
 	}
 
 	d.logger.Debug("Parsed inline host: name=%s, address=%s, port=%d, user=%s", name, address, port, user)

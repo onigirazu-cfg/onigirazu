@@ -110,8 +110,7 @@ environment=production
 `[web:hosts]` and `[web]` both start a host section. Section headers can end with a
 comment, as in `[web:vars] # defaults`.
 
-Hosts before the first section are in `ungrouped` unless a source also puts them in a group
-other than `all`. An unknown section type such as `[web:host]` is an error. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
+Hosts before the first section are in the group `ungrouped`, as in Ansible. An unknown section type such as `[web:host]` is an error. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
 As in Ansible, an unquoted `#` starts a comment on a host line, even inside a word.
 A backslash escapes the next character. Use single quotes to preserve either
@@ -125,9 +124,10 @@ is ignored (`count=8 # comment`), while `label=val # note` keeps `val # note`.
 
 A host inherits the group port unless it sets its own, including `ansible_port=22`
 or a suffix such as `node:2200`. User names, key paths and passwords stay strings.
-Within an INI file, repeated lines for a host update variables by name.
+Within an INI file, repeated lines for a host update its settings by name, and the
+later line wins.
 
-INI host names and YAML host keys accept inclusive ranges. A missing numeric
+INI host names and the host keys of Ansible YAML accept inclusive ranges. A missing numeric
 start defaults to zero. For example, `node[:2]` gives `node0`, `node1` and `node2`.
 Letter ranges require both endpoints. The pattern
 `n[01:03:2][a:b].example.com` expands to `n01a.example.com`, `n01b.example.com`,
@@ -135,7 +135,7 @@ Letter ranges require both endpoints. The pattern
 expand to at most one million names. In INI and Ansible YAML, an explicit host's
 `ansible_port` takes precedence over a range's port suffix even across groups, in either order.
 YAML treats `node:blue` as a literal name. Only a numeric suffix from 1 through
-65535 sets a port. INI rejects invalid port suffixes. Host names from a dynamic
+65535 sets a port, unless the host also sets `ansible_host`. INI rejects invalid port suffixes. Host names from a dynamic
 inventory script are always literal.
 
 ## Plain host list
@@ -389,9 +389,8 @@ so they win). They override variables written in the inventory itself.
 
 ## Several sources and directories
 
-- `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): repeated groups keep all hosts and children
-  in first-seen order. Later sources update top-level host and group variables by name.
-  When a host appears twice in the same group, the later group entry is used.
+- `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): sources are merged; for the same host or
+  group the later source wins.
 - `-i inventory/`: every `.yml`, `.yaml`, `.json`, `.ini` and `.toml` file (alphabetically)
   and then every executable in the directory tree is loaded. Other files, hidden
   directories and `group_vars/`/`host_vars/` are skipped.
@@ -400,8 +399,7 @@ For a host's effective variables, the engine applies `all` first, then its group
 ascending inheritance depth, then the host's own variables. At the same depth,
 groups with higher `ansible_group_priority` win. The default is 1. Ties go to the
 alphabetically later name. Set this integer in the inventory itself. For an invalid
-value, the loader warns with the group name and keeps the previous valid priority
-or uses 1 if none was set. The loader
+value, a warning names the group and the priority is 1. The loader
 ignores it in `group_vars` and keeps it out of host variables.
 
 The loader can record each variable's last source path with the opt-in

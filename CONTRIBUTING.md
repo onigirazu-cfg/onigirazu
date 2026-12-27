@@ -31,7 +31,7 @@ make test
 
 4. Open a pull request against `main`.
 
-The metamorphic tests compare equivalent rewrites of generated inventories and local playbooks. They start at seed 1000 and use 30 seeds for inventory and 10 for the CLI by default. Set `ONIGIRAZU_META_SEEDS` to a positive count to change either run. To reproduce a single split-inventory case, run `go test ./internal/inventory -run '^TestMetamorphicInventory$/^seed=1000$/^I3-split$' -v`.
+The metamorphic tests compare equivalent rewrites of generated inventories and local playbooks. They start at seed 1000 and use 30 seeds for inventory and 10 for the CLI by default. Set `ONIGIRAZU_META_SEEDS` to a positive count to change either run. To reproduce a single case, run `go test ./internal/inventory -run '^TestMetamorphicInventory$/^seed=1000$/^I2-format$' -v`.
 
 ## Checks on a pull request
 

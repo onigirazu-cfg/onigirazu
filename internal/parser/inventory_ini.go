@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -81,6 +82,50 @@ func iniValue(key, text string) any {
 	return text
 }
 
+// Variables that set the same connection setting.
+var iniAliases = [][]string{
+	{"ansible_host", "ansible_ssh_host", "onigirazu_host"},
+	{"ansible_port", "ansible_ssh_port", "onigirazu_port"},
+	{"ansible_user", "ansible_ssh_user", "onigirazu_user"},
+	{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_password"},
+	{"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"},
+	{"ansible_ssh_private_key_file", "ansible_private_key_file", "onigirazu_ssh_private_key_file"},
+}
+
+func hasPort(vars map[string]any) bool {
+	return slices.ContainsFunc(iniAliases[1], func(name string) bool { return vars[name] != nil })
+}
+
+// replaceIniSettings drops what an earlier line of the host set under any name
+// of a connection setting that this line gives, so the later line wins.
+func replaceIniSettings(h *types.Host, words []string) {
+	for i, names := range iniAliases {
+		if !slices.ContainsFunc(words, func(word string) bool {
+			key, _, ok := strings.Cut(word, "=")
+			return ok && slices.Contains(names, key)
+		}) {
+			continue
+		}
+		for _, name := range names {
+			delete(h.Vars, name)
+		}
+		switch i {
+		case 0:
+			h.Address = h.Name
+		case 1:
+			h.Port = 0
+		case 2:
+			h.User = ""
+		case 3:
+			h.Password = ""
+		case 4:
+			h.BecomePassword = ""
+		case 5:
+			h.KeyFile = ""
+		}
+	}
+}
+
 // Keep the original INI field mappings. Other variables are assigned by
 // name, so a later line can update one without dropping the rest.
 func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, order *[]string) error {
@@ -99,8 +144,10 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 	}
 	for _, name := range names {
 		h := hosts[name]
-		if h == nil {
-			h = &types.Host{Name: name, Address: name, AddressDefault: true, Vars: map[string]any{}}
+		if h != nil {
+			replaceIniSettings(h, words[1:])
+		} else {
+			h = &types.Host{Name: name, Address: name, Vars: map[string]any{}}
 			hosts[name] = h
 			*order = append(*order, name)
 		}
@@ -108,7 +155,7 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 		if hasUser {
 			h.User = user
 		}
-		if port != 0 && ((h.Vars["ansible_port"] == nil && h.Vars["onigirazu_port"] == nil) || !hostRange.MatchString(spec)) {
+		if port != 0 && (!hasPort(h.Vars) || !hostRange.MatchString(spec)) {
 			h.Port = port
 			h.Vars["ansible_port"] = port
 		}
@@ -117,10 +164,14 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 			if !ok {
 				continue
 			}
+			if key == "ansible_ssh_port" && port != 0 {
+				delete(h.Vars, "ansible_port") // it wins over the suffix
+				h.Port = 0
+			}
 			value := iniValue(key, text)
 			switch key {
 			case "ansible_host", "onigirazu_host":
-				h.Address, h.AddressDefault = fmt.Sprint(value), false
+				h.Address = fmt.Sprint(value)
 			case "ansible_port", "onigirazu_port":
 				delete(h.Vars, "ansible_port") // a later line replaces either spelling
 				delete(h.Vars, "onigirazu_port")
@@ -151,7 +202,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	inv := &types.Inventory{Groups: map[string]*types.Group{}}
 	group := func(name string) *types.Group {
 		if inv.Groups[name] == nil {
-			inv.Groups[name] = &types.Group{Name: name, Hosts: map[string]*types.Host{}, Vars: map[string]any{}}
+			inv.Groups[name] = &types.Group{Name: name, Hosts: map[string]*types.Host{}, Children: []string{}, Vars: map[string]any{}}
 		}
 		return inv.Groups[name]
 	}
@@ -159,6 +210,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	var section string
 	hosts := map[string]*types.Host{}
 	var order []string
+	seen := map[string]bool{} // child groups already listed
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
 	for lineNum := 1; scanner.Scan(); lineNum++ {
 		line := strings.TrimSpace(scanner.Text())
@@ -182,7 +234,12 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		}
 		switch section {
 		case "children":
-			current.Children = appendUnique(current.Children, line)
+			child, _, _ := strings.Cut(line, "#")
+			child = strings.TrimSpace(child)
+			if edge := current.Name + "\x00" + child; !seen[edge] {
+				seen[edge] = true
+				current.Children = append(current.Children, child)
+			}
 		case "vars":
 			if key, value, ok := strings.Cut(line, "="); ok {
 				key = strings.TrimSpace(key)

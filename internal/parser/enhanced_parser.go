@@ -390,7 +390,7 @@ func (p *EnhancedParser) validateHost(host *types.Host, name string) error {
 	}
 
 	if host.Address == "" {
-		host.Address, host.AddressDefault = name, true // Use hostname as address if not specified
+		host.Address = name // Use hostname as address if not specified
 	}
 
 	// Set default SSH port if not specified; a group variable may set it later

@@ -418,6 +418,15 @@ func (m *Manager) ValidateConnectivity(ctx context.Context, hosts []types.Host, 
 	return results
 }
 
+// groupOrder lists the group names sorted, "all" first.
+func groupOrder(groups map[string]*types.Group) []string {
+	names := slices.Sorted(maps.Keys(groups))
+	if i := slices.Index(names, "all"); i > 0 {
+		names = slices.Insert(slices.Delete(names, i, i+1), 0, "all")
+	}
+	return names
+}
+
 func groupPriority(name string, group *types.Group) (int, error) {
 	v, ok := group.Vars["ansible_group_priority"]
 	if !ok {
@@ -501,7 +510,7 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 	return nil
 }
 
-// A cycle can span otherwise valid sources. Missing children are handled
+// checkGroupCycles reports a group that is its own descendant. Missing children are handled
 // separately by the manager according to its lenient setting.
 func checkGroupCycles(groups map[string]*types.Group) error {
 	active := make(map[string]int)
@@ -604,16 +613,17 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 
 // findHostInOtherGroups searches for a host with the given name in other groups
 func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, excludeGroup string) *types.Host {
-	for _, groupName := range groupOrder(inventory.Groups) {
-		group := inventory.Groups[groupName]
-		if groupName == excludeGroup {
+	var found *types.Host
+	var from string
+	for name, group := range inventory.Groups {
+		if name == excludeGroup || (found != nil && (from == "all" || (name != "all" && name > from))) {
 			continue
 		}
-		if host, exists := group.Hosts[hostName]; exists && host != nil {
-			return host
+		if host := group.Hosts[hostName]; host != nil {
+			found, from = host, name
 		}
 	}
-	return nil
+	return found
 }
 
 // validateHosts validates host configuration
@@ -686,7 +696,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 				host.Name = hostName
 			}
 			if host.Address == "" {
-				host.Address, host.AddressDefault = hostName, true
+				host.Address = hostName
 			}
 			// Store original port value before setting default
 			if host.Vars == nil {
@@ -849,10 +859,6 @@ func (m *Manager) orderedHostGroups(hostName string) []string {
 		d := 0
 		if guard < 64 { // cycles are reported elsewhere; do not loop here
 			for _, parent := range m.groupParents[g] {
-				// Every root is implicitly a child of all, even across sources.
-				if parent == "all" {
-					continue
-				}
 				if pd := depthOf(parent, guard+1) + 1; pd > d {
 					d = pd
 				}

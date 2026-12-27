@@ -9,15 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Groups retain hosts across inventory sources. Group priority, inherited ports and host selection for `all` follow a consistent order.
-- Invalid group priorities trigger a warning and keep the previous priority or the default of 1.
-- INI and YAML expand host ranges with ports. Numeric ranges can start at zero with `node[:2]`. Explicit host ports win over range suffixes. Overlapping native YAML ranges retain unspecified fields.
+- `ansible_group_priority` sets the order of groups at the same depth. Host selection for `all` no longer depends on chance.
+- Invalid group priorities trigger a warning and use the default of 1.
+- INI and Ansible YAML expand host ranges with ports. Numeric ranges can start at zero with `node[:2]`. Explicit host ports win over range suffixes.
 - INI reports invalid ports with a line number.
-- INI accepts `[web:hosts]` and comments after headers. Repeated lines update host variables by name.
+- INI accepts `[web:hosts]` and comments after headers. Repeated lines of a host in one file update its settings, and the later line wins.
 - INI reads typed values and converts tuples to lists. An unquoted `#` starts a host line comment. Quote values containing `#` or a backslash (`\`).
 - Inventory listings omit password aliases.
 - YAML inventories read groups written next to `all`. INI rejects unknown section types such as `[web:host]`.
-- A host leaves `ungrouped` when any source puts it in a group, and keeps the settings given there. `hosts: all` uses the settings of the latest source.
 - The execution summary marks a task whose failure was handled by `ignore_errors` or a `rescue` section with `!` and shows how many of its results failed (loop items count one by one, as in `[success/total]`), for example `(100% success, 1 failure caught)`; a rescue that fails in turn shows on its own task lines. Before, such a task looked like a clean success. The verbose view adds a `Caught` count, and the cached task result an `ignored` field. Runs cached by older versions show the marker only when a host's last result for the task was such a failure.
 
 ### Security

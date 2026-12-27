@@ -10,45 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMergeRepeatedGroup(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"a.ini": "[web]\nh1\nh2 retained=1 shared=first\n[web:children]\na\nb\n[a]\nx\n[b]\ny\n",
-		"b.ini": "[web]\nh2 added=2 shared=second\nh3\n[web:children]\nb\nc\n[b]\ny\n[c]\nz\n",
-	})
-	a, b := filepath.Join(dir, "a.ini"), filepath.Join(dir, "b.ini")
-	loader := provenanceLoader().TrackSources()
-	inv, err := loader.LoadFromMultipleSources(t.Context(), []string{a, b})
-	require.NoError(t, err)
-	web := inv.Groups["web"]
-	require.Len(t, web.Hosts, 3)
-	require.Equal(t, []string{"a", "b", "c"}, web.Children)
-	// Top-level hosts merge by name. A group keeps the last entry for a repeated host.
-	require.Equal(t, "h2", inv.Hosts[1].Name)
-	require.Subset(t, inv.Hosts[1].Vars, map[string]any{"retained": 1, "added": 2, "shared": "second"})
-	require.Equal(t, a, loader.Sources().Hosts["h2"]["retained"])
-	require.NotContains(t, web.Hosts["h2"].Vars, "retained")
-	require.Subset(t, web.Hosts["h2"].Vars, map[string]any{"added": 2, "shared": "second"})
-	origins, err := EffectiveProvenance(inv, "h2", loader.Sources())
-	require.NoError(t, err)
-	for key, path := range map[string]string{"added": b, "shared": b} {
-		require.Contains(t, origins, VariableProvenance{Name: key, From: "host", Source: path})
-	}
-	m := setupTestManager(t)
-	require.NoError(t, m.SetInventory(inv))
-	hosts, err := m.GetHosts("all")
-	require.NoError(t, err)
-	require.Len(t, hosts, 6)
-	all, err := m.GetAllHostsInGroup("all")
-	require.NoError(t, err)
-	require.Equal(t, []string{"h1", "h2", "h3", "x", "y", "z"}, all)
-	var names []string
-	for _, h := range hosts {
-		names = append(names, h.Name)
-	}
-	require.Equal(t, []string{"h1", "h2", "x", "y", "h3", "z"}, names)
-}
-
 func TestIniPriorityAndPorts(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"hosts.ini": `[alpha]
@@ -109,14 +70,14 @@ func TestInvalidGroupPriority(t *testing.T) {
 		"bad.ini": "[web]\nh1\n[web:vars]\nansible_group_priority=bad\n",
 	})
 	a, bad := filepath.Join(dir, "a.ini"), filepath.Join(dir, "bad.ini")
-	for want, paths := range map[int][]string{1: {bad}, 5: {a, bad}} {
+	for want, paths := range map[int][]string{1: {bad}, 5: {a}} {
 		log := &mockLogger{}
 		loader := NewMultiSourceLoader(parser.NewEnhancedParser(nil, log), log, newMockCache(), 0)
 		inv, err := loader.LoadFromMultipleSources(t.Context(), paths)
 		require.NoError(t, err)
-		require.Positive(t, log.warnCalls)
-		m := setupTestManager(t)
+		m := NewManager(nil, log, newMockCache())
 		require.NoError(t, m.SetInventory(inv))
+		require.Equal(t, want == 1, log.warnCalls > 0)
 		require.Equal(t, want, m.groupPriorities["web"])
 	}
 }
@@ -162,22 +123,11 @@ tier=parent
 
 func TestInventoryGroupCycles(t *testing.T) {
 	dir := t.TempDir()
-	a, b := "[a:children]\nb\n[b]\nh\n", "[b:children]\na\n[a]\nh\n"
-	writeFiles(t, dir, map[string]string{
-		"a.ini": a, "b.ini": b, "both.ini": a + b,
-		"a.yml": "a: {children: {b: {}}}\n",
-		"b.yml": "b: {children: {a: {}}}\n",
-	})
-	for _, paths := range [][]string{
-		{filepath.Join(dir, "both.ini")},
-		{filepath.Join(dir, "a.ini"), filepath.Join(dir, "b.ini")},
-		{filepath.Join(dir, "a.yml"), filepath.Join(dir, "b.yml")},
-	} {
-		_, err := provenanceLoader().LoadFromMultipleSources(t.Context(), paths)
-		require.ErrorContains(t, err, "cycle")
-		require.Regexp(t, "a -> b -> a|b -> a -> b", err.Error())
-	}
+	writeFiles(t, dir, map[string]string{"both.ini": "[a:children]\nb\n[b]\nh\n[b:children]\na\n[a]\nh\n"})
+	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "both.ini")})
+	require.NoError(t, err)
 	m := setupTestManager(t)
+	require.ErrorContains(t, m.SetInventory(inv), "a -> b -> a")
 	m.SetLenient(true)
 	require.ErrorContains(t, m.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
 		"loop": {Children: []string{"loop"}},
@@ -218,7 +168,7 @@ func TestRepeatedINIHostVariables(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, inv.Hosts, 1)
 	h := inv.Hosts[0]
-	require.Equal(t, "first", h.User)
+	require.Empty(t, h.User)
 	require.Equal(t, "second", h.Vars["ansible_ssh_user"])
 	require.Equal(t, "new", h.Vars["label"])
 }
@@ -272,104 +222,12 @@ func TestSourceHostFieldsAndGroupEntries(t *testing.T) {
 	}
 }
 
-func TestLaterSourceDecidesAllAndUngrouped(t *testing.T) {
-	load := func(first, second, pattern string) []types.Host {
-		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{"a.ini": first, "b.ini": second})
-		inv, err := NewMultiSourceLoader(parser.NewEnhancedParser(nil, &mockLogger{}), &mockLogger{}, newMockCache(), 0).
-			LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "a.ini"), filepath.Join(dir, "b.ini")})
-		require.NoError(t, err)
-		m := NewManager(nil, &mockLogger{}, newMockCache())
-		require.NoError(t, m.SetInventory(inv))
-		hosts, err := m.GetHosts(pattern)
-		require.NoError(t, err)
-		return hosts
-	}
-	hosts := load("[all]\nnode ansible_host=192.0.2.1\n", "[all:vars]\nx=1\n[web]\nnode ansible_host=192.0.2.2\n", "all")
-	require.Len(t, hosts, 1)
-	require.Equal(t, "192.0.2.2", hosts[0].Address)
-	hosts = load("[all]\nnode ansible_host=192.0.2.1 label=x\n", "[web]\nnode ansible_host=192.0.2.2\n", "all")
-	require.Len(t, hosts, 1)
-	require.Equal(t, "192.0.2.2", hosts[0].Address)
-	require.Equal(t, "x", hosts[0].Vars["label"])
-	for _, first := range []string{"alpha", "zeta", "admin"} {
-		hosts = load("["+first+"]\nnode ansible_host=192.0.2.1 label=x\n", "[beta]\nnode ansible_host=192.0.2.2\n", "all")
-		require.Len(t, hosts, 1)
-		require.Equal(t, "192.0.2.2", hosts[0].Address, first)
-		require.Equal(t, "x", hosts[0].Vars["label"])
-	}
-	hosts = load("node ansible_user=deploy\n", "[all]\nnode\n[web]\nnode label=x\n", "all")
-	require.Equal(t, "deploy", hosts[0].User)
-	hosts = load("[a]\nnode ansible_user=deploy\n[b]\nnode ansible_port=2201\n", "[web]\nnode\n", "all")
-	require.Equal(t, "deploy", hosts[0].User)
-	require.Equal(t, 2201, hosts[0].Port)
-	hosts = load("node ansible_user=deploy\n", "[web]\nnode ansible_user=node\n", "web")
-	require.Equal(t, "node", hosts[0].User)
-	hosts = load("node ansible_host=192.0.2.1 ansible_port=2201\n[ungrouped:vars]\nzone=none\n", "[web]\nnode ansible_user=deploy\n", "web")
-	require.Equal(t, "192.0.2.1", hosts[0].Address)
-	require.Equal(t, 2201, hosts[0].Port)
-	require.Equal(t, "deploy", hosts[0].User)
-	require.NotContains(t, hosts[0].Vars, "zone")
-	require.Equal(t, []string{"web"}, hosts[0].Vars["group_names"])
-	hosts = load("[web]\nnode ansible_host=192.0.2.1\n", "node ansible_host=192.0.2.2\n", "web")
-	require.Equal(t, "192.0.2.2", hosts[0].Address)
-	hosts = load("node label=x\n", "other\n[web]\nnode\n", "ungrouped")
-	require.Len(t, hosts, 1)
-	require.Equal(t, "other", hosts[0].Name)
-}
-
-func TestHostKeyCheckComesFromLaterGroup(t *testing.T) {
+// Merging sources is unchanged: a later INI group replaces its children.
+func TestLaterIniGroupReplacesChildren(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"a.yml": "groups:\n  ungrouped:\n    hosts:\n      node: {insecure_ignore_host_key: true, user: deploy}\n",
-		"b.yml": "groups:\n  web:\n    hosts:\n      node: {insecure_ignore_host_key: false}\n",
-	})
+	writeFiles(t, dir, map[string]string{"a.ini": "[north:children]\nsouth\n[south]\nnode\n", "b.ini": "[north]\nnode\n[south:children]\nnorth\n"})
 	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
 	require.NoError(t, err)
-	h := inv.Groups["web"].Hosts["node"]
-	require.False(t, h.InsecureIgnoreHostKey)
-	require.Equal(t, "deploy", h.User)
-}
-
-func TestNullHostAndSecretsSurviveMerge(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"a.yml": "groups:\n  all:\n    hosts:\n      node: null\n",
-		"b.yml": "groups:\n  web:\n    hosts:\n      node: {address: 192.0.2.2}\n",
-	})
-	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
-	require.NoError(t, err)
-	require.Equal(t, "192.0.2.2", inv.Groups["all"].Hosts["node"].Address)
-
-	dir = t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"a.yml": "all:\n  hosts:\n    node: {ansible_password: example}\n",
-		"b.yml": "web:\n  hosts:\n    node: {label: x}\n",
-	})
-	inv, err = NewMultiSourceLoader(parser.NewEnhancedParser(nil, &mockLogger{}), &mockLogger{}, newMockCache(), 0).LoadFromMultipleSources(t.Context(), []string{dir})
-	require.NoError(t, err)
-	h := inv.Groups["web"].Hosts["node"]
-	require.Equal(t, "example", h.Password)
-	require.Equal(t, "example", h.ConnectionSecrets["ansible_password"])
-	require.NotContains(t, h.Vars, "ansible_password")
-}
-
-func TestNativeUngroupedEntries(t *testing.T) {
-	load := func(files map[string]string) *types.Host {
-		dir := t.TempDir()
-		writeFiles(t, dir, files)
-		inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
-		require.NoError(t, err)
-		return inv.Groups["web"].Hosts["node"]
-	}
-	h := load(map[string]string{
-		"a.yml": "groups:\n  ungrouped:\n    hosts:\n      node: {address: 192.0.2.1}\n",
-		"b.yml": "groups:\n  web:\n    hosts:\n      node: {address: node}\n",
-	})
-	require.Equal(t, "node", h.Address)
-	h = load(map[string]string{
-		"a.yml": "groups:\n  ungrouped:\n    hosts:\n      node: {label: x}\n  web:\n    hosts:\n      node: {user: deploy}\n",
-	})
-	require.Equal(t, "x", h.Vars["label"])
-	require.Equal(t, "deploy", h.User)
+	require.Empty(t, inv.Groups["north"].Children)
+	require.Equal(t, []string{"north"}, inv.Groups["south"].Children)
 }

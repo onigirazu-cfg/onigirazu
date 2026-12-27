@@ -4,11 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -79,7 +77,7 @@ func NewMultiSourceLoader(
 
 // LoadFromMultipleSources loads and merges inventory from multiple paths
 // Supports files, directories, and dynamic inventory scripts
-// Group membership accumulates. Later values override earlier ones.
+// Merging strategy: Last-occurrence wins (later sources override earlier ones)
 func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	ctx context.Context,
 	inventoryPaths []string,
@@ -128,9 +126,6 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 		if err := msl.loadVarsDirs(abs); err != nil {
 			return nil, fmt.Errorf("failed to load group_vars/host_vars in %s: %w", dir, err)
 		}
-	}
-	if err := checkGroupCycles(msl.groupMap); err != nil {
-		return nil, err
 	}
 	msl.applyVarsFiles()
 
@@ -528,33 +523,31 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 	}
 
-	// Group membership accumulates, but a repeated entry still belongs
-	// to the last source that defined it in this group.
-	oldAll, oldUngrouped := msl.implicitHosts(inv)
-	for name, group := range inv.Groups {
-		dst := msl.groupMap[name]
-		if dst == nil {
-			dst = &types.Group{Name: group.Name, Hosts: map[string]*types.Host{}, Vars: map[string]any{}}
-			if group.Variables != nil {
-				dst.Variables = dst.Vars
+	// Merge groups
+	for groupName, group := range inv.Groups {
+		if _, exists := msl.groupMap[groupName]; exists {
+			// Merge group hosts (last-occurrence-wins for hosts in groups too)
+			existingGroup := msl.groupMap[groupName]
+			if group.Hosts != nil {
+				existingGroup.Hosts = group.Hosts
 			}
-			msl.groupMap[name] = dst
-		}
-		maps.Copy(dst.Hosts, group.Hosts)
-		vars := group.Vars
-		if _, err := groupPriority(name, group); err != nil {
-			msl.logger.Warn("%v; ignoring invalid priority", err)
-			vars = maps.Clone(vars)
-			delete(vars, "ansible_group_priority")
-		}
-		maps.Copy(dst.Vars, vars)
-		for _, child := range group.Children {
-			if !slices.Contains(dst.Children, child) {
-				dst.Children = append(dst.Children, child)
+			if group.Vars != nil {
+				if existingGroup.Vars == nil {
+					existingGroup.Vars = make(map[string]interface{})
+				}
+				// Last-occurrence-wins for group variables
+				for k, v := range group.Vars {
+					existingGroup.Vars[k] = v
+				}
 			}
+			if group.Children != nil {
+				existingGroup.Children = group.Children
+			}
+		} else {
+			// New group
+			msl.groupMap[groupName] = group
 		}
 	}
-	msl.settleImplicitGroups(inv, oldAll, oldUngrouped)
 }
 
 // buildHostsList builds the final hosts list from the merged host map, maintaining insertion order

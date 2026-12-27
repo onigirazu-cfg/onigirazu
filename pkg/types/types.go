@@ -21,7 +21,6 @@ type Host struct {
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
-	AddressDefault        bool   `yaml:"-" json:"-"` // Address is only the host name, no source set it
 	Port                  int    `yaml:"port,omitempty"`
 	User                  string `yaml:"user,omitempty"`
 	Password              string `yaml:"password,omitempty"`
