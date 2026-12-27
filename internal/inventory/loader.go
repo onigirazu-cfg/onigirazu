@@ -539,6 +539,18 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			}
 			msl.groupMap[name] = dst
 		}
+		if name == "all" {
+			// An entry kept from an earlier source must not hide newer settings
+			// that this source gives the host in another group.
+			for key := range dst.Hosts {
+				for _, other := range slices.Sorted(maps.Keys(inv.Groups)) {
+					if h := inv.Groups[other].Hosts[key]; h != nil && group.Hosts[key] == nil {
+						dst.Hosts[key] = h
+						break
+					}
+				}
+			}
+		}
 		maps.Copy(dst.Hosts, group.Hosts)
 		vars := group.Vars
 		if _, err := groupPriority(name, group); err != nil {

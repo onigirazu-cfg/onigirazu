@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -294,6 +293,10 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 	if len(doc.Content) > 0 {
 		groups = mappingValue(doc.Content[0], "groups")
 	}
+	topPorts := map[string]bool{}
+	for _, h := range inventory.Hosts {
+		topPorts[h.Name] = h.Port != 0 || h.Vars["ansible_port"] != nil
+	}
 	for groupName, group := range inventory.Groups {
 		if group == nil {
 			continue
@@ -338,9 +341,7 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 		}
 		for name, port := range suffixPorts {
 			h := group.Hosts[name]
-			if h.Port == 0 && h.Vars["ansible_port"] == nil && !slices.ContainsFunc(inventory.Hosts, func(top types.Host) bool {
-				return top.Name == name && (top.Port != 0 || top.Vars["ansible_port"] != nil)
-			}) {
+			if h.Port == 0 && h.Vars["ansible_port"] == nil && !topPorts[name] {
 				h.Port = port
 			}
 		}
@@ -452,6 +453,11 @@ func isAnsibleYaml(data []byte) bool {
 }
 
 // AnsibleYAML structures for parsing Ansible-format inventory
+type ansibleGroup struct {
+	name string
+	data map[string]interface{}
+}
+
 type ansibleYamlInventory struct {
 	All map[string]interface{} `yaml:"all"`
 }
@@ -464,9 +470,19 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 	}
 	var doc yaml.Node
 	order := map[string][]string{}
+	var siblings []ansibleGroup // top-level groups written next to all
 	if yaml.Unmarshal(data, &doc) == nil && len(doc.Content) > 0 {
 		if all := mappingValue(doc.Content[0], "all"); all != nil {
 			collectKeyOrder("all", all, order, 0)
+			root := doc.Content[0]
+			for i := 0; i+1 < len(root.Content); i += 2 {
+				g := ansibleGroup{name: root.Content[i].Value}
+				if g.name == "all" || root.Content[i+1].Decode(&g.data) != nil {
+					continue
+				}
+				collectKeyOrder(g.name, root.Content[i+1], order, 0)
+				siblings = append(siblings, g)
+			}
 		} else {
 			root := doc.Content[0]
 			order["all/children"] = mappingKeys(root)
@@ -482,8 +498,9 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 			return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
 		}
 		ansibleInv.All = map[string]interface{}{"children": raw}
+		siblings = nil
 	}
-	return p.parseAnsibleTreeOrdered(ansibleInv.All, order, false)
+	return p.parseAnsibleTreeOrdered(ansibleInv.All, siblings, order, false)
 }
 
 // collectKeyOrder records the document order of the hosts and children of
@@ -530,10 +547,10 @@ func mappingKeys(n *yaml.Node) []string {
 // parseAnsibleTree builds an inventory from the tree of a script's JSON, where
 // host names are final: no ranges and no port suffixes
 func (p *InventoryParser) parseAnsibleTree(all map[string]interface{}) (*types.Inventory, error) {
-	return p.parseAnsibleTreeOrdered(all, nil, true)
+	return p.parseAnsibleTreeOrdered(all, nil, nil, true)
 }
 
-func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, keyOrder map[string][]string, literalNames bool) (*types.Inventory, error) {
+func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, siblings []ansibleGroup, keyOrder map[string][]string, literalNames bool) (*types.Inventory, error) {
 	inventory := &types.Inventory{
 		Groups: make(map[string]*types.Group),
 		Hosts:  make([]types.Host, 0),
@@ -545,6 +562,9 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	if all != nil {
 		w := &ansibleWalk{literalNames: literalNames, inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
+		for _, g := range siblings {
+			w.group(g.name, g.data, 1)
+		}
 		if w.err != nil {
 			return nil, w.err
 		}

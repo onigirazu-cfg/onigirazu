@@ -110,7 +110,8 @@ environment=production
 `[web:hosts]` and `[web]` both start a host section. Section headers can end with a
 comment, as in `[web:vars] # defaults`.
 
-Hosts before the first section are in `ungrouped`. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
+Hosts before the first section are in `ungrouped` unless a source also puts them in a group
+other than `all`. An unknown section type such as `[web:host]` is an error. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
 As in Ansible, an unquoted `#` starts a comment on a host line, even inside a word.
 A backslash escapes the next character. Use single quotes to preserve either

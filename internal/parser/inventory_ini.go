@@ -3,6 +3,7 @@ package parser
 import (
 	"bufio"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 
@@ -170,6 +171,9 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			if !found || kind == "hosts" || kind == "children" || kind == "vars" {
 				current, section = group(name), kind
 				continue
+			}
+			if net.ParseIP(header[1:len(header)-1]) == nil {
+				return nil, fmt.Errorf("INI line %d: unknown section type %q", lineNum, kind)
 			}
 		}
 		if current == nil {

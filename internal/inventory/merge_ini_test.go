@@ -271,3 +271,24 @@ func TestSourceHostFieldsAndGroupEntries(t *testing.T) {
 		require.Equal(t, first.InsecureIgnoreHostKey, h.InsecureIgnoreHostKey)
 	}
 }
+
+func TestLaterSourceDecidesAllAndUngrouped(t *testing.T) {
+	load := func(first, second, pattern string) []types.Host {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"a.ini": first, "b.ini": second})
+		inv, err := NewMultiSourceLoader(parser.NewEnhancedParser(nil, &mockLogger{}), &mockLogger{}, newMockCache(), 0).
+			LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "a.ini"), filepath.Join(dir, "b.ini")})
+		require.NoError(t, err)
+		m := NewManager(nil, &mockLogger{}, newMockCache())
+		require.NoError(t, m.SetInventory(inv))
+		hosts, err := m.GetHosts(pattern)
+		require.NoError(t, err)
+		return hosts
+	}
+	hosts := load("[all]\nnode ansible_host=192.0.2.1\n", "[all:vars]\nx=1\n[web]\nnode ansible_host=192.0.2.2\n", "all")
+	require.Len(t, hosts, 1)
+	require.Equal(t, "192.0.2.2", hosts[0].Address)
+	hosts = load("node label=x\n", "other\n[web]\nnode\n", "ungrouped")
+	require.Len(t, hosts, 1)
+	require.Equal(t, "other", hosts[0].Name)
+}

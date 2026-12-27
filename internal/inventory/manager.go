@@ -768,9 +768,23 @@ func (m *Manager) getLocalhostHost() types.Host {
 func (m *Manager) getGroupHosts(group *types.Group, groupName string) []types.Host {
 	hosts := make([]types.Host, 0, len(group.Hosts))
 	for _, host := range group.Hosts {
+		// A later source can put the host in a group. Its earlier entry stays
+		// for the variables, but it is no longer ungrouped.
+		if groupName == "ungrouped" && m.inNamedGroup(host.Name) {
+			continue
+		}
 		hosts = append(hosts, m.hostView(host))
 	}
 	return hosts
+}
+
+func (m *Manager) inNamedGroup(hostName string) bool {
+	for name, group := range m.inventory.Groups {
+		if name != "all" && name != "ungrouped" && group.Hosts[hostName] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // hostView returns a copy of a host with the variables of every group it

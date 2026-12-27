@@ -1709,3 +1709,20 @@ func TestHostNameAndPortSources(t *testing.T) {
 	require.Equal(t, 22, inv.Hosts[0].Port)
 	require.NotContains(t, inv.Hosts[0].Vars, "onigirazu_port")
 }
+
+func TestInventoryCornersLikeAnsible(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	inv, err := p.parseYamlInventory([]byte("all: {vars: {env: test}}\nweb: {hosts: {node: {v: 2}}}\n"))
+	require.NoError(t, err)
+	require.Contains(t, inv.Groups["web"].Hosts, "node")
+	require.NotContains(t, inv.Groups, "ungrouped")
+
+	inv, err = p.parseIniInventory([]byte("[web]\n2001:db8::[1:2]:17\n[2001:db8::5]:2200\n"))
+	require.NoError(t, err)
+	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::1:17")
+	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::2:17")
+	require.Equal(t, 2200, inv.Groups["web"].Hosts["2001:db8::5"].Port)
+
+	_, err = p.parseIniInventory([]byte("[db]\na\n[web:host]\nb\n"))
+	require.ErrorContains(t, err, "INI line 3")
+}
