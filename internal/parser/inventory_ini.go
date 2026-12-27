@@ -108,7 +108,7 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 		if hasUser {
 			h.User = user
 		}
-		if port != 0 && (h.Vars["ansible_port"] == nil || !hostRange.MatchString(spec)) {
+		if port != 0 && ((h.Vars["ansible_port"] == nil && h.Vars["onigirazu_port"] == nil) || !hostRange.MatchString(spec)) {
 			h.Port = port
 			h.Vars["ansible_port"] = port
 		}

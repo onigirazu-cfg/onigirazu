@@ -1731,6 +1731,10 @@ func TestInventoryCornersLikeAnsible(t *testing.T) {
 	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::2:17")
 	require.Equal(t, 2200, inv.Groups["web"].Hosts["2001:db8::5"].Port)
 
+	inv, err = p.parseIniInventory([]byte("[web]\nn2 onigirazu_port=2202\nn[1:3]:2200\n"))
+	require.NoError(t, err)
+	require.Equal(t, 2202, inv.Groups["web"].Hosts["n2"].Port)
+
 	_, err = p.parseIniInventory([]byte("[db]\na\n[web:host]\nb\n"))
 	require.ErrorContains(t, err, "INI line 3")
 }

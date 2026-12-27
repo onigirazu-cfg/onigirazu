@@ -295,7 +295,7 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 	}
 	topPorts := map[string]bool{}
 	for _, h := range inventory.Hosts {
-		topPorts[h.Name] = h.Port != 0 || h.Vars["ansible_port"] != nil
+		topPorts[h.Name] = h.Port != 0 || h.Vars["ansible_port"] != nil || h.Vars["onigirazu_port"] != nil
 	}
 	for groupName, group := range inventory.Groups {
 		if group == nil {
@@ -341,7 +341,7 @@ func (p *InventoryParser) parseYamlInventory(data []byte) (*types.Inventory, err
 		}
 		for name, port := range suffixPorts {
 			h := group.Hosts[name]
-			if h.Port == 0 && h.Vars["ansible_port"] == nil && !topPorts[name] {
+			if h.Port == 0 && h.Vars["ansible_port"] == nil && h.Vars["onigirazu_port"] == nil && !topPorts[name] {
 				h.Port = port
 			}
 		}
@@ -574,7 +574,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, to
 		hosts := map[string]*types.Host{}
 		for _, name := range w.order {
 			data := w.raw[name]
-			if data["ansible_port"] == nil && w.suffixPorts[name] != 0 {
+			if data["ansible_port"] == nil && data["onigirazu_port"] == nil && w.suffixPorts[name] != 0 {
 				data["ansible_port"] = w.suffixPorts[name]
 			}
 			if host := p.parseAnsibleHost(name, data); host != nil {

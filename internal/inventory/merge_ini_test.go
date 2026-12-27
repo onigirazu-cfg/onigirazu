@@ -292,6 +292,14 @@ func TestLaterSourceDecidesAllAndUngrouped(t *testing.T) {
 	require.Len(t, hosts, 1)
 	require.Equal(t, "192.0.2.2", hosts[0].Address)
 	require.Equal(t, "x", hosts[0].Vars["label"])
+	for _, first := range []string{"alpha", "zeta", "admin"} {
+		hosts = load("["+first+"]\nnode ansible_host=192.0.2.1 label=x\n", "[beta]\nnode ansible_host=192.0.2.2\n", "all")
+		require.Len(t, hosts, 1)
+		require.Equal(t, "192.0.2.2", hosts[0].Address, first)
+		require.Equal(t, "x", hosts[0].Vars["label"])
+	}
+	hosts = load("node ansible_user=deploy\n", "[web]\nnode ansible_user=node\n", "web")
+	require.Equal(t, "node", hosts[0].User)
 	hosts = load("node ansible_host=192.0.2.1 ansible_port=2201\n[ungrouped:vars]\nzone=none\n", "[web]\nnode ansible_user=deploy\n", "web")
 	require.Equal(t, "192.0.2.1", hosts[0].Address)
 	require.Equal(t, 2201, hosts[0].Port)
@@ -316,4 +324,27 @@ func TestHostKeyCheckComesFromLaterGroup(t *testing.T) {
 	h := inv.Groups["web"].Hosts["node"]
 	require.False(t, h.InsecureIgnoreHostKey)
 	require.Equal(t, "deploy", h.User)
+}
+
+func TestNullHostAndSecretsSurviveMerge(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.yml": "groups:\n  all:\n    hosts:\n      node: null\n",
+		"b.yml": "groups:\n  web:\n    hosts:\n      node: {address: 192.0.2.2}\n",
+	})
+	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
+	require.NoError(t, err)
+	require.Equal(t, "192.0.2.2", inv.Groups["all"].Hosts["node"].Address)
+
+	dir = t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.yml": "all:\n  hosts:\n    node: {ansible_password: example}\n",
+		"b.yml": "web:\n  hosts:\n    node: {label: x}\n",
+	})
+	inv, err = NewMultiSourceLoader(parser.NewEnhancedParser(nil, &mockLogger{}), &mockLogger{}, newMockCache(), 0).LoadFromMultipleSources(t.Context(), []string{dir})
+	require.NoError(t, err)
+	h := inv.Groups["web"].Hosts["node"]
+	require.Equal(t, "example", h.Password)
+	require.Equal(t, "example", h.ConnectionSecrets["ansible_password"])
+	require.NotContains(t, h.Vars, "ansible_password")
 }

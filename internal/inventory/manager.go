@@ -741,7 +741,7 @@ func (m *Manager) getAllHosts() []types.Host {
 	hosts := make([]types.Host, 0, n)
 	seen := make(map[string]bool, n)
 
-	for _, name := range slices.Sorted(maps.Keys(m.inventory.Groups)) {
+	for _, name := range groupOrder(m.inventory.Groups) {
 		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] {
 				hosts = append(hosts, m.hostView(host))
@@ -962,7 +962,7 @@ func (m *Manager) getHostsByPattern(pattern string) []types.Host {
 	hosts := make([]types.Host, 0)
 	seen := make(map[string]bool)
 
-	for _, name := range slices.Sorted(maps.Keys(m.inventory.Groups)) {
+	for _, name := range groupOrder(m.inventory.Groups) {
 		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] && m.matchPattern(host.Name, pattern) {
 				hosts = append(hosts, m.hostView(host))

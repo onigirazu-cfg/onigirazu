@@ -1,8 +1,6 @@
 package inventory
 
 import (
-	"maps"
-	"slices"
 	"sort"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -29,7 +27,7 @@ func (m *Manager) AnsibleList() map[string]interface{} {
 	}
 	grouped := map[string]bool{}
 	var top []string
-	names := slices.Sorted(maps.Keys(m.inventory.Groups))
+	names := groupOrder(m.inventory.Groups)
 	for _, name := range names {
 		if name == "all" || name == "ungrouped" {
 			continue
@@ -97,7 +95,7 @@ func (m *Manager) AnsibleHostVars(name string) (map[string]interface{}, bool) {
 	if m.inventory == nil {
 		return nil, false
 	}
-	for _, group := range slices.Sorted(maps.Keys(m.inventory.Groups)) {
+	for _, group := range groupOrder(m.inventory.Groups) {
 		if host, ok := m.inventory.Groups[group].Hosts[name]; ok {
 			return ansibleHostVars(m.hostView(host)), true
 		}

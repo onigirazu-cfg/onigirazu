@@ -84,11 +84,7 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 	var host *types.Host
 	// Prefer a group definition, as GetHosts does; top-level hosts may also be
 	// inspected even when the inventory does not place them in a group.
-	names := make([]string, 0, len(view.Groups))
-	for name := range view.Groups {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := groupOrder(view.Groups)
 	for _, name := range names {
 		if entry := view.Groups[name].Hosts[hostName]; entry != nil {
 			host = entry
