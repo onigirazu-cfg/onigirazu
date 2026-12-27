@@ -18,6 +18,11 @@ import (
 // else, or without a closing one, a quote is an ordinary character, and so is a
 // backslash. An unquoted # starts a comment.
 func iniWords(line string) []string {
+	// The engine looks for StrictHostKeyChecking=no anywhere in the SSH arguments,
+	// so a quoted proxy command must not reach it: such lines are split at spaces.
+	if strings.Contains(line, "ssh_common_args") || strings.Contains(line, "ssh_extra_args") {
+		return strings.Fields(line)
+	}
 	var words []string
 	var word strings.Builder
 	var quote byte
@@ -39,13 +44,11 @@ func iniWords(line string) []string {
 			continue
 		}
 		text := word.String()
-		// The engine looks for StrictHostKeyChecking=no anywhere in the SSH
-		// arguments, so a quoted proxy command must not reach it from here.
-		opens := !started || (valueAt == len(text) && !strings.HasSuffix(text, "_args="))
+		opens := !started || valueAt == len(text)
 		nested := valueAt >= 0 && valueAt < len(text) && strings.IndexByte("[{(", text[valueAt]) >= 0 && strings.IndexByte("[{(,: ", text[len(text)-1]) >= 0
 		started = true
 		switch {
-		case quote == '"' && c == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\'):
+		case (quote == '"' || (quote != 0 && keep)) && c == '\\' && i+1 < len(line) && (line[i+1] == quote || line[i+1] == '\\'):
 			if keep {
 				word.WriteByte(c)
 			}
@@ -79,7 +82,7 @@ func iniWords(line string) []string {
 // word or value it must also end there: 'a b' does, 'ab c=d'e does not.
 func quoteCloses(rest string, quote byte, nested bool) bool {
 	for i := 0; i < len(rest); i++ {
-		if quote == '"' && rest[i] == '\\' && i+1 < len(rest) && (rest[i+1] == '"' || rest[i+1] == '\\') {
+		if (quote == '"' || nested) && rest[i] == '\\' && i+1 < len(rest) && (rest[i+1] == quote || rest[i+1] == '\\') {
 			i++
 			continue
 		}
@@ -94,7 +97,7 @@ func quoteCloses(rest string, quote byte, nested bool) bool {
 // iniText tells whether a variable holds a secret, which is always text.
 func iniText(key string) bool {
 	key = strings.ToLower(key)
-	return strings.HasSuffix(key, "key") || slices.ContainsFunc([]string{"pass", "pwd", "secret", "token", "credential"}, func(part string) bool {
+	return strings.HasSuffix(key, "key") || strings.HasSuffix(key, "pin") || slices.ContainsFunc([]string{"pass", "pwd", "secret", "token", "credential", "psk", "host_key"}, func(part string) bool {
 		return strings.Contains(key, part)
 	})
 }
@@ -109,6 +112,9 @@ func iniValue(key, text string, comments bool) any {
 	}
 	switch v := value.(type) {
 	case string:
+		if text[0] == '(' {
+			return text
+		}
 		if !strings.Contains(text, `\`) {
 			return v
 		}
@@ -123,11 +129,15 @@ func iniValue(key, text string, comments bool) any {
 			number, _, _ = strings.Cut(text, "#")
 			number = strings.TrimSpace(number)
 		}
-		if iniText(key) || fmt.Sprint(v) != number {
+		if iniText(key) {
 			return text
 		}
+		if fmt.Sprint(v) != number || strings.Contains(number, "e") {
+			return number
+		}
 	default:
-		if iniText(key) {
+		// 80,443 is a tuple in Python, but people split it as text
+		if _, list := v.([]any); iniText(key) || (list && text[0] != '[' && text[0] != '(') {
 			return text
 		}
 	}

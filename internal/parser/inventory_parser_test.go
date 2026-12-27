@@ -1468,7 +1468,7 @@ func TestIniHostLines(t *testing.T) {
 		`h cut=a#b`: {"cut": "a"}, `h kept='8#b' text="'1.10'" # note`: {"kept": "8#b", "text": "1.10"},
 		`h path=C:\new a=it's b=it's`: {"path": `C:\new`, "a": "it's", "b": "it's"}, `h open='x y # k=v`: {"open": "'x"},
 		`h a="b c" list=['x#y',"z w"] open='x`:   {"a": "b c", "list": []any{"x#y", "z w"}, "open": "'x"},
-		"h db_pwd=1.10 pin=1234 backup_dir=1.10": {"db_pwd": "1.10", "pin": 1234, "backup_dir": "1.10"},
+		"h db_pwd=1.10 pin=1234 backup_dir=1.10": {"db_pwd": "1.10", "pin": "1234", "backup_dir": "1.10"},
 		"h a=x:'y b=2 c=O'Neil":                  {"a": "x:'y", "b": 2, "c": "O'Neil"}, "h a=caf\xe9": {"a": "caf\xe9"},
 		"h DB_PASSWORD=1.10 api_key_id=1.10 ansible_winrm_ca_trust_path=1.10 SSH_HOST_KEY_CHECKING=0.0": {
 			"DB_PASSWORD": "1.10", "api_key_id": "1.10", "ansible_winrm_ca_trust_path": "1.10", "SSH_HOST_KEY_CHECKING": "0.0"},
@@ -1476,7 +1476,9 @@ func TestIniHostLines(t *testing.T) {
 		`h label=" 5" artifact_filename=1.10`:        {"label": " 5", "artifact_filename": "1.10"},
 		"h\u00a0nbsp=1":                              {"nbsp": 1},
 		`h ansible_ssh_common_args='-J bastion' a=1`: {"ansible_ssh_common_args": "'-J", "a": 1},
-		"h dest=1.10 one=1.0 psk=1234_5678 hex=0x10 exp=1e5 big=9007199254740993": {"dest": "1.10", "one": "1.0", "psk": "1234_5678", "hex": "0x10", "exp": "1e5", "big": 9007199254740993},
+		"h dest=1.10 one=1.0 psk=1234_5678 hex=0x10 exp=1e5 csv=80,443 mil=1e+06": {"dest": "1.10", "one": "1.0", "psk": "1234_5678", "hex": "0x10", "exp": "1e5", "csv": "80,443", "mil": "1e+06"},
+		`h 'ansible_ssh_common_args=-o "A=b' port=22#x`:                           {"'ansible_ssh_common_args": "-o", "\"A": "b'", "port": "22#x"},
+		`h labels=['team\'s#prod'] jvm_args='-Xmx2g -Xms1g' wifi_psk=12345678`:    {"labels": []any{"team's#prod"}, "jvm_args": "-Xmx2g -Xms1g", "wifi_psk": "12345678"},
 		"h create_user=False api_token=None db_password=[1] users=['a']":          {"create_user": false, "api_token": "None", "db_password": "[1]", "users": []any{"a"}},
 		"h db_password=1.10 api_token=None api_user=007 insecure_ignore_host_key=1.0 ansible_ssh_host_key_checking=0.0": {
 			"db_password": "1.10", "api_token": "None", "api_user": "007", "insecure_ignore_host_key": "1.0", "ansible_ssh_host_key_checking": "0.0"},
@@ -1503,11 +1505,11 @@ func TestIniHostNamesAndPorts(t *testing.T) {
 }
 
 func TestIniSections(t *testing.T) {
-	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web:hosts]\na.example.com\n[db] # from [old]\nn2\n[db:vars] # note\nadmin_user='EXAMPLE\\tester'\ncount=5 # note\nname=\"a b\" # note\ntext=val # kept\n[site:children]\nweb\n[old:host]\nnode\n"))
+	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web:hosts]\na.example.com\n[db] # from [old]\nn2\n[db:vars] # note\nadmin_user='EXAMPLE\\tester'\ncount=5 # note\nrelease=1.10 # note\nname=\"a b\" # note\ntext=val # kept\n[site:children]\nweb\n[old:host]\nnode\n"))
 	require.NoError(t, err)
 	require.Contains(t, inv.Groups["web"].Hosts, "a.example.com")
 	require.Contains(t, inv.Groups["db"].Hosts, "n2")
-	require.Equal(t, map[string]any{"count": 5, "name": "a b", "text": "val # kept", "admin_user": `EXAMPLE\tester`}, inv.Groups["db"].Vars)
+	require.Equal(t, map[string]any{"count": 5, "release": "1.10", "name": "a b", "text": "val # kept", "admin_user": `EXAMPLE\tester`}, inv.Groups["db"].Vars)
 	require.Equal(t, []string{"web"}, inv.Groups["site"].Children)
 	require.Contains(t, inv.Groups["old"].Hosts, "node")
 }

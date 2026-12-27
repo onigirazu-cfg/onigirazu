@@ -112,7 +112,8 @@ environment=production
 
 Python literals such as `5`, `True`, `None`, `[1, 2]` and `{'k': 'v'}` become typed values,
 as in Ansible. Other values such as `true`, `yes` and `0755` stay text. So does a number
-that would print differently, such as `1.10` or `1_000` (Ansible reads them as numbers).
+that would print differently, such as `1.10` or `1_000`, and a list without brackets, such as
+`80,443` (Ansible converts them).
 Passwords, secrets, tokens and keys are always text.
 
 On a host line, quotes around a value keep its spaces, as in `label='two words'`. An
@@ -120,8 +121,8 @@ unquoted `#` starts a comment there, even inside a word, so quote a value that c
 one: `ansible_password='a#b'`. In a `:vars` section the whole right side is the value; a
 comment is dropped only after a literal (`count=8 # note`).
 
-Quotes do not yet work for `ansible_ssh_common_args` and `ansible_ssh_extra_args` on a host
-line. Set them in a `:vars` section, without quotes.
+A host line with `ansible_ssh_common_args` or `ansible_ssh_extra_args` is still split at
+spaces, without quotes and comments. Set these variables in a `:vars` section, unquoted.
 
 Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
