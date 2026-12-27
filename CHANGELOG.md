@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `ansible_group_priority` sets the order of groups at the same depth. Host selection for `all` no longer depends on chance.
+- `ansible_group_priority` sets the order of groups at the same depth. Host selection for `all` no longer depends on chance. A priority also counts when the groups come from different sources.
 - Invalid group priorities trigger a warning and use the default of 1.
 - INI and Ansible YAML expand host ranges with ports. Numeric ranges can start at zero with `node[:2]`. Explicit host ports win over range suffixes.
 - INI reports invalid ports with a line number.

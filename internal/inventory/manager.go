@@ -446,7 +446,7 @@ func groupPriority(name string, group *types.Group) (int, error) {
 	return priority, nil
 }
 
-func (m *Manager) indexGroups(inventory *types.Inventory) {
+func (m *Manager) indexGroups(inventory *types.Inventory, copyVars bool) {
 	m.groupVars = make(map[string]map[string]interface{}, len(inventory.Groups))
 	m.groupPriorities = make(map[string]int, len(inventory.Groups))
 	m.groupParents = make(map[string][]string)
@@ -459,11 +459,10 @@ func (m *Manager) indexGroups(inventory *types.Inventory) {
 			priority = 1
 		}
 		m.groupPriorities[name] = priority
-		own := make(map[string]interface{}, len(group.Vars))
-		for k, v := range group.Vars {
-			if k != "ansible_group_priority" {
-				own[k] = v
-			}
+		own := group.Vars
+		if _, set := own["ansible_group_priority"]; copyVars || set {
+			own = maps.Clone(own)
+			delete(own, "ansible_group_priority")
 		}
 		m.groupVars[name] = own
 		for _, child := range group.Children {
@@ -474,7 +473,7 @@ func (m *Manager) indexGroups(inventory *types.Inventory) {
 
 // processInventory processes and validates inventory
 func (m *Manager) processInventory(inventory *types.Inventory) error {
-	m.indexGroups(inventory)
+	m.indexGroups(inventory, true)
 	// Resolve group inheritance
 	if err := m.resolveGroupInheritance(inventory); err != nil {
 		return fmt.Errorf("failed to resolve group inheritance: %w", err)
@@ -491,12 +490,6 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 				if all.Hosts[name] == nil {
 					all.Hosts[name] = h
 				}
-			}
-		}
-		for i := range inventory.Hosts {
-			h := &inventory.Hosts[i]
-			if h.Name != "" && all.Hosts[h.Name] == nil {
-				all.Hosts[h.Name] = h
 			}
 		}
 	}
@@ -805,6 +798,18 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	}
 	for k, v := range host.Vars {
 		hostCopy.Vars[k] = v
+	}
+
+	// The port of an INI host is no variable, so one of its groups would win.
+	ports := []string{"onigirazu_port", "ansible_port", "ansible_ssh_port"}
+	has := func(vars map[string]interface{}) func(string) bool {
+		return func(name string) bool { return vars[name] != nil }
+	}
+	if host.ExplicitPort && slices.ContainsFunc(ports, has(merged)) && !slices.ContainsFunc(ports, has(host.Vars)) {
+		for _, name := range ports {
+			delete(hostCopy.Vars, name)
+		}
+		hostCopy.Vars["ansible_port"] = host.Port
 	}
 
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))

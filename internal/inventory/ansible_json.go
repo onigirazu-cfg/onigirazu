@@ -95,10 +95,8 @@ func (m *Manager) AnsibleHostVars(name string) (map[string]interface{}, bool) {
 	if m.inventory == nil {
 		return nil, false
 	}
-	for _, group := range groupOrder(m.inventory.Groups) {
-		if host, ok := m.inventory.Groups[group].Hosts[name]; ok {
-			return ansibleHostVars(m.hostView(host)), true
-		}
+	if host := m.findHostInOtherGroups(m.inventory, name, ""); host != nil {
+		return ansibleHostVars(m.hostView(host)), true
 	}
 	return nil, false
 }

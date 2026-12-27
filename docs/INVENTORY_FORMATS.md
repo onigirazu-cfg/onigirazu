@@ -135,7 +135,8 @@ Letter ranges require both endpoints. The pattern
 expand to at most one million names. In INI and Ansible YAML, an explicit host's
 `ansible_port` takes precedence over a range's port suffix even across groups, in either order.
 YAML treats `node:blue` as a literal name. Only a numeric suffix from 1 through
-65535 sets a port, unless the host also sets `ansible_host`. INI rejects invalid port suffixes. Host names from a dynamic
+65535 sets a port, unless that key sets `ansible_host` or
+`onigirazu_host` in any group. Such a key stays a separate host name. INI rejects invalid port suffixes. Host names from a dynamic
 inventory script are always literal.
 
 ## Plain host list

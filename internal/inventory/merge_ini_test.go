@@ -183,7 +183,7 @@ func TestAllUsesSortedGroups(t *testing.T) {
 	require.NoError(t, m.SetInventory(inv))
 	hosts, err := m.GetHosts("all")
 	require.NoError(t, err)
-	require.Len(t, hosts, 3)
+	require.Len(t, hosts, 2)
 	for _, h := range hosts {
 		if h.Name == "node" {
 			require.Empty(t, h.User)
@@ -191,7 +191,7 @@ func TestAllUsesSortedGroups(t *testing.T) {
 	}
 	all := inv.Groups["all"].Hosts
 	require.Same(t, inv.Groups["db"].Hosts["node"], all["node"])
-	require.Same(t, &inv.Hosts[1], all["only"])
+	require.NotContains(t, all, "only", "a top-level host is in no group")
 	require.Same(t, inv.Groups["db"].Hosts["other"], all["other"])
 }
 
@@ -230,4 +230,28 @@ func TestLaterIniGroupReplacesChildren(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, inv.Groups["north"].Children)
 	require.Equal(t, []string{"north"}, inv.Groups["south"].Children)
+}
+
+// A later source must not write into another group's entry of the same host.
+func TestIniGroupEntriesStaySeparate(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.ini": "[lab]\nnode\n[prod]\nnode insecure_ignore_host_key=false\n",
+		"b.ini": "[lab]\nnode insecure_ignore_host_key=true\n",
+	})
+	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
+	require.NoError(t, err)
+	require.Equal(t, "false", inv.Groups["prod"].Hosts["node"].Vars["insecure_ignore_host_key"])
+}
+
+func TestVarsNextToAllKeepEarlierHosts(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.yml": "all: {children: {web: {hosts: {node: {}}}}}\n",
+		"b.yml": "all: {hosts: {control: {}}}\nweb: {vars: {tier: staging}}\n",
+	})
+	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
+	require.NoError(t, err)
+	require.Contains(t, inv.Groups["web"].Hosts, "node")
+	require.Equal(t, "staging", inv.Groups["web"].Vars["tier"])
 }

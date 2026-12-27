@@ -3,6 +3,7 @@ package parser
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -68,12 +69,15 @@ func iniValue(key, text string) any {
 	}
 	switch key {
 	case "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_password",
-		"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password":
+		"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password", "password":
 		logger.Redact(text)
 		return text
 	case "ansible_user", "ansible_ssh_user", "onigirazu_user", "ansible_host", "ansible_ssh_host", "onigirazu_host",
 		"ansible_ssh_private_key_file", "ansible_private_key_file", "onigirazu_ssh_private_key_file",
-		"ansible_ssh_certificate_file", "onigirazu_ssh_certificate_file", "ansible_ssh_common_args", "ansible_ssh_extra_args":
+		"ansible_ssh_certificate_file", "onigirazu_ssh_certificate_file", "ansible_ssh_common_args", "ansible_ssh_extra_args",
+		"address", "user", "key_file",
+		// 1.0 must not turn into the 1 that switches host key checking off
+		"insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key", "ansible_ssh_host_key_checking":
 		return text
 	}
 	if literal {
@@ -82,12 +86,13 @@ func iniValue(key, text string) any {
 	return text
 }
 
-// Variables that set the same connection setting.
+// Variables that set the same connection setting. Names the engine does not
+// connect with (ansible_ssh_host, ansible_ssh_password) must not clear one.
 var iniAliases = [][]string{
-	{"ansible_host", "ansible_ssh_host", "onigirazu_host"},
+	{"ansible_host", "onigirazu_host"},
 	{"ansible_port", "ansible_ssh_port", "onigirazu_port"},
 	{"ansible_user", "ansible_ssh_user", "onigirazu_user"},
-	{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_password"},
+	{"ansible_password", "ansible_ssh_pass", "onigirazu_password"},
 	{"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"},
 	{"ansible_ssh_private_key_file", "ansible_private_key_file", "onigirazu_ssh_private_key_file"},
 }
@@ -98,9 +103,9 @@ func hasPort(vars map[string]any) bool {
 
 // replaceIniSettings drops what an earlier line of the host set under any name
 // of a connection setting that this line gives, so the later line wins.
-func replaceIniSettings(h *types.Host, words []string) {
+func replaceIniSettings(h *types.Host, words []string, port, user bool) {
 	for i, names := range iniAliases {
-		if !slices.ContainsFunc(words, func(word string) bool {
+		if !(i == 1 && port) && !(i == 2 && user) && !slices.ContainsFunc(words, func(word string) bool {
 			key, _, ok := strings.Cut(word, "=")
 			return ok && slices.Contains(names, key)
 		}) {
@@ -128,7 +133,7 @@ func replaceIniSettings(h *types.Host, words []string) {
 
 // Keep the original INI field mappings. Other variables are assigned by
 // name, so a later line can update one without dropping the rest.
-func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, order *[]string) error {
+func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, home map[string]*types.Group, order *[]string) error {
 	words, err := iniWords(line)
 	if err != nil || len(words) == 0 {
 		return err
@@ -145,19 +150,18 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 	for _, name := range names {
 		h := hosts[name]
 		if h != nil {
-			replaceIniSettings(h, words[1:])
+			replaceIniSettings(h, words[1:], port != 0 && !hostRange.MatchString(spec), hasUser)
 		} else {
 			h = &types.Host{Name: name, Address: name, Vars: map[string]any{}}
-			hosts[name] = h
+			hosts[name], home[name] = h, group
 			*order = append(*order, name)
 		}
 		group.Hosts[name] = h
 		if hasUser {
 			h.User = user
 		}
-		if port != 0 && (!hasPort(h.Vars) || !hostRange.MatchString(spec)) {
+		if port != 0 && ((h.Port == 0 && !hasPort(h.Vars)) || !hostRange.MatchString(spec)) {
 			h.Port = port
-			h.Vars["ansible_port"] = port
 		}
 		for _, word := range words[1:] {
 			key, text, ok := strings.Cut(word, "=")
@@ -165,8 +169,7 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 				continue
 			}
 			if key == "ansible_ssh_port" && port != 0 {
-				delete(h.Vars, "ansible_port") // it wins over the suffix
-				h.Port = 0
+				h.Port = 0 // it wins over the suffix
 			}
 			value := iniValue(key, text)
 			switch key {
@@ -177,7 +180,6 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 				delete(h.Vars, "onigirazu_port")
 				if n, err := strconv.Atoi(fmt.Sprint(value)); err == nil && n > 0 {
 					h.Port = n
-					h.Vars[key] = n
 				} else {
 					h.Port = 0 // such as a template
 					h.Vars[key] = value
@@ -209,6 +211,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	var current *types.Group
 	var section string
 	hosts := map[string]*types.Host{}
+	home := map[string]*types.Group{} // the first group of each host
 	var order []string
 	seen := map[string]bool{} // child groups already listed
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
@@ -246,7 +249,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 				current.Vars[key] = iniValue(key, strings.TrimSpace(value))
 			}
 		default:
-			if err := addIniHosts(line, current, hosts, &order); err != nil {
+			if err := addIniHosts(line, current, hosts, home, &order); err != nil {
 				return nil, fmt.Errorf("INI line %d: %w", lineNum, err)
 			}
 		}
@@ -256,11 +259,23 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	}
 	for _, name := range order {
 		h := hosts[name]
+		h.ExplicitPort = h.Port != 0
 		if h.Port == 0 {
 			h.Vars["_original_port"] = 0
 			h.Port = 22
 		}
 		inv.Hosts = append(inv.Hosts, *h)
+	}
+	// Merging sources writes into the variables of a host, which must not
+	// reach its entries in other groups.
+	for _, g := range inv.Groups {
+		for name, h := range g.Hosts {
+			if home[name] != g {
+				entry := *h
+				entry.Vars = maps.Clone(h.Vars)
+				g.Hosts[name] = &entry
+			}
+		}
 	}
 	p.logger.Info("Parsed INI inventory: %d groups, %d hosts", len(inv.Groups), len(inv.Hosts))
 	return inv, nil

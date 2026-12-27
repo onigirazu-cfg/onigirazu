@@ -72,7 +72,7 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 	}
 	view := &types.Inventory{Groups: make(map[string]*types.Group, len(inv.Groups))}
 	m := &Manager{inventory: view}
-	m.indexGroups(inv)
+	m.indexGroups(inv, false)
 	for name, group := range inv.Groups {
 		copy := *group
 		copy.Hosts = maps.Clone(group.Hosts)

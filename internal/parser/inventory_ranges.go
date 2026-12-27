@@ -75,7 +75,7 @@ func expandHostPattern(spec string, strictPort bool) ([]string, int, error) {
 	var port int
 	// Without brackets around it, an IPv6 address range has no port.
 	bareIPv6 := !strings.HasPrefix(spec, "[") && strings.Count(hostRange.ReplaceAllString(spec, ""), ":") > 1
-	if i := strings.LastIndexByte(spec, ':'); i > strings.LastIndexByte(spec, ']') && !bareIPv6 && net.ParseIP(spec) == nil {
+	if i := strings.LastIndexByte(spec, ':'); i > strings.LastIndexByte(spec, ']') && !bareIPv6 && !strings.Contains(spec, "://") && net.ParseIP(spec) == nil {
 		n, err := strconv.ParseUint(spec[i+1:], 10, 16)
 		if err == nil && n > 0 {
 			port, spec = int(n), spec[:i]

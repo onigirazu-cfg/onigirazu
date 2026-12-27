@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -413,10 +414,12 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 			}
 		} else {
 			root := doc.Content[0]
-			order["all/children"] = mappingKeys(root)
 			for i := 0; i+1 < len(root.Content); i += 2 {
 				collectKeyOrder(root.Content[i].Value, root.Content[i+1], order, 0)
 			}
+			// Without all, groups are read by name: that decides which
+			// settings win for a host in several groups.
+			maps.DeleteFunc(order, func(key string, _ []string) bool { return strings.HasSuffix(key, "/children") })
 		}
 	}
 	if ansibleInv.All == nil {
@@ -488,12 +491,18 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, to
 	// The tree under "all": hosts may be defined in any group, groups nest
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
+	var w *ansibleWalk
 	if all != nil {
-		w := &ansibleWalk{literalNames: literalNames, inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w = &ansibleWalk{literalNames: literalNames, inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
 		if top == nil {
 			top = []ansibleGroup{{name: "all", data: all}}
 		}
+		w.aliases, w.underAll = map[string]bool{}, map[string]bool{}
 		for _, g := range top {
+			w.collectAliases(g.data, 0)
+		}
+		for _, g := range top {
+			w.beside = g.name != "all"
 			w.group(g.name, g.data, 0)
 		}
 		if w.err != nil {
@@ -546,6 +555,18 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, to
 		}
 	}
 
+	// A group next to all that only sets variables must not empty the group of
+	// an earlier source: merging replaces what is not nil.
+	for name, g := range inventory.Groups {
+		if name != "all" && w != nil && !w.underAll[name] {
+			if len(g.Hosts) == 0 {
+				g.Hosts = nil
+			}
+			if len(g.Children) == 0 {
+				g.Children = nil
+			}
+		}
+	}
 	// A source can define only group relationships, with hosts in other files.
 	if len(inventory.Hosts) == 0 && len(inventory.Groups) == 0 {
 		return nil, fmt.Errorf("no valid hosts found in Ansible inventory")
@@ -793,6 +814,9 @@ func (p *InventoryParser) ParseInventoryOrInline(ctx context.Context, inventoryP
 
 // ansibleWalk collects the hosts and groups of an Ansible YAML inventory
 type ansibleWalk struct {
+	aliases      map[string]bool // host keys that have an address of their own
+	underAll     map[string]bool // groups in the tree of all
+	beside       bool            // walking a group written next to all
 	literalNames bool
 	suffixPorts  map[string]int // defaults applied after merging settings from every group
 	err          error
@@ -826,12 +850,31 @@ func orderedKeys[T any](order []string, m map[string]T) []string {
 	return append(names, rest...)
 }
 
+func (w *ansibleWalk) collectAliases(data interface{}, depth int) {
+	m, ok := data.(map[string]interface{})
+	if !ok || depth > 32 {
+		return
+	}
+	hosts, _ := m["hosts"].(map[string]interface{})
+	for key, v := range hosts {
+		settings, _ := v.(map[string]interface{})
+		if (settings["ansible_host"] != nil || settings["onigirazu_host"] != nil) && !hostRange.MatchString(key) {
+			w.aliases[key] = true
+		}
+	}
+	children, _ := m["children"].(map[string]interface{})
+	for _, child := range children {
+		w.collectAliases(child, depth+1)
+	}
+}
+
 func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Group {
 	group, ok := w.inventory.Groups[name]
 	if !ok {
 		group = &types.Group{Name: name, Hosts: map[string]*types.Host{}, Children: []string{}, Vars: map[string]interface{}{}}
 		w.inventory.Groups[name] = group
 	}
+	w.underAll[name] = w.underAll[name] || !w.beside
 	m, ok := data.(map[string]interface{})
 	if !ok || depth > 32 {
 		return group
@@ -845,9 +888,9 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 					w.err = err
 					return group
 				}
-				// With its own ansible_host the key is an alias, so several ports
+				// With its own address in any group the key is an alias, so several ports
 				// of one machine can stay separate hosts.
-				if settings, _ := hostsData[pattern].(map[string]any); port != 0 && settings["ansible_host"] != nil && !hostRange.MatchString(pattern) {
+				if port != 0 && w.aliases[pattern] {
 					names, port = []string{pattern}, 0
 				}
 			}

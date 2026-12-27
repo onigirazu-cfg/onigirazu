@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 func TestNewInventoryParser(t *testing.T) {
@@ -1718,4 +1720,40 @@ func TestInventoryCornersLikeAnsible(t *testing.T) {
 
 	_, err = p.parseIniInventory([]byte("[db]\na\n[web:host]\nb\n"))
 	require.ErrorContains(t, err, "INI line 3")
+}
+
+func TestSingleFileSettingsKept(t *testing.T) {
+	p := NewInventoryParser(&mockLogger{})
+	ini := func(text string) *types.Host {
+		inv, err := p.parseIniInventory([]byte("[web]\n" + text))
+		require.NoError(t, err)
+		require.Len(t, inv.Groups["web"].Hosts, 1)
+		for _, h := range inv.Groups["web"].Hosts {
+			return h
+		}
+		return nil
+	}
+	require.Equal(t, "https://api.example.com", ini("https://api.example.com ansible_host=192.0.2.10\n").Name)
+	h := ini("n insecure_ignore_host_key=1.0 ansible_ssh_host_key_checking=0.0 password=1.10\n")
+	require.Equal(t, "1.0", h.Vars["insecure_ignore_host_key"])
+	require.Equal(t, "0.0", h.Vars["ansible_ssh_host_key_checking"])
+	require.Equal(t, "1.10", h.Vars["password"])
+	h = ini("n ansible_ssh_user=old onigirazu_port=2201\nnew@n:2202\n")
+	require.Equal(t, "new", h.User)
+	require.NotContains(t, h.Vars, "ansible_ssh_user")
+	require.Equal(t, 2202, h.Port)
+	require.NotContains(t, h.Vars, "onigirazu_port")
+	h = ini("n ansible_host=192.0.2.10 ansible_password=example\n[maintenance]\nn ansible_ssh_host=192.0.2.11 ansible_ssh_password=other\n")
+	require.Equal(t, "192.0.2.10", h.Address)
+	require.Equal(t, "example", h.Password)
+
+	inv, err := p.parseYamlInventory([]byte("all: {hosts: {'n:2201': {onigirazu_host: n, ansible_port: 2201}, 'n:2202': {onigirazu_host: n, ansible_port: 2202}}}\n"))
+	require.NoError(t, err)
+	require.Len(t, inv.Hosts, 2)
+	inv, err = p.parseYamlInventory([]byte("a: {hosts: {'n:2200': {ansible_host: 192.0.2.10}}}\nb: {hosts: {'n:2200': {}}}\n"))
+	require.NoError(t, err)
+	require.Equal(t, "192.0.2.10", inv.Groups["b"].Hosts["n:2200"].Address)
+	inv, err = p.parseYamlInventory([]byte("z: {hosts: {n: {v: z}}}\na: {hosts: {n: {v: a}}}\n"))
+	require.NoError(t, err)
+	require.Equal(t, "z", inv.Groups["a"].Hosts["n"].Vars["v"])
 }
