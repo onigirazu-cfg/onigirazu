@@ -12,7 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - INI inventories read typed values as Ansible does: `count=5` is a number and `flag=False` is false. Passwords, secrets, user names, keys and addresses stay text.
 - An unquoted `#` in an INI host line starts a comment. Quote a password that contains one.
 - Quotes on INI host lines group words and are removed. Section headers can end with a comment.
-- INI and Ansible YAML inventories expand host ranges such as `node[1:3]`.
 - A host with different entries in several groups gives the same result on every run for `hosts: all`, for name patterns and in inventory listings.
 - The execution summary marks a task whose failure was handled by `ignore_errors` or a `rescue` section with `!` and shows how many of its results failed (loop items count one by one, as in `[success/total]`), for example `(100% success, 1 failure caught)`; a rescue that fails in turn shows on its own task lines. Before, such a task looked like a clean success. The verbose view adds a `Caught` count, and the cached task result an `ignored` field. Runs cached by older versions show the marker only when a host's last result for the task was such a failure.
 

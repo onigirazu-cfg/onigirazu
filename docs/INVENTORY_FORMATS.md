@@ -121,13 +121,6 @@ unquoted `#` starts a comment there, even inside a word, so quote a value that c
 one: `ansible_password='a#b'`. In a `:vars` section the whole right side is the value; a
 comment is dropped only after a literal (`count=8 # note`).
 
-Host names accept inclusive ranges, in INI and as host keys of Ansible YAML (quote the
-key there). `node[:2]` gives `node0`, `node1` and `node2`, and
-`n[01:03:2][a:b].example.com` gives `n01a`, `n01b`, `n03a` and `n03b` in that domain. A port
-after a range, as in `node[1:3]:2200`, applies to all its hosts. In YAML, settings under a
-host's own name win over the range, in whichever group they are. One pattern can give at most a
-million names. Host names from a dynamic inventory script are used as they are.
-
 Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
