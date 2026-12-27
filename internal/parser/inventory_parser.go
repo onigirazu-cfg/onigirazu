@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -477,15 +478,13 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
 	if all != nil {
-		w := &ansibleWalk{rangePorts: map[string]int{}, inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w := &ansibleWalk{defaults: map[string]map[string]interface{}{}, inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
 		// a host may be listed in several groups: its settings from all of
 		// them are merged, then it is parsed once
 		hosts := map[string]*types.Host{}
 		for _, name := range w.order {
-			if port := w.rangePorts[name]; port != 0 && !setsSame(w.raw[name], "ansible_port") {
-				w.raw[name]["ansible_port"] = port
-			}
+			w.applyDefaults(name)
 			var data interface{}
 			if raw := w.raw[name]; len(raw) > 0 {
 				data = raw
@@ -775,11 +774,11 @@ func (p *InventoryParser) ParseInventoryOrInline(ctx context.Context, inventoryP
 
 // ansibleWalk collects the hosts and groups of an Ansible YAML inventory
 type ansibleWalk struct {
-	rangePorts map[string]int // ports written after a range, for hosts that set none
-	inventory  *types.Inventory
-	raw        map[string]map[string]interface{} // host -> merged settings
-	members    map[string][]string               // group -> host names
-	order      []string                          // hosts as they first appear
+	defaults  map[string]map[string]interface{} // settings from ranges, by host
+	inventory *types.Inventory
+	raw       map[string]map[string]interface{} // host -> merged settings
+	members   map[string][]string               // group -> host names
+	order     []string                          // hosts as they first appear
 	// keyOrder: the order of the keys under "<group>/hosts" and
 	// "<group>/children" in the document; Ansible runs hosts in that order
 	keyOrder map[string][]string
@@ -828,25 +827,44 @@ func setsSame(vars map[string]interface{}, key string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { _, set := vars[name]; return set })
 }
 
-// hostRange adds the hosts of a range. What a host of the same group sets under
-// its own name wins.
-func (w *ansibleWalk) hostRange(group string, names []string, port int, hostsData map[string]interface{}, data interface{}) {
+// keyChecking tells whether a setting decides about host key checking.
+func keyChecking(key string, value interface{}) bool {
+	if key == "ansible_ssh_common_args" || key == "ansible_ssh_extra_args" {
+		return strings.Contains(fmt.Sprint(value), "StrictHostKeyChecking")
+	}
+	return slices.Contains(sameSetting[len(sameSetting)-1], key)
+}
+
+// hostRange adds the hosts of a range. Its settings are defaults: what a host
+// sets under its own name, in any group, wins.
+func (w *ansibleWalk) hostRange(group string, names []string, port int, data interface{}) {
 	settings, _ := data.(map[string]interface{})
 	for _, name := range names {
 		if _, seen := w.raw[name]; !seen {
 			w.raw[name] = map[string]interface{}{}
 			w.order = append(w.order, name)
 		}
-		if port != 0 {
-			w.rangePorts[name] = port
+		if w.defaults[name] == nil {
+			w.defaults[name] = map[string]interface{}{}
 		}
-		own, _ := hostsData[name].(map[string]interface{})
-		for k, v := range settings {
-			if !setsSame(own, k) {
-				w.raw[name][k] = v
-			}
+		if port != 0 && !setsSame(settings, "ansible_port") {
+			w.defaults[name]["ansible_port"] = port
 		}
+		maps.Copy(w.defaults[name], settings)
 		w.members[group] = append(w.members[group], name)
+	}
+}
+
+func (w *ansibleWalk) applyDefaults(name string) {
+	own := maps.Clone(w.raw[name])
+	checks := false
+	for k, v := range own {
+		checks = checks || keyChecking(k, v)
+	}
+	for k, v := range w.defaults[name] {
+		if !setsSame(own, k) && (!checks || !keyChecking(k, v)) {
+			w.raw[name][k] = v
+		}
 	}
 }
 
@@ -865,7 +883,7 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 			// Host names of a script (no key order) are final.
 			if w.keyOrder != nil && hostRange.MatchString(hostName) {
 				if names, port, err := expandHostPattern(hostName, false); err == nil {
-					w.hostRange(name, names, port, hostsData, hostsData[hostName])
+					w.hostRange(name, names, port, hostsData[hostName])
 					continue
 				}
 			}

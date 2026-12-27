@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
@@ -20,66 +21,58 @@ import (
 // backslash. An unquoted # starts a comment.
 func iniWords(line string) []string {
 	var words []string
-	var word []rune
-	var quote rune
-	keep, started, value := false, false, false
-	text := []rune(line)
-	for i := 0; i < len(text); i++ {
-		c := text[i]
+	var word strings.Builder
+	var quote byte
+	started, keep := false, false
+	valueAt := -1 // where the value of key=value starts in the word
+	for i := 0; i < len(line); {
+		r, size := utf8.DecodeRuneInString(line[i:])
+		c := line[i]
 		if quote == 0 && c == '#' {
 			break
 		}
-		if quote == 0 && unicode.IsSpace(c) {
+		if quote == 0 && unicode.IsSpace(r) {
 			if started {
-				words = append(words, string(word))
+				words = append(words, word.String())
+				word.Reset()
 			}
-			word, started, value = nil, false, false
+			started, valueAt = false, -1
+			i += size
 			continue
 		}
-		var last rune
-		if len(word) > 0 {
-			last = word[len(word)-1]
-		}
-		opens := !started || (last == '=' && !value)
-		nested := value && strings.ContainsRune("[{(,:", last)
-		value = value || last == '='
+		text := word.String()
+		opens := !started || valueAt == len(text)
+		nested := valueAt >= 0 && valueAt < len(text) && strings.IndexByte("[{(", text[valueAt]) >= 0 && strings.IndexByte("[{(,: ", text[len(text)-1]) >= 0
 		started = true
 		switch {
-		case quote == '"' && c == '\\' && i+1 < len(text) && (text[i+1] == '"' || text[i+1] == '\\'):
+		case quote == '"' && c == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\'):
 			if keep {
-				word = append(word, c)
+				word.WriteByte(c)
 			}
 			i++
-			word = append(word, text[i])
-		case quote == 0 && (opens || nested) && (c == '\'' || c == '"') && slices.Contains(text[i+1:], c):
+			word.WriteByte(line[i])
+		case quote == 0 && (opens || nested) && (c == '\'' || c == '"') && strings.IndexByte(line[i+1:], c) >= 0:
 			quote, keep = c, nested
 			if keep {
-				word = append(word, c)
+				word.WriteByte(c)
 			}
 		case quote != 0 && c == quote:
 			quote = 0
 			if keep {
-				word = append(word, c)
+				word.WriteByte(c)
 			}
 		default:
-			word = append(word, c)
+			word.WriteString(line[i : i+size]) // bytes as they are, in any encoding
+			if c == '=' && valueAt < 0 {
+				valueAt = word.Len()
+			}
 		}
+		i += size
 	}
 	if started {
-		words = append(words, string(word))
+		words = append(words, word.String())
 	}
 	return words
-}
-
-// iniName drops the comment after a section header or a child group. A # inside
-// the name belongs to it.
-func iniName(line string) string {
-	for i, c := range line {
-		if c == '#' && i > 0 && (line[i-1] == ' ' || line[i-1] == '\t') {
-			return strings.TrimSpace(line[:i])
-		}
-	}
-	return line
 }
 
 // Values that name a secret, a login, a file or an address are used as text:
@@ -87,12 +80,12 @@ func iniName(line string) string {
 // checking, where 1.0 must not become the 1 that turns it off.
 func iniText(key string) bool {
 	key = strings.ToLower(key)
-	for _, part := range []string{"pass", "secret", "token", "credential", "key", "user", "login", "path"} {
+	for _, part := range []string{"pass", "secret", "token", "credential", "key", "user", "login", "path", "pwd"} {
 		if strings.Contains(key, part) {
 			return true
 		}
 	}
-	for _, end := range []string{"_file", "host", "address", "_args"} {
+	for _, end := range []string{"_file", "host", "address", "_args", "pin", "dir"} {
 		if strings.HasSuffix(key, end) {
 			return true
 		}
@@ -105,7 +98,7 @@ func iniValue(key, text string, comments bool) any {
 		return text // the line is already unquoted
 	}
 	value, literal := expression.PythonLiteral(text, comments)
-	if str, ok := value.(string); literal && ok {
+	if str, ok := value.(string); literal && ok && strings.IndexByte("'\"", text[0]) >= 0 {
 		return str
 	}
 	if literal && !iniText(key) {
@@ -201,7 +194,10 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
-		header := iniName(line)
+		header := line
+		if i := strings.LastIndexByte(line, ']'); i >= 0 && strings.HasPrefix(strings.TrimSpace(line[i+1:]), "#") {
+			header = line[:i+1] // a comment after the header
+		}
 		if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") && !hostRange.MatchString(header) && (net.ParseIP(header[1:len(header)-1]) == nil || !strings.Contains(header, ":")) {
 			name, kind, _ := strings.Cut(strings.Trim(header, "[]"), ":")
 			if !slices.Contains([]string{"", "hosts", "children", "vars"}, kind) {
@@ -216,7 +212,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		}
 		switch section {
 		case "children":
-			current.Children = append(current.Children, iniName(line))
+			current.Children = append(current.Children, line)
 		case "vars":
 			if key, value, ok := strings.Cut(line, "="); ok {
 				key = strings.TrimSpace(key)

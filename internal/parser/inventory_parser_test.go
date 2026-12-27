@@ -1469,7 +1469,9 @@ func TestIniHostLines(t *testing.T) {
 		`h dq="a b" sq='c d' list='[1, 2]' dict="{'k': 'v'}" empty= eq=a=b`:        {"dq": "a b", "sq": "c d", "list": []any{1, 2}, "dict": map[string]any{"k": "v"}, "empty": "", "eq": "a=b"},
 		`h cut=a#b`: {"cut": "a"}, `h kept='8#b' text="'1.10'" # note`: {"kept": "8#b", "text": "1.10"},
 		`h path=C:\new a=it's b=it's`: {"path": `C:\new`, "a": "it's", "b": "it's"}, `h open='x y # k=v`: {"open": "'x"},
-		`h a="b c" list=['x#y',"z w"] open='x`: {"a": "b c", "list": []any{"x#y", "z w"}, "open": "'x"},
+		`h a="b c" list=['x#y',"z w"] open='x`:   {"a": "b c", "list": []any{"x#y", "z w"}, "open": "'x"},
+		"h db_pwd=1.10 pin=1234 backup_dir=1.10": {"db_pwd": "1.10", "pin": "1234", "backup_dir": "1.10"},
+		"h a=x:'y b=2 c=O'Neil":                  {"a": "x:'y", "b": 2, "c": "O'Neil"}, "h a=caf\xe9": {"a": "caf\xe9"},
 		"h DB_PASSWORD=1.10 api_key_id=1.10 ansible_winrm_ca_trust_path=1.10 SSH_HOST_KEY_CHECKING=0.0": {
 			"DB_PASSWORD": "1.10", "api_key_id": "1.10", "ansible_winrm_ca_trust_path": "1.10", "SSH_HOST_KEY_CHECKING": "0.0"},
 		"h\u00a0nbsp=1": {"nbsp": 1},
@@ -1515,7 +1517,7 @@ func TestIniHostNamesAndPorts(t *testing.T) {
 }
 
 func TestIniSections(t *testing.T) {
-	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web:hosts]\n[a:c].example.com\n[db] # note\n[1:3]\n[db:vars] # note\ncount=5 # note\nname=\"a b\" # note\ntext=val # kept\n[site:children]\nweb # note\n[old:host]\nnode\n"))
+	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web:hosts]\n[a:c].example.com\n[db] # note\n[1:3]\n[db:vars] # note\ncount=5 # note\nname=\"a b\" # note\ntext=val # kept\n[site:children]\nweb\n[old:host]\nnode\n"))
 	require.NoError(t, err)
 	require.Len(t, inv.Groups["web"].Hosts, 3)
 	require.Contains(t, inv.Groups["db"].Hosts, "2")
@@ -1549,10 +1551,11 @@ func TestYamlHostRanges(t *testing.T) {
 }
 
 func TestIniGroupNamesKept(t *testing.T) {
-	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web#blue]\nnode\n[web:children]\nweb#blue # note\n[192.0.2.10]\nbackend\n"))
+	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web#blue]\nnode\n[web:children]\nweb#blue\n[web # red]\nn2\n[192.0.2.10]\nbackend\n"))
 	require.NoError(t, err)
 	require.Contains(t, inv.Groups["web#blue"].Hosts, "node")
 	require.Equal(t, []string{"web#blue"}, inv.Groups["web"].Children)
+	require.Contains(t, inv.Groups["web # red"].Hosts, "n2")
 	require.Contains(t, inv.Groups["192.0.2.10"].Hosts, "backend")
 }
 
@@ -1570,4 +1573,19 @@ func TestYamlRangeKeepsOwnConnection(t *testing.T) {
 	for _, name := range []string{"ansible_ssh_host_key_checking", "onigirazu_password", "onigirazu_user", "ansible_port"} {
 		require.NotContains(t, h.Vars, name)
 	}
+}
+
+func TestYamlRangeIsOnlyDefault(t *testing.T) {
+	inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(`all:
+  children:
+    blue: {children: {web: {hosts: {n2: {ansible_port: 2202, ansible_password: own, ansible_ssh_host_key_checking: true}}}}}
+    green: {children: {web: {hosts: {'n[1:3]': {ansible_port: 2200, ansible_password: range, ansible_ssh_common_args: '-o StrictHostKeyChecking=no'}}}}}
+`))
+	require.NoError(t, err)
+	h := inv.Groups["web"].Hosts["n2"]
+	require.Equal(t, 2202, h.Port)
+	require.Equal(t, "own", h.Password)
+	require.NotContains(t, h.Vars, "ansible_ssh_common_args")
+	require.Equal(t, 2200, inv.Groups["web"].Hosts["n1"].Port)
+	require.Contains(t, inv.Groups["web"].Hosts["n1"].Vars, "ansible_ssh_common_args")
 }
