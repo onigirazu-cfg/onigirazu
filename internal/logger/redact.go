@@ -31,7 +31,6 @@ const minSecretLine = 16
 var (
 	redactMu sync.RWMutex
 	secrets  []string
-	forms    = map[string]bool{} // what secrets holds
 	known    = map[string]bool{} // values passed to Redact, not their escaped forms
 )
 
@@ -61,14 +60,12 @@ func Redact(value string) {
 	}
 	known[value] = true
 	for _, form := range append([]string{value}, escapedForms(value)...) {
-		if forms[form] {
-			continue
+		if !slices.Contains(secrets, form) {
+			secrets = append(secrets, form)
 		}
-		forms[form] = true
-		// longest first: a secret that contains another is replaced whole
-		at := sort.Search(len(secrets), func(i int) bool { return len(secrets[i]) < len(form) })
-		secrets = slices.Insert(secrets, at, form)
 	}
+	// longest first: a secret that contains another is replaced whole
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 }
 
 // Scrub returns the text with every registered secret replaced. The
@@ -288,5 +285,5 @@ func isSecret(text string) bool {
 func resetRedaction() {
 	redactMu.Lock()
 	defer redactMu.Unlock()
-	secrets, forms, known = nil, map[string]bool{}, map[string]bool{}
+	secrets, known = nil, map[string]bool{}
 }

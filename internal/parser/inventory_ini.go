@@ -3,7 +3,6 @@ package parser
 import (
 	"bufio"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -13,9 +12,6 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
-
-// The end of a section header with a comment after it.
-var headerComment = regexp.MustCompile(`\]\s*#`)
 
 // iniWords splits a host line into words. Quotes group text at the start of a
 // word or of a value and are removed; inside a list or dict they stay. Anywhere
@@ -43,7 +39,9 @@ func iniWords(line string) []string {
 			continue
 		}
 		text := word.String()
-		opens := !started || valueAt == len(text)
+		// The engine looks for StrictHostKeyChecking=no anywhere in the SSH
+		// arguments, so a quoted proxy command must not reach it from here.
+		opens := !started || (valueAt == len(text) && !strings.HasSuffix(text, "_args="))
 		nested := valueAt >= 0 && valueAt < len(text) && strings.IndexByte("[{(", text[valueAt]) >= 0 && strings.IndexByte("[{(,: ", text[len(text)-1]) >= 0
 		started = true
 		switch {
@@ -93,43 +91,47 @@ func quoteCloses(rest string, quote byte, nested bool) bool {
 	return false
 }
 
-// Values that name a secret, a login, a file or an address are used as text:
-// 1.10 is a password, not the number 1.1. So are the switches of host key
-// checking, where 1.0 must not become the 1 that turns it off.
+// iniText tells whether a variable holds a secret, which is always text.
 func iniText(key string) bool {
 	key = strings.ToLower(key)
-	for _, part := range []string{"pass", "secret", "token", "credential", "key", "user", "login", "path", "pwd"} {
-		if strings.Contains(key, part) {
-			return true
-		}
-	}
-	for _, end := range []string{"_file", "host", "address", "_args", "pin", "dir", "name"} {
-		if strings.HasSuffix(key, end) {
-			return true
-		}
-	}
-	return false
+	return strings.HasSuffix(key, "key") || slices.ContainsFunc([]string{"pass", "pwd", "secret", "token", "credential"}, func(part string) bool {
+		return strings.Contains(key, part)
+	})
 }
 
+// iniValue reads a Python literal as Ansible does. A number is one only when it
+// prints the way it is written: 1.10, 1.0 and 1234_5678 may be a version, a
+// password or a directory, so they stay text.
 func iniValue(key, text string, comments bool) any {
-	if iniText(key) {
-		// host lines are already unquoted, :vars are not
-		if comments && text != "" && (text[0] == '\'' || text[0] == '"') {
-			if inner, rest, closed := strings.Cut(text[1:], text[:1]); closed {
-				if rest = strings.TrimSpace(rest); rest == "" || rest[0] == '#' {
-					return inner
-				}
-			}
+	value, literal := expression.PythonLiteral(text, comments)
+	if !literal || (!comments && text != strings.TrimSpace(text)) {
+		return text // also when quoted together with its spaces
+	}
+	switch v := value.(type) {
+	case string:
+		if !strings.Contains(text, `\`) {
+			return v
+		}
+		// EXAMPLE\tester is a login, not a tab: only the quotes go
+		if words := iniWords(text); comments && len(words) == 1 {
+			return words[0]
 		}
 		return text
+	case int, float64:
+		number := text
+		if comments {
+			number, _, _ = strings.Cut(text, "#")
+			number = strings.TrimSpace(number)
+		}
+		if iniText(key) || fmt.Sprint(v) != number {
+			return text
+		}
+	default:
+		if iniText(key) {
+			return text
+		}
 	}
-	if !comments && text != strings.TrimSpace(text) {
-		return text // quoted together with its spaces
-	}
-	if value, literal := expression.PythonLiteral(text, comments); literal {
-		return value
-	}
-	return text
+	return value
 }
 
 // parseIniHostLine parses a single host line from INI format
@@ -198,8 +200,8 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			continue
 		}
 		header := line
-		if m := headerComment.FindStringIndex(line); m != nil {
-			header = line[:m[0]+1]
+		if i := strings.IndexByte(line, ']'); i > 0 && strings.HasPrefix(strings.TrimSpace(line[i+1:]), "#") {
+			header = line[:i+1] // a comment after the header
 		}
 		if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") {
 			name, kind, _ := strings.Cut(strings.Trim(header, "[]"), ":")

@@ -12,6 +12,7 @@ func TestSameHostEntryEveryTime(t *testing.T) {
 	for range 50 {
 		m := setupTestManager(t)
 		require.NoError(t, m.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
+			"all": {Name: "all", Hosts: map[string]*types.Host{"node": {Name: "node"}}},
 			"web": {Name: "web", Hosts: map[string]*types.Host{"node": {Name: "node", User: "web"}}},
 			"db":  {Name: "db", Hosts: map[string]*types.Host{"node": {Name: "node", User: "db"}}},
 		}}))

@@ -521,7 +521,7 @@ func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, ex
 	var found *types.Host
 	var from string
 	for name, group := range inventory.Groups {
-		if name == excludeGroup || (found != nil && (from == "all" || (name != "all" && name > from))) {
+		if name == excludeGroup || (found != nil && (name == "all" || (from != "all" && name > from))) {
 			continue
 		}
 		if host := group.Hosts[hostName]; host != nil {
@@ -531,11 +531,12 @@ func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, ex
 	return found
 }
 
-// groupOrder lists the group names sorted, "all" first.
+// groupOrder lists the group names sorted, "all" last: its entry of a host is
+// often the bare one.
 func groupOrder(groups map[string]*types.Group) []string {
 	names := slices.Sorted(maps.Keys(groups))
-	if i := slices.Index(names, "all"); i > 0 {
-		names = slices.Insert(slices.Delete(names, i, i+1), 0, "all")
+	if i := slices.Index(names, "all"); i >= 0 {
+		names = append(slices.Delete(names, i, i+1), "all")
 	}
 	return names
 }

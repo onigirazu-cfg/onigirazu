@@ -111,15 +111,17 @@ environment=production
 `[web:vars] # defaults`.
 
 Python literals such as `5`, `True`, `None`, `[1, 2]` and `{'k': 'v'}` become typed values,
-as in Ansible. Other values such as `true`, `yes` and `0755` stay text. To keep `1.10` as
-text, write `release="'1.10'"` on a host line or `release='1.10'` in a `:vars` section.
-Passwords, secrets, tokens, user names, keys, file names, addresses and the switches of
-host key checking always stay text.
+as in Ansible. Other values such as `true`, `yes` and `0755` stay text. So does a number
+that would print differently, such as `1.10` or `1_000` (Ansible reads them as numbers).
+Passwords, secrets, tokens and keys are always text.
 
 On a host line, quotes around a value keep its spaces, as in `label='two words'`. An
 unquoted `#` starts a comment there, even inside a word, so quote a value that contains
 one: `ansible_password='a#b'`. In a `:vars` section the whole right side is the value; a
 comment is dropped only after a literal (`count=8 # note`).
+
+Quotes do not yet work for `ansible_ssh_common_args` and `ansible_ssh_extra_args` on a host
+line. Set them in a `:vars` section, without quotes.
 
 Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).

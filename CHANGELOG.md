@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- INI inventories read typed values as Ansible does: `count=5` is a number and `flag=False` is false. Passwords, secrets, user names, keys and addresses stay text.
+- INI inventories read typed values as Ansible does: `count=5` is a number and `flag=False` is false. Numbers that would print differently, such as `1.10`, and passwords, secrets, tokens and keys stay text.
 - An unquoted `#` in an INI host line starts a comment. Quote a password that contains one.
 - Quotes on INI host lines group words and are removed. Section headers can end with a comment.
 - A host with different entries in several groups gives the same result on every run for `hosts: all`, for name patterns and in inventory listings.
