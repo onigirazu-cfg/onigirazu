@@ -370,6 +370,10 @@ so they win). They override variables written in the inventory itself.
 For a host's effective variables, the engine applies `all` first, then its groups in
 ascending inheritance depth and name order, then the host's own variables. Later
 assignments win, so child groups override parents and host variables override groups.
+
+When a host is written in several groups with different connection settings, `hosts: all`,
+name patterns and inventory listings use its entry in the first of these groups by name,
+and the entry in `all` only when there is no other.
 The loader can record each variable's last source path with the opt-in
 `MultiSourceLoader.TrackSources()`. After loading, `Sources()` returns host and group
 variable source maps, including `group_vars`/`host_vars` file paths and dynamic script
