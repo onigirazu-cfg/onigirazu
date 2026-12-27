@@ -298,6 +298,11 @@ func TestLaterSourceDecidesAllAndUngrouped(t *testing.T) {
 		require.Equal(t, "192.0.2.2", hosts[0].Address, first)
 		require.Equal(t, "x", hosts[0].Vars["label"])
 	}
+	hosts = load("node ansible_user=deploy\n", "[all]\nnode\n[web]\nnode label=x\n", "all")
+	require.Equal(t, "deploy", hosts[0].User)
+	hosts = load("[a]\nnode ansible_user=deploy\n[b]\nnode ansible_port=2201\n", "[web]\nnode\n", "all")
+	require.Equal(t, "deploy", hosts[0].User)
+	require.Equal(t, 2201, hosts[0].Port)
 	hosts = load("node ansible_user=deploy\n", "[web]\nnode ansible_user=node\n", "web")
 	require.Equal(t, "node", hosts[0].User)
 	hosts = load("node ansible_host=192.0.2.1 ansible_port=2201\n[ungrouped:vars]\nzone=none\n", "[web]\nnode ansible_user=deploy\n", "web")
@@ -347,4 +352,24 @@ func TestNullHostAndSecretsSurviveMerge(t *testing.T) {
 	require.Equal(t, "example", h.Password)
 	require.Equal(t, "example", h.ConnectionSecrets["ansible_password"])
 	require.NotContains(t, h.Vars, "ansible_password")
+}
+
+func TestNativeUngroupedEntries(t *testing.T) {
+	load := func(files map[string]string) *types.Host {
+		dir := t.TempDir()
+		writeFiles(t, dir, files)
+		inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
+		require.NoError(t, err)
+		return inv.Groups["web"].Hosts["node"]
+	}
+	h := load(map[string]string{
+		"a.yml": "groups:\n  ungrouped:\n    hosts:\n      node: {address: 192.0.2.1}\n",
+		"b.yml": "groups:\n  web:\n    hosts:\n      node: {address: node}\n",
+	})
+	require.Equal(t, "node", h.Address)
+	h = load(map[string]string{
+		"a.yml": "groups:\n  ungrouped:\n    hosts:\n      node: {label: x}\n  web:\n    hosts:\n      node: {user: deploy}\n",
+	})
+	require.Equal(t, "x", h.Vars["label"])
+	require.Equal(t, "deploy", h.User)
 }

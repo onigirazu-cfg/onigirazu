@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -426,7 +427,7 @@ func groupPriority(name string, group *types.Group) (int, error) {
 	if n, ok := v.(float32); ok {
 		v = float64(n)
 	}
-	if n, ok := v.(float64); ok && float64(int(n)) == n {
+	if n, ok := v.(float64); ok && n > -(1<<53) && n < 1<<53 && math.Trunc(n) == n {
 		return int(n), nil
 	}
 	priority, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
@@ -603,7 +604,7 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 
 // findHostInOtherGroups searches for a host with the given name in other groups
 func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, excludeGroup string) *types.Host {
-	for _, groupName := range slices.Sorted(maps.Keys(inventory.Groups)) {
+	for _, groupName := range groupOrder(inventory.Groups) {
 		group := inventory.Groups[groupName]
 		if groupName == excludeGroup {
 			continue
@@ -685,7 +686,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 				host.Name = hostName
 			}
 			if host.Address == "" {
-				host.Address = hostName
+				host.Address, host.AddressDefault = hostName, true
 			}
 			// Store original port value before setting default
 			if host.Vars == nil {

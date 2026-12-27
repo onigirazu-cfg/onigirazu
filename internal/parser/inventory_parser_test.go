@@ -1735,6 +1735,17 @@ func TestInventoryCornersLikeAnsible(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2202, inv.Groups["web"].Hosts["n2"].Port)
 
+	inv, err = p.parseIniInventory([]byte("[web]\nn ansible_port=2201\nn ansible_port='{{ p }}'\n"))
+	require.NoError(t, err)
+	require.Equal(t, 0, inv.Hosts[0].Vars["_original_port"])
+	require.Equal(t, "{{ p }}", inv.Hosts[0].Vars["ansible_port"])
+
+	p.preserveStructure = true
+	inv, err = p.parseYamlInventory([]byte("all:\nweb: {hosts: {node: {}}}\n"))
+	require.NoError(t, err)
+	require.NotContains(t, inv.Groups["all"].Children, "all")
+	p.preserveStructure = false
+
 	_, err = p.parseIniInventory([]byte("[db]\na\n[web:host]\nb\n"))
 	require.ErrorContains(t, err, "INI line 3")
 }

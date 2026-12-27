@@ -254,10 +254,10 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 	// no user: SSH connects as the local user, as Ansible does
 	host := &types.Host{
 		Name:    name,
-		Address: address,
-		Port:    port,
-		User:    user,
-		Vars:    make(map[string]interface{}),
+		Address: address, AddressDefault: name == address,
+		Port: port,
+		User: user,
+		Vars: make(map[string]interface{}),
 	}
 
 	return host
@@ -496,6 +496,7 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 		if err := yaml.Unmarshal(data, &raw); err != nil {
 			return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
 		}
+		delete(raw, "all") // an empty "all:" next to the groups
 		ansibleInv.All = map[string]interface{}{"children": raw}
 		top = nil
 	}
@@ -629,8 +630,8 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, to
 func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}) *types.Host {
 	host := &types.Host{
 		Name:    hostName,
-		Address: hostName,
-		Vars:    make(map[string]interface{}),
+		Address: hostName, AddressDefault: true,
+		Vars: make(map[string]interface{}),
 	}
 
 	if hostData == nil {
@@ -667,7 +668,7 @@ func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}
 		switch key {
 		case "ansible_host":
 			if v, ok := value.(string); ok {
-				host.Address = v
+				host.Address, host.AddressDefault = v, false
 			}
 		case "ansible_port":
 			switch v := value.(type) {
@@ -759,7 +760,7 @@ func (p *InventoryParser) parseTomlInventory(data []byte) (*types.Inventory, err
 			host.Port = 22
 		}
 		if host.Address == "" {
-			host.Address = name
+			host.Address, host.AddressDefault = name, true
 		}
 		if host.Vars == nil {
 			host.Vars = make(map[string]interface{})

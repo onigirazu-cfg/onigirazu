@@ -530,13 +530,7 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 
 	// Group membership accumulates, but a repeated entry still belongs
 	// to the last source that defined it in this group.
-	before := func(name string) map[string]*types.Host {
-		if g := msl.groupMap[name]; g != nil {
-			return maps.Clone(g.Hosts)
-		}
-		return nil
-	}
-	oldAll, oldUngrouped := before("all"), before("ungrouped")
+	oldAll, oldUngrouped := msl.implicitHosts(inv)
 	for name, group := range inv.Groups {
 		dst := msl.groupMap[name]
 		if dst == nil {

@@ -100,7 +100,7 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 	for _, name := range names {
 		h := hosts[name]
 		if h == nil {
-			h = &types.Host{Name: name, Address: name, Vars: map[string]any{}}
+			h = &types.Host{Name: name, Address: name, AddressDefault: true, Vars: map[string]any{}}
 			hosts[name] = h
 			*order = append(*order, name)
 		}
@@ -120,7 +120,7 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 			value := iniValue(key, text)
 			switch key {
 			case "ansible_host", "onigirazu_host":
-				h.Address = fmt.Sprint(value)
+				h.Address, h.AddressDefault = fmt.Sprint(value), false
 			case "ansible_port", "onigirazu_port":
 				delete(h.Vars, "ansible_port") // a later line replaces either spelling
 				delete(h.Vars, "onigirazu_port")
@@ -128,6 +128,7 @@ func addIniHosts(line string, group *types.Group, hosts map[string]*types.Host, 
 					h.Port = n
 					h.Vars[key] = n
 				} else {
+					h.Port = 0 // such as a template
 					h.Vars[key] = value
 				}
 			case "ansible_user", "onigirazu_user":

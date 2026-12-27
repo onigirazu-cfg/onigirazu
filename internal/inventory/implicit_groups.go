@@ -19,51 +19,70 @@ func groupOrder(groups map[string]*types.Group) []string {
 	return names
 }
 
-// settleImplicitGroups updates "all" and "ungrouped" after a source is merged.
-// oldAll and oldUngrouped are their entries from before the merge.
-func (msl *MultiSourceLoader) settleImplicitGroups(inv *types.Inventory, oldAll, oldUngrouped map[string]*types.Host) {
-	msl.settleUngrouped(inv, oldUngrouped)
-
-	// The source's own view of each host, from all of its groups.
-	incoming := map[string]*types.Host{}
-	first := map[string]*types.Host{}
-	for _, name := range groupOrder(inv.Groups) {
-		for host, entry := range inv.Groups[name].Hosts {
-			switch {
-			case entry == nil || entry == first[host]:
-			case first[host] == nil:
-				first[host], incoming[host] = entry, entry
-			default:
-				incoming[host] = msl.overlayHost(entry, incoming[host])
-			}
-		}
-	}
-	// Groups that only earlier sources gave the host still hold older settings.
-	stale := map[string]*types.Host{}
-	for _, name := range groupOrder(msl.groupMap) {
-		if name == "all" {
-			continue
-		}
-		for host, entry := range msl.groupMap[name].Hosts {
-			if entry == nil || stale[host] != nil || incoming[host] == nil {
-				continue
-			}
-			if g := inv.Groups[name]; g != nil {
-				if _, ok := g.Hosts[host]; ok {
-					continue
+// implicitHosts returns the entries "all" and "ungrouped" have for the hosts of
+// a source that is about to be merged.
+func (msl *MultiSourceLoader) implicitHosts(inv *types.Inventory) (all, ungrouped map[string]*types.Host) {
+	all, ungrouped = map[string]*types.Host{}, map[string]*types.Host{}
+	for _, group := range inv.Groups {
+		for host := range group.Hosts {
+			for name, entries := range map[string]map[string]*types.Host{"all": all, "ungrouped": ungrouped} {
+				if g := msl.groupMap[name]; g != nil {
+					if entry, ok := g.Hosts[host]; ok {
+						entries[host] = entry
+					}
 				}
 			}
-			stale[host] = entry
 		}
 	}
-	for host, later := range incoming {
+	return all, ungrouped
+}
+
+// settleImplicitGroups updates "all" and "ungrouped" after a source is merged.
+// A host leaves "ungrouped" once a source puts it in a group, and its entry in
+// "all" follows the order of the sources. oldAll and oldUngrouped come from
+// implicitHosts, before the merge.
+func (msl *MultiSourceLoader) settleImplicitGroups(inv *types.Inventory, oldAll, oldUngrouped map[string]*types.Host) {
+	hosts := map[string]bool{}
+	for _, group := range inv.Groups {
+		for host := range group.Hosts {
+			hosts[host] = true
+		}
+	}
+	order := groupOrder(msl.groupMap)
+	for host := range hosts {
+		msl.settleUngrouped(inv, host, oldUngrouped[host])
+
+		// The source's own view of the host from all of its groups, and the
+		// older settings in groups that only earlier sources gave the host.
+		var later, first, stale *types.Host
+		for _, name := range order {
+			entry, listed := sourceHost(inv, name, host)
+			switch {
+			case listed:
+				if !implicitGroup(name) {
+					entry = msl.groupMap[name].Hosts[host] // completed by settleUngrouped
+				}
+				if first == nil {
+					first, later = entry, entry
+				} else if entry != nil && entry != first {
+					later = msl.overlayHost(entry, later)
+				}
+			case name != "all":
+				if entry = msl.groupMap[name].Hosts[host]; entry != nil {
+					stale = msl.overlayHost(entry, stale)
+				}
+			}
+		}
+		if later == nil {
+			continue
+		}
 		earlier, listed := oldAll[host]
 		if earlier == nil {
-			earlier = stale[host]
-		} else if g := inv.Groups["all"]; g != nil && g.Hosts[host] != nil && stale[host] == nil {
-			continue // the source replaces its entry in "all"
+			earlier = stale
+		} else if entry, _ := sourceHost(inv, "all", host); entry != nil && stale == nil {
+			earlier = nil // the source replaces its entry in "all"
 		}
-		if earlier == nil && !listed {
+		if _, inAll := sourceHost(inv, "all", host); earlier == nil && !listed && !inAll {
 			continue
 		}
 		all := msl.groupMap["all"]
@@ -75,46 +94,54 @@ func (msl *MultiSourceLoader) settleImplicitGroups(inv *types.Inventory, oldAll,
 	}
 }
 
-// settleUngrouped takes a host out of "ungrouped" once a source puts it in a
-// group. The group's entry keeps the settings that only the old entry has.
-func (msl *MultiSourceLoader) settleUngrouped(inv *types.Inventory, oldUngrouped map[string]*types.Host) {
+func sourceHost(inv *types.Inventory, group, host string) (*types.Host, bool) {
+	g := inv.Groups[group]
+	if g == nil {
+		return nil, false
+	}
+	entry, ok := g.Hosts[host]
+	return entry, ok
+}
+
+// settleUngrouped takes a host out of "ungrouped" if it is in a group. The
+// group's entry keeps the settings that only the "ungrouped" one has.
+func (msl *MultiSourceLoader) settleUngrouped(inv *types.Inventory, host string, old *types.Host) {
 	ungrouped := msl.groupMap["ungrouped"]
 	if ungrouped == nil {
 		return
 	}
-	for host := range ungrouped.Hosts {
-		grouped, regrouped := false, false
-		for name, group := range msl.groupMap {
-			if _, ok := group.Hosts[host]; !ok || implicitGroup(name) {
-				continue
-			}
-			grouped = true
-			if g := inv.Groups[name]; g != nil {
-				if later, ok := g.Hosts[host]; ok {
-					regrouped = true
-					if old := oldUngrouped[host]; old != nil {
-						group.Hosts[host] = msl.overlayHost(old, later)
-					}
-				}
-			}
-		}
-		if !grouped {
-			continue
-		}
-		// The source lists a host of an existing group outside any group.
-		var later *types.Host
-		if g := inv.Groups["ungrouped"]; g != nil {
-			later = g.Hosts[host]
-		}
-		if later != nil && !regrouped {
-			for name, group := range msl.groupMap {
-				if earlier := group.Hosts[host]; earlier != nil && !implicitGroup(name) {
-					group.Hosts[host] = msl.overlayHost(earlier, later)
-				}
-			}
-		}
-		delete(ungrouped.Hosts, host)
+	if _, ok := ungrouped.Hosts[host]; !ok {
+		return
 	}
+	loose, _ := sourceHost(inv, "ungrouped", host)
+	groups := map[string]*types.Group{}
+	regrouped := false
+	for name, group := range msl.groupMap {
+		if _, ok := group.Hosts[host]; ok && !implicitGroup(name) {
+			groups[name] = group
+			_, listed := sourceHost(inv, name, host)
+			regrouped = regrouped || listed
+		}
+	}
+	if len(groups) == 0 {
+		return
+	}
+	for name, group := range groups {
+		entry := group.Hosts[host]
+		if _, listed := sourceHost(inv, name, host); listed {
+			if loose != nil && loose != entry {
+				entry = msl.overlayHost(loose, entry)
+			}
+			if old != nil {
+				entry = msl.overlayHost(old, entry)
+			}
+		} else if loose != nil && !regrouped {
+			// The source lists a host of an existing group outside any group.
+			entry = msl.overlayHost(entry, loose)
+		}
+		group.Hosts[host] = entry
+	}
+	delete(ungrouped.Hosts, host)
 }
 
 // hostFields are the connection fields with the variables that can set them.
@@ -161,11 +188,14 @@ func (msl *MultiSourceLoader) overlayHost(earlier, later *types.Host) *types.Hos
 	for i, f := range hostFields {
 		value := *f.field(later)
 		// The parsers put the host's name into an address nobody set.
-		noAddress := i == 0 && value == later.Name
+		noAddress := i == 0 && later.AddressDefault && value == later.Name
 		if setIn(later, f.vars) || (value != "" && !noAddress) {
 			drop(f.vars)
 		} else {
 			*f.field(&merged) = *f.field(earlier)
+			if i == 0 {
+				merged.AddressDefault = earlier.AddressDefault
+			}
 		}
 	}
 	if secrets == nil {
@@ -175,7 +205,7 @@ func (msl *MultiSourceLoader) overlayHost(earlier, later *types.Host) *types.Hos
 	}
 	merged.ConnectionSecrets = secrets
 	if merged.Address == "" {
-		merged.Address = later.Address
+		merged.Address, merged.AddressDefault = later.Address, later.AddressDefault
 	}
 	original, marked := later.Vars["_original_port"].(int)
 	defaultPort := marked && original == 0
