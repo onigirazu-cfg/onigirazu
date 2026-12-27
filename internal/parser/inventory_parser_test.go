@@ -1468,7 +1468,11 @@ func TestIniHostLines(t *testing.T) {
 		"h int=5 neg=-3 fl=1.5 t=True f=False low=true yes=yes none=None oct=0755": {"int": 5, "neg": -3, "fl": 1.5, "t": true, "f": false, "low": "true", "yes": "yes", "none": nil, "oct": "0755"},
 		`h dq="a b" sq='c d' list='[1, 2]' dict="{'k': 'v'}" empty= eq=a=b`:        {"dq": "a b", "sq": "c d", "list": []any{1, 2}, "dict": map[string]any{"k": "v"}, "empty": "", "eq": "a=b"},
 		`h cut=a#b`: {"cut": "a"}, `h kept='8#b' text="'1.10'" # note`: {"kept": "8#b", "text": "1.10"},
-		`h path=C:\new a=it's b=it's`: {"path": `C:\new`, "a": "it's", "b": "it's"}, `h open='x y`: {"open": "'x"},
+		`h path=C:\new a=it's b=it's`: {"path": `C:\new`, "a": "it's", "b": "it's"}, `h open='x y # k=v`: {"open": "'x"},
+		`h a="b c" list=['x#y',"z w"] open='x`: {"a": "b c", "list": []any{"x#y", "z w"}, "open": "'x"},
+		"h DB_PASSWORD=1.10 api_key_id=1.10 ansible_winrm_ca_trust_path=1.10 SSH_HOST_KEY_CHECKING=0.0": {
+			"DB_PASSWORD": "1.10", "api_key_id": "1.10", "ansible_winrm_ca_trust_path": "1.10", "SSH_HOST_KEY_CHECKING": "0.0"},
+		"h\u00a0nbsp=1": {"nbsp": 1},
 		`h ansible_ssh_common_args='-o ProxyCommand="ssh -W %h:%p bastion"'`: {"ansible_ssh_common_args": `-o ProxyCommand="ssh -W %h:%p bastion"`},
 		"h db_password=1.10 api_token=None api_user=007 insecure_ignore_host_key=1.0 ansible_ssh_host_key_checking=0.0": {
 			"db_password": "1.10", "api_token": "None", "api_user": "007", "insecure_ignore_host_key": "1.0", "ansible_ssh_host_key_checking": "0.0"},
@@ -1497,6 +1501,9 @@ func TestIniHostNamesAndPorts(t *testing.T) {
 		"https://api.example.com": {[]string{"https://api.example.com"}, 22},
 		"node:notaport":           {[]string{"node"}, 22},
 		"node[5:1]":               {[]string{"node[5:1]"}, 22},
+		"node:0":                  {[]string{"node"}, 0},
+		"node[1:2]:bad":           {[]string{"node1", "node2"}, 22},
+		"[2001:db8::[1:2]]:2200":  {[]string{"2001:db8::1", "2001:db8::2"}, 2200},
 	} {
 		var names []string
 		for _, h := range p.parseIniHostLine(spec, 1) {
@@ -1539,4 +1546,28 @@ func TestYamlHostRanges(t *testing.T) {
 	inv, err = p.parseJsonInventory([]byte(`{"web": {"hosts": ["n[1:2]"]}, "_meta": {"hostvars": {}}}`))
 	require.NoError(t, err)
 	require.Contains(t, inv.Groups["web"].Hosts, "n[1:2]", "names of a script are final")
+}
+
+func TestIniGroupNamesKept(t *testing.T) {
+	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web#blue]\nnode\n[web:children]\nweb#blue # note\n[192.0.2.10]\nbackend\n"))
+	require.NoError(t, err)
+	require.Contains(t, inv.Groups["web#blue"].Hosts, "node")
+	require.Equal(t, []string{"web#blue"}, inv.Groups["web"].Children)
+	require.Contains(t, inv.Groups["192.0.2.10"].Hosts, "backend")
+}
+
+func TestYamlRangeKeepsOwnConnection(t *testing.T) {
+	inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(`all:
+  hosts:
+    n1: {insecure_ignore_host_key: false, ansible_password: own, ansible_user: own, port: 2300}
+    'n[1:2]:2200': {ansible_ssh_host_key_checking: false, onigirazu_password: range, onigirazu_user: range}
+`))
+	require.NoError(t, err)
+	h := inv.Groups["ungrouped"].Hosts["n1"]
+	require.False(t, h.InsecureIgnoreHostKey)
+	require.Equal(t, "own", h.Password)
+	require.Equal(t, "own", h.User)
+	for _, name := range []string{"ansible_ssh_host_key_checking", "onigirazu_password", "onigirazu_user", "ansible_port"} {
+		require.NotContains(t, h.Vars, name)
+	}
 }

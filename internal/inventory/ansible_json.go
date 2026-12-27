@@ -99,7 +99,7 @@ func (m *Manager) AnsibleHostVars(name string) (map[string]interface{}, bool) {
 	if m.inventory == nil {
 		return nil, false
 	}
-	if host := m.findHostInOtherGroups(m.inventory, name, ""); host != nil {
+	if host := m.findHostInOtherGroups(m.inventory, name, "\x00"); host != nil {
 		return ansibleHostVars(m.hostView(host)), true
 	}
 	return nil, false

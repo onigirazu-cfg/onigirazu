@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -482,7 +483,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 		// them are merged, then it is parsed once
 		hosts := map[string]*types.Host{}
 		for _, name := range w.order {
-			if port := w.rangePorts[name]; port != 0 && w.raw[name]["ansible_port"] == nil && w.raw[name]["onigirazu_port"] == nil && w.raw[name]["ansible_ssh_port"] == nil {
+			if port := w.rangePorts[name]; port != 0 && !setsSame(w.raw[name], "ansible_port") {
 				w.raw[name]["ansible_port"] = port
 			}
 			var data interface{}
@@ -805,6 +806,28 @@ func (w *ansibleWalk) ordered(path string, m map[string]interface{}) []string {
 	return append(names, rest...)
 }
 
+// sameSetting groups the variables that set one connection setting.
+var sameSetting = [][]string{
+	{"ansible_host", "onigirazu_host", "address"},
+	{"ansible_port", "ansible_ssh_port", "onigirazu_port", "port"},
+	{"ansible_user", "ansible_ssh_user", "onigirazu_user", "user"},
+	{"ansible_password", "ansible_ssh_pass", "onigirazu_password", "password"},
+	{"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"},
+	{"ansible_ssh_private_key_file", "ansible_private_key_file", "onigirazu_ssh_private_key_file", "key_file"},
+	{"ansible_ssh_host_key_checking", "insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key"},
+}
+
+// setsSame tells whether vars set key, under this or another of its names.
+func setsSame(vars map[string]interface{}, key string) bool {
+	names := []string{key}
+	for _, group := range sameSetting {
+		if slices.Contains(group, key) {
+			names = group
+		}
+	}
+	return slices.ContainsFunc(names, func(name string) bool { _, set := vars[name]; return set })
+}
+
 // hostRange adds the hosts of a range. What a host of the same group sets under
 // its own name wins.
 func (w *ansibleWalk) hostRange(group string, names []string, port int, hostsData map[string]interface{}, data interface{}) {
@@ -819,7 +842,7 @@ func (w *ansibleWalk) hostRange(group string, names []string, port int, hostsDat
 		}
 		own, _ := hostsData[name].(map[string]interface{})
 		for k, v := range settings {
-			if _, set := own[k]; !set {
+			if !setsSame(own, k) {
 				w.raw[name][k] = v
 			}
 		}

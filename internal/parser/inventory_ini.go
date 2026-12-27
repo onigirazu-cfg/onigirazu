@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
@@ -14,59 +15,84 @@ import (
 )
 
 // iniWords splits a host line into words. Quotes group text at the start of a
-// word or of a value and are removed; elsewhere they and backslashes are
-// ordinary characters. An unquoted # starts a comment.
+// word or of a value and are removed; inside a list or dict they stay. Anywhere
+// else, or without a closing one, a quote is an ordinary character, and so is a
+// backslash. An unquoted # starts a comment.
 func iniWords(line string) []string {
 	var words []string
-	var word strings.Builder
-	var quote byte
-	started := false
-	for i := 0; i < len(line); i++ {
-		c := line[i]
+	var word []rune
+	var quote rune
+	keep, started, value := false, false, false
+	text := []rune(line)
+	for i := 0; i < len(text); i++ {
+		c := text[i]
 		if quote == 0 && c == '#' {
 			break
 		}
-		if quote == 0 && (c == ' ' || c == '\t' || c == '\r') {
+		if quote == 0 && unicode.IsSpace(c) {
 			if started {
-				words = append(words, word.String())
-				word.Reset()
-				started = false
+				words = append(words, string(word))
 			}
+			word, started, value = nil, false, false
 			continue
 		}
-		opens := !started || (strings.HasSuffix(word.String(), "=") && strings.Count(word.String(), "=") == 1)
+		var last rune
+		if len(word) > 0 {
+			last = word[len(word)-1]
+		}
+		opens := !started || (last == '=' && !value)
+		nested := value && strings.ContainsRune("[{(,:", last)
+		value = value || last == '='
 		started = true
 		switch {
-		case quote == '"' && c == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\'):
+		case quote == '"' && c == '\\' && i+1 < len(text) && (text[i+1] == '"' || text[i+1] == '\\'):
+			if keep {
+				word = append(word, c)
+			}
 			i++
-			word.WriteByte(line[i])
-		case quote == 0 && opens && (c == '\'' || c == '"'):
-			quote = c
-		case c == quote && quote != 0:
+			word = append(word, text[i])
+		case quote == 0 && (opens || nested) && (c == '\'' || c == '"') && slices.Contains(text[i+1:], c):
+			quote, keep = c, nested
+			if keep {
+				word = append(word, c)
+			}
+		case quote != 0 && c == quote:
 			quote = 0
+			if keep {
+				word = append(word, c)
+			}
 		default:
-			word.WriteByte(c)
+			word = append(word, c)
 		}
 	}
-	if quote != 0 { // an apostrophe in a plain value
-		return strings.Fields(line)
-	}
 	if started {
-		words = append(words, word.String())
+		words = append(words, string(word))
 	}
 	return words
+}
+
+// iniName drops the comment after a section header or a child group. A # inside
+// the name belongs to it.
+func iniName(line string) string {
+	for i, c := range line {
+		if c == '#' && i > 0 && (line[i-1] == ' ' || line[i-1] == '\t') {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return line
 }
 
 // Values that name a secret, a login, a file or an address are used as text:
 // 1.10 is a password, not the number 1.1. So are the switches of host key
 // checking, where 1.0 must not become the 1 that turns it off.
 func iniText(key string) bool {
-	for _, part := range []string{"pass", "secret", "token", "credential", "host_key"} {
+	key = strings.ToLower(key)
+	for _, part := range []string{"pass", "secret", "token", "credential", "key", "user", "login", "path"} {
 		if strings.Contains(key, part) {
 			return true
 		}
 	}
-	for _, end := range []string{"user", "username", "login", "key", "_file", "host", "address", "_args"} {
+	for _, end := range []string{"_file", "host", "address", "_args"} {
 		if strings.HasSuffix(key, end) {
 			return true
 		}
@@ -75,6 +101,9 @@ func iniText(key string) bool {
 }
 
 func iniValue(key, text string, comments bool) any {
+	if !comments && iniText(key) {
+		return text // the line is already unquoted
+	}
 	value, literal := expression.PythonLiteral(text, comments)
 	if str, ok := value.(string); literal && ok {
 		return str
@@ -103,15 +132,21 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) []*types.Ho
 	if errors.Is(err, errHostPort) {
 		name, text, _ := strings.Cut(spec, ":")
 		names = []string{name}
+		if hostRange.MatchString(spec) || strings.HasPrefix(spec, "[") {
+			i := strings.LastIndexByte(spec, ':')
+			text = spec[i+1:]
+			if names, _, err = expandHostPattern(spec[:i], true); err != nil {
+				names = []string{spec[:i]}
+			}
+		}
 		if _, err := fmt.Sscanf(text, "%d", &port); err != nil {
 			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, spec)
 			port = 22
 		}
 	} else if err != nil {
 		p.logger.Warn("Invalid host range in line %d: %v", lineNum, err)
-		names = []string{spec}
-	}
-	if port == 0 {
+		names, port = []string{spec}, 22
+	} else if port == 0 {
 		port = 22
 	}
 	hosts := make([]*types.Host, 0, len(names))
@@ -166,9 +201,8 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
-		header, _, _ := strings.Cut(line, "#")
-		header = strings.TrimSpace(header)
-		if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") && !hostRange.MatchString(header) && net.ParseIP(header[1:len(header)-1]) == nil {
+		header := iniName(line)
+		if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") && !hostRange.MatchString(header) && (net.ParseIP(header[1:len(header)-1]) == nil || !strings.Contains(header, ":")) {
 			name, kind, _ := strings.Cut(strings.Trim(header, "[]"), ":")
 			if !slices.Contains([]string{"", "hosts", "children", "vars"}, kind) {
 				p.logger.Warn("Unknown section type %q in line %d, reading it as hosts of %q", kind, lineNum, name)
@@ -182,8 +216,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		}
 		switch section {
 		case "children":
-			child, _, _ := strings.Cut(line, "#")
-			current.Children = append(current.Children, strings.TrimSpace(child))
+			current.Children = append(current.Children, iniName(line))
 		case "vars":
 			if key, value, ok := strings.Cut(line, "="); ok {
 				key = strings.TrimSpace(key)

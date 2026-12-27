@@ -89,6 +89,9 @@ func expandHostPattern(spec string, strictPort bool) ([]string, int, error) {
 	if strings.HasPrefix(spec, "[") && strings.HasSuffix(spec, "]") && net.ParseIP(spec[1:len(spec)-1]) != nil {
 		spec = spec[1 : len(spec)-1]
 	}
+	if plain := hostRange.ReplaceAllString(spec, ""); strings.HasPrefix(plain, "[") && strings.HasSuffix(plain, "]") && strings.Count(plain, ":") > 1 {
+		spec = spec[1 : len(spec)-1] // an IPv6 range in brackets
+	}
 	names, err := expandHostRange(spec)
 	return names, port, err
 }
