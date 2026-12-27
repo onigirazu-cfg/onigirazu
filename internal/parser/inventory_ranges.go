@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -9,6 +10,8 @@ import (
 )
 
 const asciiLetters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+var errHostPort = errors.New("invalid host port")
 
 var hostRange = regexp.MustCompile(`\[([0-9]+|[a-zA-Z])?:([0-9]+|[a-zA-Z])(:[0-9]+)?\]`)
 
@@ -80,7 +83,7 @@ func expandHostPattern(spec string, strictPort bool) ([]string, int, error) {
 		if err == nil && n > 0 {
 			port, spec = int(n), spec[:i]
 		} else if strictPort {
-			return nil, 0, fmt.Errorf("invalid host port")
+			return nil, 0, errHostPort
 		}
 	}
 	if strings.HasPrefix(spec, "[") && strings.HasSuffix(spec, "]") && net.ParseIP(spec[1:len(spec)-1]) != nil {

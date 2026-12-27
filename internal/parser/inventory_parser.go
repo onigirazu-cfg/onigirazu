@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,8 +123,15 @@ func (p *InventoryParser) autoDetectAndParse(data []byte, filePath string) (*typ
 		return inv, nil
 	}
 
-	// Keep INI syntax errors, including the line number.
-	return p.parseIniInventory(data)
+	// Try INI
+	if inv, err := p.parseIniInventory(data); err == nil {
+		p.logger.Debug("Successfully parsed as INI: %s", filePath)
+		return inv, nil
+	}
+
+	// Try simple list as fallback
+	p.logger.Debug("Falling back to simple list format for %s", filePath)
+	return p.parseSimpleList(data)
 }
 
 // isSimpleList checks if content looks like a simple list
@@ -383,11 +389,6 @@ func isAnsibleYaml(data []byte) bool {
 }
 
 // AnsibleYAML structures for parsing Ansible-format inventory
-type ansibleGroup struct {
-	name string
-	data map[string]interface{}
-}
-
 type ansibleYamlInventory struct {
 	All map[string]interface{} `yaml:"all"`
 }
@@ -400,26 +401,11 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 	}
 	var doc yaml.Node
 	order := map[string][]string{}
-	var top []ansibleGroup // the groups in document order, when all is one of them
 	if yaml.Unmarshal(data, &doc) == nil && len(doc.Content) > 0 {
-		if mappingValue(doc.Content[0], "all") != nil {
-			root := doc.Content[0]
-			for i := 0; i+1 < len(root.Content); i += 2 {
-				g := ansibleGroup{name: root.Content[i].Value}
-				if root.Content[i+1].Decode(&g.data) != nil {
-					continue
-				}
-				collectKeyOrder(g.name, root.Content[i+1], order, 0)
-				top = append(top, g)
-			}
+		if all := mappingValue(doc.Content[0], "all"); all != nil {
+			collectKeyOrder("all", all, order, 0)
 		} else {
-			root := doc.Content[0]
-			for i := 0; i+1 < len(root.Content); i += 2 {
-				collectKeyOrder(root.Content[i].Value, root.Content[i+1], order, 0)
-			}
-			// Without all, groups are read by name: that decides which
-			// settings win for a host in several groups.
-			maps.DeleteFunc(order, func(key string, _ []string) bool { return strings.HasSuffix(key, "/children") })
+			collectKeyOrder("all", doc.Content[0], order, 0)
 		}
 	}
 	if ansibleInv.All == nil {
@@ -428,11 +414,10 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 		if err := yaml.Unmarshal(data, &raw); err != nil {
 			return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
 		}
-		delete(raw, "all") // an empty "all:" next to the groups
 		ansibleInv.All = map[string]interface{}{"children": raw}
-		top = nil
+		order["all"] = append([]string{}, order["all"]...)
 	}
-	return p.parseAnsibleTreeOrdered(ansibleInv.All, top, order, false)
+	return p.parseAnsibleTreeOrdered(ansibleInv.All, order)
 }
 
 // collectKeyOrder records the document order of the hosts and children of
@@ -457,7 +442,7 @@ func collectKeyOrder(group string, n *yaml.Node, order map[string][]string, dept
 }
 
 func mappingValue(n *yaml.Node, key string) *yaml.Node {
-	if n == nil || n.Kind != yaml.MappingNode {
+	if n.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
@@ -476,13 +461,12 @@ func mappingKeys(n *yaml.Node) []string {
 	return keys
 }
 
-// parseAnsibleTree builds an inventory from the tree of a script's JSON, where
-// host names are final: no ranges and no port suffixes
+// parseAnsibleTree builds an inventory from the Ansible tree under "all"
 func (p *InventoryParser) parseAnsibleTree(all map[string]interface{}) (*types.Inventory, error) {
-	return p.parseAnsibleTreeOrdered(all, nil, nil, true)
+	return p.parseAnsibleTreeOrdered(all, nil)
 }
 
-func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, top []ansibleGroup, keyOrder map[string][]string, literalNames bool) (*types.Inventory, error) {
+func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, keyOrder map[string][]string) (*types.Inventory, error) {
 	inventory := &types.Inventory{
 		Groups: make(map[string]*types.Group),
 		Hosts:  make([]types.Host, 0),
@@ -491,30 +475,19 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, to
 	// The tree under "all": hosts may be defined in any group, groups nest
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
-	var w *ansibleWalk
 	if all != nil {
-		w = &ansibleWalk{literalNames: literalNames, inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
-		if top == nil {
-			top = []ansibleGroup{{name: "all", data: all}}
-		}
-		w.aliases, w.underAll = map[string]bool{}, map[string]bool{}
-		for _, g := range top {
-			w.collectAliases(g.data, 0)
-		}
-		for _, g := range top {
-			w.beside = g.name != "all"
-			w.group(g.name, g.data, 0)
-		}
-		if w.err != nil {
-			return nil, w.err
-		}
+		w := &ansibleWalk{rangePorts: map[string]int{}, inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w.group("all", all, 0)
 		// a host may be listed in several groups: its settings from all of
 		// them are merged, then it is parsed once
 		hosts := map[string]*types.Host{}
 		for _, name := range w.order {
-			data := w.raw[name]
-			if !hasPort(data) && w.suffixPorts[name] != 0 {
-				data["ansible_port"] = w.suffixPorts[name]
+			if port := w.rangePorts[name]; port != 0 && w.raw[name]["ansible_port"] == nil && w.raw[name]["onigirazu_port"] == nil && w.raw[name]["ansible_ssh_port"] == nil {
+				w.raw[name]["ansible_port"] = port
+			}
+			var data interface{}
+			if raw := w.raw[name]; len(raw) > 0 {
+				data = raw
 			}
 			if host := p.parseAnsibleHost(name, data); host != nil {
 				hosts[name] = host
@@ -555,20 +528,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, to
 		}
 	}
 
-	// A group next to all that only sets variables must not empty the group of
-	// an earlier source: merging replaces what is not nil.
-	for name, g := range inventory.Groups {
-		if name != "all" && w != nil && !w.underAll[name] {
-			if len(g.Hosts) == 0 {
-				g.Hosts = nil
-			}
-			if len(g.Children) == 0 {
-				g.Children = nil
-			}
-		}
-	}
-	// A source can define only group relationships, with hosts in other files.
-	if len(inventory.Hosts) == 0 && len(inventory.Groups) == 0 {
+	if len(inventory.Hosts) == 0 {
 		return nil, fmt.Errorf("no valid hosts found in Ansible inventory")
 	}
 
@@ -814,27 +774,22 @@ func (p *InventoryParser) ParseInventoryOrInline(ctx context.Context, inventoryP
 
 // ansibleWalk collects the hosts and groups of an Ansible YAML inventory
 type ansibleWalk struct {
-	aliases      map[string]bool // host keys that have an address of their own
-	underAll     map[string]bool // groups in the tree of all
-	beside       bool            // walking a group written next to all
-	literalNames bool
-	suffixPorts  map[string]int // defaults applied after merging settings from every group
-	err          error
-	inventory    *types.Inventory
-	raw          map[string]map[string]interface{} // host -> merged settings
-	members      map[string][]string               // group -> host names
-	order        []string                          // hosts as they first appear
+	rangePorts map[string]int // ports written after a range, for hosts that set none
+	inventory  *types.Inventory
+	raw        map[string]map[string]interface{} // host -> merged settings
+	members    map[string][]string               // group -> host names
+	order      []string                          // hosts as they first appear
 	// keyOrder: the order of the keys under "<group>/hosts" and
 	// "<group>/children" in the document; Ansible runs hosts in that order
 	keyOrder map[string][]string
 }
 
-// orderedKeys returns the keys of m in document order where it is known, the
+// ordered returns the keys of m in document order where it is known, the
 // rest sorted
-func orderedKeys[T any](order []string, m map[string]T) []string {
+func (w *ansibleWalk) ordered(path string, m map[string]interface{}) []string {
 	names := make([]string, 0, len(m))
 	seen := map[string]bool{}
-	for _, k := range order {
+	for _, k := range w.keyOrder[path] {
 		if _, ok := m[k]; ok && !seen[k] {
 			names = append(names, k)
 			seen[k] = true
@@ -850,21 +805,25 @@ func orderedKeys[T any](order []string, m map[string]T) []string {
 	return append(names, rest...)
 }
 
-func (w *ansibleWalk) collectAliases(data interface{}, depth int) {
-	m, ok := data.(map[string]interface{})
-	if !ok || depth > 32 {
-		return
-	}
-	hosts, _ := m["hosts"].(map[string]interface{})
-	for key, v := range hosts {
-		settings, _ := v.(map[string]interface{})
-		if (settings["ansible_host"] != nil || settings["onigirazu_host"] != nil) && !hostRange.MatchString(key) {
-			w.aliases[key] = true
+// hostRange adds the hosts of a range. What a host of the same group sets under
+// its own name wins.
+func (w *ansibleWalk) hostRange(group string, names []string, port int, hostsData map[string]interface{}, data interface{}) {
+	settings, _ := data.(map[string]interface{})
+	for _, name := range names {
+		if _, seen := w.raw[name]; !seen {
+			w.raw[name] = map[string]interface{}{}
+			w.order = append(w.order, name)
 		}
-	}
-	children, _ := m["children"].(map[string]interface{})
-	for _, child := range children {
-		w.collectAliases(child, depth+1)
+		if port != 0 {
+			w.rangePorts[name] = port
+		}
+		own, _ := hostsData[name].(map[string]interface{})
+		for k, v := range settings {
+			if _, set := own[k]; !set {
+				w.raw[name][k] = v
+			}
+		}
+		w.members[group] = append(w.members[group], name)
 	}
 }
 
@@ -874,45 +833,29 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 		group = &types.Group{Name: name, Hosts: map[string]*types.Host{}, Children: []string{}, Vars: map[string]interface{}{}}
 		w.inventory.Groups[name] = group
 	}
-	w.underAll[name] = w.underAll[name] || !w.beside
 	m, ok := data.(map[string]interface{})
 	if !ok || depth > 32 {
 		return group
 	}
 	if hostsData, ok := m["hosts"].(map[string]interface{}); ok {
-		for _, pattern := range orderedKeys(w.keyOrder[name+"/hosts"], hostsData) {
-			names, port := []string{pattern}, 0
-			if !w.literalNames {
-				var err error
-				if names, port, err = expandHostPattern(pattern, false); err != nil {
-					w.err = err
-					return group
-				}
-				// With its own address in any group the key is an alias, so several ports
-				// of one machine can stay separate hosts.
-				if port != 0 && w.aliases[pattern] {
-					names, port = []string{pattern}, 0
+		for _, hostName := range w.ordered(name+"/hosts", hostsData) {
+			// Host names of a script (no key order) are final.
+			if w.keyOrder != nil && hostRange.MatchString(hostName) {
+				if names, port, err := expandHostPattern(hostName, false); err == nil {
+					w.hostRange(name, names, port, hostsData, hostsData[hostName])
+					continue
 				}
 			}
-			for _, hostName := range names {
-				if _, seen := w.raw[hostName]; !seen {
-					w.raw[hostName] = map[string]interface{}{}
-					w.order = append(w.order, hostName)
-				}
-				explicit, _ := hostsData[hostName].(map[string]any)
-				if port != 0 && (w.suffixPorts[hostName] == 0 || !hostRange.MatchString(pattern)) {
-					w.suffixPorts[hostName] = port
-				}
-				if settings, ok := hostsData[pattern].(map[string]interface{}); ok {
-					for k, v := range settings {
-						if _, set := explicit[k]; pattern != hostName && set {
-							continue
-						}
-						w.raw[hostName][k] = v
-					}
-				}
-				w.members[name] = append(w.members[name], hostName)
+			if _, seen := w.raw[hostName]; !seen {
+				w.raw[hostName] = map[string]interface{}{}
+				w.order = append(w.order, hostName)
 			}
+			if settings, ok := hostsData[hostName].(map[string]interface{}); ok {
+				for k, v := range settings {
+					w.raw[hostName][k] = v
+				}
+			}
+			w.members[name] = appendUnique(w.members[name], hostName)
 		}
 	}
 	if vars, ok := m["vars"].(map[string]interface{}); ok {
@@ -922,7 +865,7 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 	}
 	switch children := m["children"].(type) {
 	case map[string]interface{}:
-		for _, childName := range orderedKeys(w.keyOrder[name+"/children"], children) {
+		for _, childName := range w.ordered(name+"/children", children) {
 			w.group(childName, children[childName], depth+1)
 			group.Children = appendUnique(group.Children, childName)
 		}

@@ -8,12 +8,13 @@ import (
 
 // PythonLiteral reads inventory data without evaluating expressions. Tuples
 // use the same representation as lists, as in Ansible's JSON output.
-func PythonLiteral(text string) (any, bool) {
+// With comments, text after an unquoted # is ignored.
+func PythonLiteral(text string, comments bool) (any, bool) {
 	p := literalReader{strings.TrimSpace(text)}
 	v, ok := p.value(0)
 	if ok && p.take(',') {
 		items := []any{v}
-		for p.rest != "" && p.rest[0] != '#' {
+		for p.rest != "" && (!comments || p.rest[0] != '#') {
 			item, valid := p.value(0)
 			if !valid {
 				return nil, false
@@ -25,7 +26,7 @@ func PythonLiteral(text string) (any, bool) {
 		}
 		v = items
 	}
-	return v, ok && (p.rest == "" || p.rest[0] == '#')
+	return v, ok && (p.rest == "" || (comments && p.rest[0] == '#'))
 }
 
 type literalReader struct{ rest string }

@@ -107,37 +107,29 @@ databases
 environment=production
 ```
 
-`[web:hosts]` and `[web]` both start a host section. Section headers can end with a
-comment, as in `[web:vars] # defaults`.
+`[web:hosts]` is the same as `[web]`. A section header can end with a comment, as in
+`[web:vars] # defaults`.
 
-Hosts before the first section are in the group `ungrouped`, as in Ansible. An unknown section type such as `[web:host]` is an error. A group may be empty (`[pending]`, or `pending: {hosts: }` in YAML).
+Python literals such as `5`, `True`, `None`, `[1, 2]` and `{'k': 'v'}` become typed values,
+as in Ansible. Other values such as `true`, `yes` and `0755` stay text. To keep `1.10` as
+text, write `release="'1.10'"` on a host line or `release='1.10'` in a `:vars` section.
+Passwords, secrets, tokens, user names, keys, file names, addresses and the switches of
+host key checking always stay text.
 
-As in Ansible, an unquoted `#` starts a comment on a host line, even inside a word.
-A backslash escapes the next character. Use single quotes to preserve either
-character, as in `label='a#b'` or `path='data\archive'`.
+On a host line, quotes around a value keep its spaces, as in `label='two words'`. An
+unquoted `#` starts a comment there, even inside a word, so quote a value that contains
+one: `ansible_password='a#b'`. In a `:vars` section the whole right side is the value; a
+comment is dropped only after a literal (`count=8 # note`).
 
-After quote removal, Python literals
-such as `5`, `True`, `None`, `"[1, 2]"` and `"{'k': 'v'}"` become typed values.
-Other values such as `true`, `yes` and `0755` stay strings. In a `[group:vars]`
-section the entire right side is read as one value. A comment after a literal
-is ignored (`count=8 # comment`), while `label=val # note` keeps `val # note`.
+Host names accept inclusive ranges, in INI and as host keys of Ansible YAML (quote the
+key there). `node[:2]` gives `node0`, `node1` and `node2`, and
+`n[01:03:2][a:b].example.com` gives `n01a`, `n01b`, `n03a` and `n03b` in that domain. A port
+after a range, as in `node[1:3]:2200`, applies to all its hosts. In YAML, settings under a
+host's own name win over the range in the same group. One pattern can give at most a
+million names. Host names from a dynamic inventory script are used as they are.
 
-A host inherits the group port unless it sets its own, including `ansible_port=22`
-or a suffix such as `node:2200`. User names, key paths and passwords stay strings.
-Within an INI file, repeated lines for a host update its settings by name, and the
-later line wins.
-
-INI host names and the host keys of Ansible YAML accept inclusive ranges. A missing numeric
-start defaults to zero. For example, `node[:2]` gives `node0`, `node1` and `node2`.
-Letter ranges require both endpoints. The pattern
-`n[01:03:2][a:b].example.com` expands to `n01a.example.com`, `n01b.example.com`,
-`n03a.example.com` and `n03b.example.com`. Quote range keys in YAML. A single pattern can
-expand to at most one million names. In INI and Ansible YAML, an explicit host's
-`ansible_port` takes precedence over a range's port suffix even across groups, in either order.
-YAML treats `node:blue` as a literal name. Only a numeric suffix from 1 through
-65535 sets a port, unless that key sets `ansible_host` or
-`onigirazu_host` in any group. Such a key stays a separate host name. INI rejects invalid port suffixes. Host names from a dynamic
-inventory script are always literal.
+Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
+empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
 ## Plain host list
 
@@ -397,12 +389,8 @@ so they win). They override variables written in the inventory itself.
   directories and `group_vars/`/`host_vars/` are skipped.
 
 For a host's effective variables, the engine applies `all` first, then its groups in
-ascending inheritance depth, then the host's own variables. At the same depth,
-groups with higher `ansible_group_priority` win. The default is 1. Ties go to the
-alphabetically later name. Set this integer in the inventory itself. For an invalid
-value, a warning names the group and the priority is 1. The loader
-ignores it in `group_vars` and keeps it out of host variables.
-
+ascending inheritance depth and name order, then the host's own variables. Later
+assignments win, so child groups override parents and host variables override groups.
 The loader can record each variable's last source path with the opt-in
 `MultiSourceLoader.TrackSources()`. After loading, `Sources()` returns host and group
 variable source maps, including `group_vars`/`host_vars` file paths and dynamic script

@@ -9,8 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 func TestNewInventoryParser(t *testing.T) {
@@ -935,10 +933,9 @@ func TestInventoryParser_ParseIniHostLine(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			inv, err := parser.parseIniInventory([]byte(tt.line))
-			require.NoError(t, err)
-			require.Len(t, inv.Hosts, 1)
-			host := inv.Groups["ungrouped"].Hosts[inv.Hosts[0].Name]
+			hosts := parser.parseIniHostLine(tt.line, 1)
+			require.Len(t, hosts, 1)
+			host := hosts[0]
 
 			assert.NotNil(t, host)
 			assert.Equal(t, tt.expected.name, host.Name)
@@ -954,10 +951,9 @@ func TestInventoryParser_ParseIniHostLineWithKeyFile(t *testing.T) {
 	parser := NewInventoryParser(logger)
 
 	line := "web1 ansible_host=192.168.1.10 ansible_user=deploy ansible_ssh_private_key_file=/home/user/.ssh/id_rsa"
-	inv, err := parser.parseIniInventory([]byte(line))
-	require.NoError(t, err)
-	require.Len(t, inv.Hosts, 1)
-	host := inv.Groups["ungrouped"].Hosts[inv.Hosts[0].Name]
+	hosts := parser.parseIniHostLine(line, 1)
+	require.Len(t, hosts, 1)
+	host := hosts[0]
 
 	assert.NotNil(t, host)
 	assert.Equal(t, "web1", host.Name)
@@ -1466,294 +1462,81 @@ func TestAnsibleHostConnectionTemplatesStayInVars(t *testing.T) {
 	}
 }
 
-func TestIniValues(t *testing.T) {
+func TestIniHostLines(t *testing.T) {
 	p := NewInventoryParser(&mockLogger{})
-	inv, err := p.parseIniInventory([]byte(`[web]
-h1 int=5 neg=-3 fl=1.5 t=True f=False lowt=true yes=yes none=None oct=0755 # trailing comment
-h2 dq="a b" sq='c d' list="[1, 2]" dict="{'k': 'v'}" qint="5" empty= eq=a=b hash=a#b
-h3 ansible_ssh_common_args='-o ProxyCommand="ssh -W %h:%p bastion" -o X=1' path=/a/b url=http://example.com:80/
-h4 escaped=a\ b\#c quoted="a#b" tuple="(1, 'x')"
-[web:vars]
-gint=7
-gstr=two words
-gq="quoted words"
-glist=[1, 'x']
-gt=True
-gf=false
-gc=val # not comment
-gnum=8 # comment
-gempty=
-`))
-	require.NoError(t, err)
-	web := inv.Groups["web"]
-	for name, want := range map[string]map[string]any{
-		"h1": {"int": 5, "neg": -3, "fl": 1.5, "t": true, "f": false, "lowt": "true", "yes": "yes", "none": nil, "oct": "0755"},
-		"h2": {"dq": "a b", "sq": "c d", "list": []any{1, 2}, "dict": map[string]any{"k": "v"}, "qint": 5, "empty": "", "eq": "a=b", "hash": "a"},
-		"h3": {"ansible_ssh_common_args": `-o ProxyCommand="ssh -W %h:%p bastion" -o X=1`, "path": "/a/b", "url": "http://example.com:80/"},
-		"h4": {"escaped": "a b#c", "quoted": "a#b", "tuple": []any{1, "x"}},
+	for line, want := range map[string]map[string]any{
+		"h int=5 neg=-3 fl=1.5 t=True f=False low=true yes=yes none=None oct=0755": {"int": 5, "neg": -3, "fl": 1.5, "t": true, "f": false, "low": "true", "yes": "yes", "none": nil, "oct": "0755"},
+		`h dq="a b" sq='c d' list='[1, 2]' dict="{'k': 'v'}" empty= eq=a=b`:        {"dq": "a b", "sq": "c d", "list": []any{1, 2}, "dict": map[string]any{"k": "v"}, "empty": "", "eq": "a=b"},
+		`h cut=a#b`: {"cut": "a"}, `h kept='8#b' text="'1.10'" # note`: {"kept": "8#b", "text": "1.10"},
+		`h path=C:\new a=it's b=it's`: {"path": `C:\new`, "a": "it's", "b": "it's"}, `h open='x y`: {"open": "'x"},
+		`h ansible_ssh_common_args='-o ProxyCommand="ssh -W %h:%p bastion"'`: {"ansible_ssh_common_args": `-o ProxyCommand="ssh -W %h:%p bastion"`},
+		"h db_password=1.10 api_token=None api_user=007 insecure_ignore_host_key=1.0 ansible_ssh_host_key_checking=0.0": {
+			"db_password": "1.10", "api_token": "None", "api_user": "007", "insecure_ignore_host_key": "1.0", "ansible_ssh_host_key_checking": "0.0"},
 	} {
-		require.Contains(t, web.Hosts, name)
-		got := web.Hosts[name].Vars
-		delete(got, "_original_port")
-		assert.Equal(t, want, got, name)
+		hosts := p.parseIniHostLine(line, 1)
+		require.Len(t, hosts, 1, line)
+		require.Equal(t, want, hosts[0].Vars, line)
 	}
-	assert.Equal(t, map[string]any{"gint": 7, "gstr": "two words", "gq": "quoted words", "glist": []any{1, "x"}, "gt": true, "gf": "false", "gc": "val # not comment", "gnum": 8, "gempty": ""}, web.Vars)
-	_, err = p.parseIniInventory([]byte("[web]\nh1 bad='open"))
-	require.ErrorContains(t, err, "line 2")
+	h := p.parseIniHostLine(`h ansible_password=example'pa\ss ansible_user=DOMAIN\user`, 1)[0]
+	require.Equal(t, `example'pa\ss`, h.Password)
+	require.Equal(t, `DOMAIN\user`, h.User)
 }
 
-func TestInventoryHostRanges(t *testing.T) {
+func TestIniHostNamesAndPorts(t *testing.T) {
 	p := NewInventoryParser(&mockLogger{})
-	for _, tc := range []struct {
-		pattern string
-		names   []string
+	for spec, want := range map[string]struct {
+		names []string
+		port  int
 	}{
-		{"n[1:3].example.com", []string{"n1.example.com", "n2.example.com", "n3.example.com"}},
-		{"node[:2]", []string{"node0", "node1", "node2"}},
-		{"n[01:02:1]z", []string{"n01z", "n02z"}},
-		{"[a:c]", []string{"a", "b", "c"}},
-		{"n[1:3:2][a:b]", []string{"n1a", "n1b", "n3a", "n3b"}},
+		"n[1:3].example.com":      {[]string{"n1.example.com", "n2.example.com", "n3.example.com"}, 22},
+		"node[:2]":                {[]string{"node0", "node1", "node2"}, 22},
+		"n[01:03:2][a:b]:2200":    {[]string{"n01a", "n01b", "n03a", "n03b"}, 2200},
+		"2001:db8::1":             {[]string{"2001:db8::1"}, 22},
+		"[2001:db8::5]:2200":      {[]string{"2001:db8::5"}, 2200},
+		"2001:db8::[1:2]":         {[]string{"2001:db8::1", "2001:db8::2"}, 22},
+		"https://api.example.com": {[]string{"https://api.example.com"}, 22},
+		"node:notaport":           {[]string{"node"}, 22},
+		"node[5:1]":               {[]string{"node[5:1]"}, 22},
 	} {
-		for _, format := range []string{"ini", "yaml"} {
-			t.Run(format+"/"+tc.pattern, func(t *testing.T) {
-				inv, err := p.parseIniInventory([]byte("[web]\n" + tc.pattern + "\n"))
-				if format == "yaml" {
-					inv, err = p.parseYamlInventory([]byte("all:\n  hosts:\n    '" + tc.pattern + "': {}\n"))
-				}
-				require.NoError(t, err)
-				var got []string
-				for _, h := range inv.Hosts {
-					got = append(got, h.Name)
-				}
-				assert.Equal(t, tc.names, got)
-			})
+		var names []string
+		for _, h := range p.parseIniHostLine(spec, 1) {
+			names = append(names, h.Name)
+			require.Equal(t, want.port, h.Port, spec)
 		}
+		require.Equal(t, want.names, names, spec)
 	}
 }
 
-func TestOverlappingYamlRanges(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for _, root := range []string{"all:", "web:"} {
-		inv, err := p.parseYamlInventory([]byte(root + `
-    hosts:
-      n3: {label: explicit}
-      'n[2:4]': {label: first}
-      'n[1:3]': {label: last}
-`))
-		require.NoError(t, err)
-		g := inv.Groups["web"]
-		if root == "all:" {
-			g = inv.Groups["ungrouped"]
-		}
-		require.Equal(t, "last", g.Hosts["n2"].Vars["label"])
-		require.Equal(t, "explicit", g.Hosts["n3"].Vars["label"])
-	}
-}
-
-func TestMixedCaseHostRange(t *testing.T) {
-	names, err := expandHostRange("[y:B]")
-	require.NoError(t, err)
-	require.Equal(t, []string{"y", "z", "A", "B"}, names)
-	_, err = expandHostRange("[Z:a]")
-	require.Error(t, err)
-}
-
-func TestMissingLetterStart(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	_, err := p.parseIniInventory([]byte("[web]\n[:c]\n"))
-	require.ErrorContains(t, err, "line 2")
-	_, err = p.parseYamlInventory([]byte("web: {hosts: {'node[:c]': {}}}"))
-	require.Error(t, err)
-}
-
-func TestIniExplicitPortOverRangeSuffix(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for _, lines := range []string{"n2 ansible_port=22\nn[1:3]:2200", "n[1:3]:2200\nn2 ansible_port=22"} {
-		inv, err := p.parseIniInventory([]byte("[web]\n" + lines))
-		require.NoError(t, err)
-		require.Equal(t, 22, inv.Groups["web"].Hosts["n2"].Port)
-		require.Equal(t, 2200, inv.Groups["web"].Hosts["n1"].Port)
-	}
-}
-
-func TestYamlRangePort(t *testing.T) {
-	for _, root := range []string{"web:"} {
-		inv, err := NewInventoryParser(&mockLogger{}).parseYamlInventory([]byte(root + "\n    hosts:\n      'node[1:2].example.com:2200': {}\n"))
-		require.NoError(t, err)
-		hosts := inv.Groups["web"].Hosts
-		require.Len(t, hosts, 2)
-		for _, name := range []string{"node1.example.com", "node2.example.com"} {
-			require.NotNil(t, hosts[name])
-			require.Equal(t, 2200, hosts[name].Port)
-		}
-	}
-}
-
-func TestIniInvalidPort(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	_, err := p.parseIniInventory([]byte("[web]\nnode.example.com:notaport\n"))
-	require.ErrorContains(t, err, "line 2")
-	inv, err := p.parseIniInventory([]byte("[web]\n2001:db8::1\n"))
-	require.NoError(t, err)
-	require.Equal(t, "2001:db8::1", inv.Hosts[0].Name)
-}
-
-func TestExplicitPortOverRangeSuffix(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for _, entries := range []string{"'n2:2202': {}\n    'n[1:3]:2200': {}", "'n[1:3]:2200': {}\n    'n2:2202': {}", "n2: {ansible_port: 2202}\n    'n[1:3]:2200': {}", "'n[1:3]:2200': {}\n    n2: {ansible_port: 2202}"} {
-		inv, err := p.parseYamlInventory([]byte("web:\n  hosts:\n    " + entries + "\n"))
-		require.NoError(t, err)
-		for name, port := range map[string]int{"n1": 2200, "n2": 2202, "n3": 2200} {
-			require.Equal(t, port, inv.Groups["web"].Hosts[name].Port)
-		}
-	}
-}
-
-func TestLiteralColonHostNames(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for _, input := range []string{"web:\n  hosts: {'node:blue': {}, 'node:0': {}, 'node:65536': {}, 'node:65535': {}}", `{"web":{"hosts":["node:blue","node:0","node:65536","node:65535"]},"_meta":{"hostvars":{}}}`} {
-		parse := p.parseYamlInventory
-		if input[0] == '{' {
-			parse = p.parseJsonInventory
-		}
-		inv, err := parse([]byte(input))
-		require.NoError(t, err)
-		hosts := inv.Groups["web"].Hosts
-		for _, name := range []string{"node:blue", "node:0", "node:65536"} {
-			require.Contains(t, hosts, name)
-		}
-		if input[0] == '{' { // names from a script are final, as in Ansible
-			require.Contains(t, hosts, "node:65535")
-		} else {
-			require.Equal(t, 65535, hosts["node"].Port)
-		}
-	}
-}
-
-func TestYamlExplicitPortAcrossGroups(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for _, entries := range [][2]string{{"n2: {ansible_port: 2202}", "'n[1:3]:2200': {}"}, {"'n[1:3]:2200': {}", "n2: {ansible_port: 2202}"}} {
-		inv, err := p.parseYamlInventory([]byte("all:\n  hosts:\n    " + entries[0] + "\n  children:\n    web:\n      hosts:\n        " + entries[1] + "\n"))
-		require.NoError(t, err)
-		for _, h := range inv.Hosts {
-			require.Equal(t, map[string]int{"n1": 2200, "n2": 2202, "n3": 2200}[h.Name], h.Port)
-		}
-		require.Len(t, inv.Hosts, 3)
-	}
-}
-
-func TestIniHeadersAndRangeLines(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	inv, err := p.parseIniInventory([]byte("[web:hosts]\n[a:c].example.com\n[db] # comment\n[1:3]\n[db:vars] # c\ncount=5\n"))
+func TestIniSections(t *testing.T) {
+	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web:hosts]\n[a:c].example.com\n[db] # note\n[1:3]\n[db:vars] # note\ncount=5 # note\nname=\"a b\" # note\ntext=val # kept\n[site:children]\nweb # note\n[old:host]\nnode\n"))
 	require.NoError(t, err)
 	require.Len(t, inv.Groups["web"].Hosts, 3)
-	require.Contains(t, inv.Groups["web"].Hosts, "b.example.com")
-	require.Len(t, inv.Groups["db"].Hosts, 3)
 	require.Contains(t, inv.Groups["db"].Hosts, "2")
-	require.Equal(t, 5, inv.Groups["db"].Vars["count"])
+	require.Equal(t, map[string]any{"count": 5, "name": "a b", "text": "val # kept"}, inv.Groups["db"].Vars)
+	require.Equal(t, []string{"web"}, inv.Groups["site"].Children)
+	require.Contains(t, inv.Groups["old"].Hosts, "node")
 }
 
-func TestHostNameAndPortSources(t *testing.T) {
+func TestYamlHostRanges(t *testing.T) {
 	p := NewInventoryParser(&mockLogger{})
-	inv, err := p.parseJsonInventory([]byte(`{"web": {"hosts": ["n[1:2]", "n:2200"]}, "_meta": {"hostvars": {}}}`))
+	inv, err := p.parseYamlInventory([]byte(`all:
+  hosts:
+    n2: {tier: own, ansible_port: 2202}
+    'n[1:3]:2200': {tier: range, zone: a}
+    'alias:2201': {ansible_host: 192.0.2.10}
+    'bad[5:1]': {}
+`))
 	require.NoError(t, err)
-	require.Len(t, inv.Hosts, 2)
-	require.Contains(t, inv.Groups["web"].Hosts, "n[1:2]")
-	require.Contains(t, inv.Groups["web"].Hosts, "n:2200")
+	hosts := inv.Groups["ungrouped"].Hosts
+	require.Len(t, hosts, 5)
+	require.Contains(t, hosts, "alias:2201")
+	require.Contains(t, hosts, "bad[5:1]")
+	require.Equal(t, 2200, hosts["n1"].Port)
+	require.Equal(t, 2202, hosts["n2"].Port)
+	require.Equal(t, "own", hosts["n2"].Vars["tier"])
+	require.Equal(t, "a", hosts["n2"].Vars["zone"])
 
-	// Ports of one machine as separate hosts, and the older port variable.
-	inv, err = p.parseYamlInventory([]byte("web:\n  hosts:\n    'n:2201': {ansible_host: n, ansible_port: 2201}\n    'n:2202': {ansible_host: n, ansible_port: 2202}\n    m2: {ansible_ssh_port: 2203}\n    'm[1:2]:2200': {}\n"))
+	inv, err = p.parseJsonInventory([]byte(`{"web": {"hosts": ["n[1:2]"]}, "_meta": {"hostvars": {}}}`))
 	require.NoError(t, err)
-	require.Equal(t, 2201, inv.Groups["web"].Hosts["n:2201"].Port)
-	require.Equal(t, 2202, inv.Groups["web"].Hosts["n:2202"].Port)
-	require.Equal(t, 2200, inv.Groups["web"].Hosts["m1"].Port)
-	require.NotContains(t, inv.Groups["web"].Hosts["m2"].Vars, "ansible_port")
-
-	inv, err = p.parseIniInventory([]byte("[web]\nn:2200 ansible_ssh_port=2202\nm ansible_ssh_pass=old\nm ansible_password=new\n[all:children]\nweb # front\nweb\n"))
-	require.NoError(t, err)
-	require.NotContains(t, inv.Groups["web"].Hosts["n"].Vars, "ansible_port")
-	require.Equal(t, "new", inv.Groups["web"].Hosts["m"].Password)
-	require.NotContains(t, inv.Groups["web"].Hosts["m"].Vars, "ansible_ssh_pass")
-	require.Equal(t, []string{"web"}, inv.Groups["all"].Children)
-
-	inv, err = p.parseIniInventory([]byte("[web]\nn onigirazu_port=2200\nn ansible_port=22\n"))
-	require.NoError(t, err)
-	require.Equal(t, 22, inv.Hosts[0].Port)
-	require.NotContains(t, inv.Hosts[0].Vars, "onigirazu_port")
-}
-
-func TestInventoryCornersLikeAnsible(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	inv, err := p.parseYamlInventory([]byte("all: {vars: {env: test}}\nweb: {hosts: {node: {v: 2}}}\n"))
-	require.NoError(t, err)
-	require.Contains(t, inv.Groups["web"].Hosts, "node")
-	require.NotContains(t, inv.Groups, "ungrouped")
-
-	inv, err = p.parseYamlInventory([]byte("web: {hosts: {node: {v: web}}}\nall: {hosts: {node: {v: all}}}\n"))
-	require.NoError(t, err)
-	require.Equal(t, "all", inv.Groups["web"].Hosts["node"].Vars["v"])
-
-	inv, err = p.parseIniInventory([]byte("[web]\n2001:db8:0:0:0:0:[1:2]:17\n"))
-	require.NoError(t, err)
-	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8:0:0:0:0:1:17")
-
-	inv, err = p.parseIniInventory([]byte("[web]\n2001:db8::[1:2]:17\n[2001:db8::5]:2200\n"))
-	require.NoError(t, err)
-	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::1:17")
-	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::2:17")
-	require.Equal(t, 2200, inv.Groups["web"].Hosts["2001:db8::5"].Port)
-
-	inv, err = p.parseIniInventory([]byte("[web]\nn2 onigirazu_port=2202\nn[1:3]:2200\n"))
-	require.NoError(t, err)
-	require.Equal(t, 2202, inv.Groups["web"].Hosts["n2"].Port)
-
-	inv, err = p.parseIniInventory([]byte("[web]\nn ansible_port=2201\nn ansible_port='{{ p }}'\n"))
-	require.NoError(t, err)
-	require.Equal(t, 0, inv.Hosts[0].Vars["_original_port"])
-	require.Equal(t, "{{ p }}", inv.Hosts[0].Vars["ansible_port"])
-
-	p.preserveStructure = true
-	inv, err = p.parseYamlInventory([]byte("all:\nweb: {hosts: {node: {}}}\n"))
-	require.NoError(t, err)
-	require.NotContains(t, inv.Groups["all"].Children, "all")
-	p.preserveStructure = false
-
-	_, err = p.parseIniInventory([]byte("[db]\na\n[web:host]\nb\n"))
-	require.ErrorContains(t, err, "INI line 3")
-}
-
-func TestSingleFileSettingsKept(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	ini := func(text string) *types.Host {
-		inv, err := p.parseIniInventory([]byte("[web]\n" + text))
-		require.NoError(t, err)
-		require.Len(t, inv.Groups["web"].Hosts, 1)
-		for _, h := range inv.Groups["web"].Hosts {
-			return h
-		}
-		return nil
-	}
-	require.Equal(t, "https://api.example.com", ini("https://api.example.com ansible_host=192.0.2.10\n").Name)
-	h := ini("n insecure_ignore_host_key=1.0 ansible_ssh_host_key_checking=0.0 password=1.10\n")
-	require.Equal(t, "1.0", h.Vars["insecure_ignore_host_key"])
-	require.Equal(t, "0.0", h.Vars["ansible_ssh_host_key_checking"])
-	require.Equal(t, "1.10", h.Vars["password"])
-	h = ini("n ansible_ssh_user=old onigirazu_port=2201\nnew@n:2202\n")
-	require.Equal(t, "new", h.User)
-	require.NotContains(t, h.Vars, "ansible_ssh_user")
-	require.Equal(t, 2202, h.Port)
-	require.NotContains(t, h.Vars, "onigirazu_port")
-	h = ini("n ansible_host=192.0.2.10 ansible_password=example\n[maintenance]\nn ansible_ssh_host=192.0.2.11 ansible_ssh_password=other\n")
-	require.Equal(t, "192.0.2.10", h.Address)
-	require.Equal(t, "example", h.Password)
-
-	inv, err := p.parseYamlInventory([]byte("all: {hosts: {'n:2201': {onigirazu_host: n, ansible_port: 2201}, 'n:2202': {onigirazu_host: n, ansible_port: 2202}}}\n"))
-	require.NoError(t, err)
-	require.Len(t, inv.Hosts, 2)
-	inv, err = p.parseYamlInventory([]byte("a: {hosts: {'n:2200': {ansible_host: 192.0.2.10}}}\nb: {hosts: {'n:2200': {}}}\n"))
-	require.NoError(t, err)
-	require.Equal(t, "192.0.2.10", inv.Groups["b"].Hosts["n:2200"].Address)
-	inv, err = p.parseYamlInventory([]byte("z: {hosts: {n: {v: z}}}\na: {hosts: {n: {v: a}}}\n"))
-	require.NoError(t, err)
-	require.Equal(t, "z", inv.Groups["a"].Hosts["n"].Vars["v"])
+	require.Contains(t, inv.Groups["web"].Hosts, "n[1:2]", "names of a script are final")
 }

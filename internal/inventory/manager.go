@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -35,10 +34,9 @@ type Manager struct {
 
 	// Each group's own variables and parents, taken before inheritance
 	// merges hosts into parent groups; host variables are resolved from these
-	groupVars       map[string]map[string]interface{}
-	groupParents    map[string][]string
-	groupPriorities map[string]int
-	runtimeVars     map[string]RuntimeValues
+	groupVars    map[string]map[string]interface{}
+	groupParents map[string][]string
+	runtimeVars  map[string]RuntimeValues
 	// connection variables given with -e: they win over the inventory
 	connOverrides    map[string]interface{}
 	literalOverrides map[string]bool
@@ -418,129 +416,43 @@ func (m *Manager) ValidateConnectivity(ctx context.Context, hosts []types.Host, 
 	return results
 }
 
-// groupOrder lists the group names sorted, "all" first.
-func groupOrder(groups map[string]*types.Group) []string {
-	names := slices.Sorted(maps.Keys(groups))
-	if i := slices.Index(names, "all"); i > 0 {
-		names = slices.Insert(slices.Delete(names, i, i+1), 0, "all")
-	}
-	return names
-}
-
-func groupPriority(name string, group *types.Group) (int, error) {
-	v, ok := group.Vars["ansible_group_priority"]
-	if !ok {
-		return 1, nil
-	}
-	// JSON numbers may print in scientific notation even for whole values.
-	if n, ok := v.(float32); ok {
-		v = float64(n)
-	}
-	if n, ok := v.(float64); ok && n > -(1<<53) && n < 1<<53 && math.Trunc(n) == n {
-		return int(n), nil
-	}
-	priority, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
-	if err != nil {
-		return 0, fmt.Errorf("group %q: ansible_group_priority must be an integer", name)
-	}
-	return priority, nil
-}
-
-func (m *Manager) indexGroups(inventory *types.Inventory, copyVars bool) {
+// processInventory processes and validates inventory
+func (m *Manager) processInventory(inventory *types.Inventory) error {
 	m.groupVars = make(map[string]map[string]interface{}, len(inventory.Groups))
-	m.groupPriorities = make(map[string]int, len(inventory.Groups))
 	m.groupParents = make(map[string][]string)
 	for name, group := range inventory.Groups {
-		priority, err := groupPriority(name, group)
-		if err != nil {
-			if m.logger != nil {
-				m.logger.Warn("%v; using default priority", err)
-			}
-			priority = 1
-		}
-		m.groupPriorities[name] = priority
-		own := group.Vars
-		if _, set := own["ansible_group_priority"]; copyVars || set {
-			own = maps.Clone(own)
-			delete(own, "ansible_group_priority")
+		own := make(map[string]interface{}, len(group.Vars))
+		for k, v := range group.Vars {
+			own[k] = v
 		}
 		m.groupVars[name] = own
 		for _, child := range group.Children {
 			m.groupParents[child] = append(m.groupParents[child], name)
 		}
 	}
-}
 
-// processInventory processes and validates inventory
-func (m *Manager) processInventory(inventory *types.Inventory) error {
-	m.indexGroups(inventory, true)
 	// Resolve group inheritance
 	if err := m.resolveGroupInheritance(inventory); err != nil {
 		return fmt.Errorf("failed to resolve group inheritance: %w", err)
 	}
 
-	// A group_vars file can introduce all after parsing the inventory.
-	if all := inventory.Groups["all"]; all != nil {
-		if all.Hosts == nil {
-			all.Hosts = map[string]*types.Host{}
-		}
-		for _, groupName := range slices.Sorted(maps.Keys(inventory.Groups)) {
-			g := inventory.Groups[groupName]
-			for name, h := range g.Hosts {
-				if all.Hosts[name] == nil {
-					all.Hosts[name] = h
-				}
-			}
-		}
-	}
 	// Validate host connectivity information
 	if err := m.validateHosts(inventory); err != nil {
 		return fmt.Errorf("host validation failed: %w", err)
 	}
 
+	// Process group variables
 	m.processGroupVariables(inventory)
 
 	return nil
 }
 
-// checkGroupCycles reports a group that is its own descendant. Missing children are handled
-// separately by the manager according to its lenient setting.
-func checkGroupCycles(groups map[string]*types.Group) error {
-	active := make(map[string]int)
-	done := make(map[string]bool)
-	var path []string
-	var visit func(string) error
-	visit = func(name string) error {
-		if i, ok := active[name]; ok {
-			return fmt.Errorf("inventory group cycle: %s -> %s", strings.Join(path[i:], " -> "), name)
-		}
-		if done[name] || groups[name] == nil {
-			return nil
-		}
-		active[name] = len(path)
-		path = append(path, name)
-		for _, child := range groups[name].Children {
-			if err := visit(child); err != nil {
-				return err
-			}
-		}
-		path = path[:len(path)-1]
-		delete(active, name)
-		done[name] = true
-		return nil
-	}
-	for _, name := range slices.Sorted(maps.Keys(groups)) {
-		if err := visit(name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // resolveGroupInheritance resolves parent-child relationships between groups
 func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
-	if err := checkGroupCycles(inventory.Groups); err != nil {
-		return err
+	// Build dependency graph
+	dependencies := make(map[string][]string)
+	for groupName, group := range inventory.Groups {
+		dependencies[groupName] = group.Children
 	}
 
 	// Resolve inheritance using topological sort
@@ -619,6 +531,15 @@ func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, ex
 	return found
 }
 
+// groupOrder lists the group names sorted, "all" first.
+func groupOrder(groups map[string]*types.Group) []string {
+	names := slices.Sorted(maps.Keys(groups))
+	if i := slices.Index(names, "all"); i > 0 {
+		names = slices.Insert(slices.Delete(names, i, i+1), 0, "all")
+	}
+	return names
+}
+
 // validateHosts validates host configuration
 func (m *Manager) validateHosts(inventory *types.Inventory) error {
 	for groupName, group := range inventory.Groups {
@@ -653,6 +574,10 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 			if host.Vars == nil {
 				host.Vars = make(map[string]interface{})
 			}
+
+			// Debug: log what we have in Vars
+			m.logger.Debug("Host '%s' in group '%s': Vars=%+v, User=%s, Address=%s",
+				hostName, groupName, host.Vars, host.User, host.Address)
 
 			// Process Onigirazu-style variables from host.Vars
 			if onigirazuHost, ok := host.Vars["onigirazu_host"].(string); ok && onigirazuHost != "" && !strings.Contains(onigirazuHost, "{{") && !strings.Contains(onigirazuHost, "{%") {
@@ -779,7 +704,7 @@ func (m *Manager) getGroupHosts(group *types.Group, groupName string) []types.Ho
 
 // hostView returns a copy of a host with the variables of every group it
 // belongs to: "all" first, then parent groups before their children (by
-// depth, priority, then name), and the host's own variables over all of them. The same
+// depth, then name), and the host's own variables over all of them. The same
 // host gets the same variables whichever pattern selected it.
 func (m *Manager) hostView(host *types.Host) types.Host {
 	groups := m.orderedHostGroups(host.Name)
@@ -798,18 +723,6 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	}
 	for k, v := range host.Vars {
 		hostCopy.Vars[k] = v
-	}
-
-	// The port of an INI host is no variable, so one of its groups would win.
-	ports := []string{"onigirazu_port", "ansible_port", "ansible_ssh_port"}
-	has := func(vars map[string]interface{}) func(string) bool {
-		return func(name string) bool { return vars[name] != nil }
-	}
-	if host.ExplicitPort && slices.ContainsFunc(ports, has(merged)) && !slices.ContainsFunc(ports, has(host.Vars)) {
-		for _, name := range ports {
-			delete(hostCopy.Vars, name)
-		}
-		hostCopy.Vars["ansible_port"] = host.Port
 	}
 
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
@@ -872,19 +785,10 @@ func (m *Manager) orderedHostGroups(hostName string) []string {
 		depth[g] = d
 		return d
 	}
-	priority := func(group string) int {
-		if n, ok := m.groupPriorities[group]; ok {
-			return n
-		}
-		return 1 // Groups created during a play have no inventory priority.
-	}
 	sort.Slice(groups, func(i, j int) bool {
 		di, dj := depthOf(groups[i], 0), depthOf(groups[j], 0)
 		if di != dj {
 			return di < dj
-		}
-		if a, b := priority(groups[i]), priority(groups[j]); a != b {
-			return a < b
 		}
 		return groups[i] < groups[j]
 	})
@@ -1257,19 +1161,13 @@ func (m *Manager) GetAllHostsInGroup(groupName string) ([]string, error) {
 		return nil, fmt.Errorf("no inventory loaded")
 	}
 
-	hostSet := make(map[string]bool)
-	if group, exists := m.inventory.Groups[groupName]; exists {
-		m.collectHostsRecursive(group, hostSet)
-	} else if groupName == "all" {
-		// Parsers can omit the implicit all group.
-		for _, group := range m.inventory.Groups {
-			for name := range group.Hosts {
-				hostSet[name] = true
-			}
-		}
-	} else {
+	group, exists := m.inventory.Groups[groupName]
+	if !exists {
 		return nil, fmt.Errorf("group '%s' not found", groupName)
 	}
+
+	hostSet := make(map[string]bool)
+	m.collectHostsRecursive(group, hostSet)
 
 	hosts := make([]string, 0, len(hostSet))
 	for hostName := range hostSet {

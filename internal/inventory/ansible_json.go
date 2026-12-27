@@ -27,7 +27,11 @@ func (m *Manager) AnsibleList() map[string]interface{} {
 	}
 	grouped := map[string]bool{}
 	var top []string
-	names := groupOrder(m.inventory.Groups)
+	names := make([]string, 0, len(m.inventory.Groups))
+	for name := range m.inventory.Groups {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	for _, name := range names {
 		if name == "all" || name == "ungrouped" {
 			continue
@@ -65,7 +69,7 @@ func (m *Manager) AnsibleList() map[string]interface{} {
 	}
 	var ungrouped []string
 	seen := map[string]bool{}
-	for _, group := range names {
+	for _, group := range groupOrder(m.inventory.Groups) {
 		for name, host := range m.inventory.Groups[group].Hosts {
 			if seen[name] {
 				continue
@@ -121,10 +125,7 @@ func ansibleHostVars(h types.Host) map[string]interface{} {
 	if h.KeyFile != "" {
 		vars["ansible_ssh_private_key_file"] = h.KeyFile
 	}
-	// Group credentials can reach the host view under any connection alias.
-	for _, key := range []string{"password", "become_password", "ansible_password", "ansible_ssh_pass", "ansible_ssh_password", "onigirazu_password",
-		"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"} {
-		delete(vars, key)
-	}
+	delete(vars, "ansible_password")
+	delete(vars, "ansible_become_password") // secrets stay out of listings
 	return vars
 }
