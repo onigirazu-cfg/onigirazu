@@ -518,15 +518,27 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 
 // findHostInOtherGroups searches for a host with the given name in other groups
 func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, excludeGroup string) *types.Host {
-	for groupName, group := range inventory.Groups {
-		if groupName == excludeGroup {
+	var found *types.Host
+	var from string
+	for name, group := range inventory.Groups {
+		if name == excludeGroup || (found != nil && (name == "all" || (from != "all" && name > from))) {
 			continue
 		}
-		if host, exists := group.Hosts[hostName]; exists && host != nil {
-			return host
+		if host := group.Hosts[hostName]; host != nil {
+			found, from = host, name
 		}
 	}
-	return nil
+	return found
+}
+
+// groupOrder lists the group names sorted, "all" last: its entry of a host is
+// often the bare one.
+func groupOrder(groups map[string]*types.Group) []string {
+	names := slices.Sorted(maps.Keys(groups))
+	if i := slices.Index(names, "all"); i >= 0 {
+		names = append(slices.Delete(names, i, i+1), "all")
+	}
+	return names
 }
 
 // validateHosts validates host configuration
@@ -659,8 +671,8 @@ func (m *Manager) getAllHosts() []types.Host {
 	hosts := make([]types.Host, 0, n)
 	seen := make(map[string]bool, n)
 
-	for _, group := range m.inventory.Groups {
-		for _, host := range group.Hosts {
+	for _, name := range groupOrder(m.inventory.Groups) {
+		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] {
 				hosts = append(hosts, m.hostView(host))
 				seen[host.Name] = true
@@ -867,8 +879,8 @@ func (m *Manager) getHostsByPattern(pattern string) []types.Host {
 	hosts := make([]types.Host, 0)
 	seen := make(map[string]bool)
 
-	for _, group := range m.inventory.Groups {
-		for _, host := range group.Hosts {
+	for _, name := range groupOrder(m.inventory.Groups) {
+		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] && m.matchPattern(host.Name, pattern) {
 				hosts = append(hosts, m.hostView(host))
 				seen[host.Name] = true
