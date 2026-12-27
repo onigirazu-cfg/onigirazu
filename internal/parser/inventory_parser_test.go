@@ -1717,6 +1717,14 @@ func TestInventoryCornersLikeAnsible(t *testing.T) {
 	require.Contains(t, inv.Groups["web"].Hosts, "node")
 	require.NotContains(t, inv.Groups, "ungrouped")
 
+	inv, err = p.parseYamlInventory([]byte("web: {hosts: {node: {v: web}}}\nall: {hosts: {node: {v: all}}}\n"))
+	require.NoError(t, err)
+	require.Equal(t, "all", inv.Groups["web"].Hosts["node"].Vars["v"])
+
+	inv, err = p.parseIniInventory([]byte("[web]\n2001:db8:0:0:0:0:[1:2]:17\n"))
+	require.NoError(t, err)
+	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8:0:0:0:0:1:17")
+
 	inv, err = p.parseIniInventory([]byte("[web]\n2001:db8::[1:2]:17\n[2001:db8::5]:2200\n"))
 	require.NoError(t, err)
 	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::1:17")

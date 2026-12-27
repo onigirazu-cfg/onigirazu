@@ -288,7 +288,32 @@ func TestLaterSourceDecidesAllAndUngrouped(t *testing.T) {
 	hosts := load("[all]\nnode ansible_host=192.0.2.1\n", "[all:vars]\nx=1\n[web]\nnode ansible_host=192.0.2.2\n", "all")
 	require.Len(t, hosts, 1)
 	require.Equal(t, "192.0.2.2", hosts[0].Address)
+	hosts = load("[all]\nnode ansible_host=192.0.2.1 label=x\n", "[web]\nnode ansible_host=192.0.2.2\n", "all")
+	require.Len(t, hosts, 1)
+	require.Equal(t, "192.0.2.2", hosts[0].Address)
+	require.Equal(t, "x", hosts[0].Vars["label"])
+	hosts = load("node ansible_host=192.0.2.1 ansible_port=2201\n[ungrouped:vars]\nzone=none\n", "[web]\nnode ansible_user=deploy\n", "web")
+	require.Equal(t, "192.0.2.1", hosts[0].Address)
+	require.Equal(t, 2201, hosts[0].Port)
+	require.Equal(t, "deploy", hosts[0].User)
+	require.NotContains(t, hosts[0].Vars, "zone")
+	require.Equal(t, []string{"web"}, hosts[0].Vars["group_names"])
+	hosts = load("[web]\nnode ansible_host=192.0.2.1\n", "node ansible_host=192.0.2.2\n", "web")
+	require.Equal(t, "192.0.2.2", hosts[0].Address)
 	hosts = load("node label=x\n", "other\n[web]\nnode\n", "ungrouped")
 	require.Len(t, hosts, 1)
 	require.Equal(t, "other", hosts[0].Name)
+}
+
+func TestHostKeyCheckComesFromLaterGroup(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.yml": "groups:\n  ungrouped:\n    hosts:\n      node: {insecure_ignore_host_key: true, user: deploy}\n",
+		"b.yml": "groups:\n  web:\n    hosts:\n      node: {insecure_ignore_host_key: false}\n",
+	})
+	inv, err := provenanceLoader().LoadFromMultipleSources(t.Context(), []string{dir})
+	require.NoError(t, err)
+	h := inv.Groups["web"].Hosts["node"]
+	require.False(t, h.InsecureIgnoreHostKey)
+	require.Equal(t, "deploy", h.User)
 }

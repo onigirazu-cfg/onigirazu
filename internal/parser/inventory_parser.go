@@ -470,18 +470,17 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 	}
 	var doc yaml.Node
 	order := map[string][]string{}
-	var siblings []ansibleGroup // top-level groups written next to all
+	var top []ansibleGroup // the groups in document order, when all is one of them
 	if yaml.Unmarshal(data, &doc) == nil && len(doc.Content) > 0 {
-		if all := mappingValue(doc.Content[0], "all"); all != nil {
-			collectKeyOrder("all", all, order, 0)
+		if mappingValue(doc.Content[0], "all") != nil {
 			root := doc.Content[0]
 			for i := 0; i+1 < len(root.Content); i += 2 {
 				g := ansibleGroup{name: root.Content[i].Value}
-				if g.name == "all" || root.Content[i+1].Decode(&g.data) != nil {
+				if root.Content[i+1].Decode(&g.data) != nil {
 					continue
 				}
 				collectKeyOrder(g.name, root.Content[i+1], order, 0)
-				siblings = append(siblings, g)
+				top = append(top, g)
 			}
 		} else {
 			root := doc.Content[0]
@@ -498,9 +497,9 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 			return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
 		}
 		ansibleInv.All = map[string]interface{}{"children": raw}
-		siblings = nil
+		top = nil
 	}
-	return p.parseAnsibleTreeOrdered(ansibleInv.All, siblings, order, false)
+	return p.parseAnsibleTreeOrdered(ansibleInv.All, top, order, false)
 }
 
 // collectKeyOrder records the document order of the hosts and children of
@@ -550,7 +549,7 @@ func (p *InventoryParser) parseAnsibleTree(all map[string]interface{}) (*types.I
 	return p.parseAnsibleTreeOrdered(all, nil, nil, true)
 }
 
-func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, siblings []ansibleGroup, keyOrder map[string][]string, literalNames bool) (*types.Inventory, error) {
+func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, top []ansibleGroup, keyOrder map[string][]string, literalNames bool) (*types.Inventory, error) {
 	inventory := &types.Inventory{
 		Groups: make(map[string]*types.Group),
 		Hosts:  make([]types.Host, 0),
@@ -561,9 +560,11 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, si
 	// host belongs to "all"
 	if all != nil {
 		w := &ansibleWalk{literalNames: literalNames, inventory: inventory, suffixPorts: map[string]int{}, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
-		w.group("all", all, 0)
-		for _, g := range siblings {
-			w.group(g.name, g.data, 1)
+		if top == nil {
+			top = []ansibleGroup{{name: "all", data: all}}
+		}
+		for _, g := range top {
+			w.group(g.name, g.data, 0)
 		}
 		if w.err != nil {
 			return nil, w.err

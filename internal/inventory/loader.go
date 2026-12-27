@@ -530,6 +530,13 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 
 	// Group membership accumulates, but a repeated entry still belongs
 	// to the last source that defined it in this group.
+	before := func(name string) map[string]*types.Host {
+		if g := msl.groupMap[name]; g != nil {
+			return maps.Clone(g.Hosts)
+		}
+		return nil
+	}
+	oldAll, oldUngrouped := before("all"), before("ungrouped")
 	for name, group := range inv.Groups {
 		dst := msl.groupMap[name]
 		if dst == nil {
@@ -538,18 +545,6 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 				dst.Variables = dst.Vars
 			}
 			msl.groupMap[name] = dst
-		}
-		if name == "all" {
-			// An entry kept from an earlier source must not hide newer settings
-			// that this source gives the host in another group.
-			for key := range dst.Hosts {
-				for _, other := range slices.Sorted(maps.Keys(inv.Groups)) {
-					if h := inv.Groups[other].Hosts[key]; h != nil && group.Hosts[key] == nil {
-						dst.Hosts[key] = h
-						break
-					}
-				}
-			}
 		}
 		maps.Copy(dst.Hosts, group.Hosts)
 		vars := group.Vars
@@ -565,6 +560,7 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			}
 		}
 	}
+	msl.settleImplicitGroups(inv, oldAll, oldUngrouped)
 }
 
 // buildHostsList builds the final hosts list from the merged host map, maintaining insertion order
