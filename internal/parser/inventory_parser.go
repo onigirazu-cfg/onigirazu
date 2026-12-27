@@ -731,6 +731,195 @@ func (p *InventoryParser) parseJsonInventory(data []byte) (*types.Inventory, err
 	return &inventory, nil
 }
 
+// parseIniInventory parses INI/Ansible format inventory
+func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, error) {
+	inventory := &types.Inventory{
+		Groups: make(map[string]*types.Group),
+		Hosts:  make([]types.Host, 0),
+	}
+
+	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	var currentGroup *types.Group
+	var isChildrenSection bool
+	var isVarsSection bool
+	lineNum := 0
+
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			groupName := strings.Trim(line, "[]")
+			isChildrenSection = false
+			isVarsSection = false
+
+			if strings.Contains(groupName, ":") {
+				parts := strings.SplitN(groupName, ":", 2)
+				groupName = parts[0]
+				groupType := parts[1]
+
+				if groupType == "children" {
+					isChildrenSection = true
+					if existingGroup, exists := inventory.Groups[groupName]; exists {
+						currentGroup = existingGroup
+					} else {
+						currentGroup = &types.Group{
+							Name:     groupName,
+							Hosts:    make(map[string]*types.Host),
+							Children: make([]string, 0),
+							Vars:     make(map[string]interface{}),
+						}
+						inventory.Groups[groupName] = currentGroup
+					}
+					continue
+				} else if groupType == "vars" {
+					isVarsSection = true
+					if existingGroup, exists := inventory.Groups[groupName]; exists {
+						currentGroup = existingGroup
+					} else {
+						currentGroup = &types.Group{
+							Name:     groupName,
+							Hosts:    make(map[string]*types.Host),
+							Children: make([]string, 0),
+							Vars:     make(map[string]interface{}),
+						}
+						inventory.Groups[groupName] = currentGroup
+					}
+					continue
+				}
+			}
+
+			if existingGroup, exists := inventory.Groups[groupName]; exists {
+				currentGroup = existingGroup
+			} else {
+				currentGroup = &types.Group{
+					Name:     groupName,
+					Hosts:    make(map[string]*types.Host),
+					Children: make([]string, 0),
+					Vars:     make(map[string]interface{}),
+				}
+				inventory.Groups[groupName] = currentGroup
+			}
+			continue
+		}
+
+		// hosts before any section are "ungrouped", as in Ansible
+		if currentGroup == nil {
+			currentGroup = &types.Group{
+				Name:     "ungrouped",
+				Hosts:    make(map[string]*types.Host),
+				Children: make([]string, 0),
+				Vars:     make(map[string]interface{}),
+			}
+			inventory.Groups["ungrouped"] = currentGroup
+		}
+		if currentGroup != nil {
+			if isChildrenSection {
+				currentGroup.Children = append(currentGroup.Children, line)
+			} else if isVarsSection {
+				parts := strings.SplitN(line, "=", 2)
+				if len(parts) == 2 {
+					key := strings.TrimSpace(parts[0])
+					value := strings.TrimSpace(parts[1])
+					currentGroup.Vars[key] = value
+				}
+			} else {
+				host := p.parseIniHostLine(line, lineNum)
+				if host != nil {
+					inventory.Hosts = append(inventory.Hosts, *host)
+					currentGroup.Hosts[host.Name] = host
+				}
+			}
+		} else {
+			host := p.parseIniHostLine(line, lineNum)
+			if host != nil {
+				inventory.Hosts = append(inventory.Hosts, *host)
+			}
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("error reading INI inventory: %w", err)
+	}
+
+	p.logger.Info("Parsed INI inventory: %d groups, %d hosts", len(inventory.Groups), len(inventory.Hosts))
+	return inventory, nil
+}
+
+// parseIniHostLine parses a single host line from INI format
+func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host {
+	parts := strings.Fields(line)
+	if len(parts) == 0 {
+		return nil
+	}
+
+	hostSpec := parts[0]
+	var user, address, name string
+	port := 22
+
+	if strings.Contains(hostSpec, "@") {
+		userParts := strings.SplitN(hostSpec, "@", 2)
+		user = userParts[0]
+		hostSpec = userParts[1]
+	}
+
+	if strings.Contains(hostSpec, ":") && !strings.Contains(hostSpec, "://") {
+		portParts := strings.SplitN(hostSpec, ":", 2)
+		address = portParts[0]
+		if _, err := fmt.Sscanf(portParts[1], "%d", &port); err != nil {
+			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
+			port = 22
+		}
+	} else {
+		address = hostSpec
+	}
+
+	name = address
+
+	host := &types.Host{
+		Name:    name,
+		Address: address,
+		Port:    port,
+		User:    user,
+		Vars:    make(map[string]interface{}),
+	}
+
+	for i := 1; i < len(parts); i++ {
+		if strings.Contains(parts[i], "=") {
+			varParts := strings.SplitN(parts[i], "=", 2)
+			key := strings.TrimSpace(varParts[0])
+			value := strings.TrimSpace(varParts[1])
+
+			switch key {
+			case "ansible_host", "onigirazu_host":
+				host.Address = value
+			case "ansible_port", "onigirazu_port":
+				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
+					host.Port = port
+				}
+			case "ansible_user", "onigirazu_user":
+				host.User = value
+			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
+				host.KeyFile = value
+			case "ansible_password", "onigirazu_password":
+				host.Password = value
+				logger.Redact(value)
+			case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
+				host.BecomePassword = value
+				logger.Redact(value)
+			default:
+				host.Vars[key] = value
+			}
+		}
+	}
+
+	return host
+}
+
 // isExecutable checks if file is executable
 func (p *InventoryParser) isExecutable(filePath string) bool {
 	info, err := os.Stat(filePath)

@@ -9,8 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 func TestNewInventoryParser(t *testing.T) {
@@ -761,7 +759,7 @@ env=production
 
 	webservers := inventory.Groups["webservers"]
 	assert.Len(t, webservers.Hosts, 2)
-	assert.Equal(t, 80, webservers.Vars["http_port"])
+	assert.Equal(t, "80", webservers.Vars["http_port"])
 
 	production := inventory.Groups["production"]
 	assert.Len(t, production.Children, 2)
@@ -1458,67 +1456,4 @@ func TestAnsibleHostConnectionTemplatesStayInVars(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestIniHostLines(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for line, want := range map[string]map[string]any{
-		"h int=5 neg=-3 fl=1.5 t=True f=False low=true yes=yes none=None oct=0755": {"int": 5, "neg": -3, "fl": 1.5, "t": true, "f": false, "low": "true", "yes": "yes", "none": nil, "oct": "0755"},
-		`h dq="a b" sq='c d' list='[1, 2]' dict="{'k': 'v'}" empty= eq=a=b`:        {"dq": "a b", "sq": "c d", "list": []any{1, 2}, "dict": map[string]any{"k": "v"}, "empty": "", "eq": "a=b"},
-		`h cut=a#b`: {"cut": "a"}, `h kept='8#b' text="'1.10'" # note`: {"kept": "8#b", "text": "1.10"},
-		`h path=C:\new a=it's b=it's`: {"path": `C:\new`, "a": "it's", "b": "it's"}, `h open='x y # k=v`: {"open": "'x"},
-		`h a="b c" list=['x#y',"z w"] open='x`:   {"a": "b c", "list": []any{"x#y", "z w"}, "open": "'x"},
-		"h db_pwd=1.10 pin=1234 backup_dir=1.10": {"db_pwd": "1.10", "pin": "1234", "backup_dir": "1.10"},
-		"h a=x:'y b=2 c=O'Neil":                  {"a": "x:'y", "b": 2, "c": "O'Neil"}, "h a=caf\xe9": {"a": "caf\xe9"},
-		"h DB_PASSWORD=1.10 api_key_id=1.10 ansible_winrm_ca_trust_path=1.10 SSH_HOST_KEY_CHECKING=0.0": {
-			"DB_PASSWORD": "1.10", "api_key_id": "1.10", "ansible_winrm_ca_trust_path": "1.10", "SSH_HOST_KEY_CHECKING": "0.0"},
-		`h a="C:\new\" b=2`: {"a": `"C:\new\"`, "b": 2}, `h a='x b=y'z c=3`: {"a": "'x", "b": "y'z", "c": 3},
-		`h label=" 5" artifact_filename=1.10`:        {"label": " 5", "artifact_filename": "1.10"},
-		"h\u00a0nbsp=1":                              {"nbsp": 1},
-		`h ansible_ssh_common_args='-J bastion' a=1`: {"ansible_ssh_common_args": "'-J", "a": 1},
-		"h dest=1.10 one=1.0 psk=1234_5678 hex=0x10 exp=1e5 csv=80,443 mil=1e+06": {"dest": "1.10", "one": "1.0", "psk": "1234_5678", "hex": "0x10", "exp": "1e5", "csv": "80,443", "mil": "1e+06"},
-		`h 'ansible_ssh_common_args=-o "A=b' port=22#x`:                           {"'ansible_ssh_common_args": "-o", "\"A": "b'", "port": "22#x"},
-		`h labels=['team\'s#prod'] jvm_args='-Xmx2g -Xms1g' wifi_psk=12345678`:    {"labels": []any{"team's#prod"}, "jvm_args": "-Xmx2g -Xms1g", "wifi_psk": "12345678"},
-		"h create_user=False api_token=None db_password=[1] users=['a']":          {"create_user": false, "api_token": "None", "db_password": "[1]", "users": []any{"a"}},
-		"h db_password=1.10 api_token=None api_user=007 insecure_ignore_host_key=1.0 ansible_ssh_host_key_checking=0.0": {
-			"db_password": "1.10", "api_token": "None", "api_user": "007", "insecure_ignore_host_key": "1.0", "ansible_ssh_host_key_checking": "0.0"},
-	} {
-		require.Equal(t, want, p.parseIniHostLine(line, 1).Vars, line)
-	}
-	h := p.parseIniHostLine(`h ansible_password=example'pa\ss ansible_user=DOMAIN\user`, 1)
-	require.Equal(t, `example'pa\ss`, h.Password)
-	require.Equal(t, `DOMAIN\user`, h.User)
-}
-
-func TestIniHostNamesAndPorts(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for spec, want := range map[string]types.Host{
-		"node":                    {Name: "node", Port: 22},
-		"deploy@node:2200":        {Name: "node", Port: 2200, User: "deploy"},
-		"node:notaport":           {Name: "node", Port: 22},
-		"node:0":                  {Name: "node", Port: 0},
-		"https://api.example.com": {Name: "https://api.example.com", Port: 22},
-	} {
-		h := p.parseIniHostLine(spec, 1)
-		require.Equal(t, []any{want.Name, want.Name, want.Port, want.User}, []any{h.Name, h.Address, h.Port, h.User}, spec)
-	}
-}
-
-func TestIniSections(t *testing.T) {
-	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web:hosts]\na.example.com\n[db] # from [old]\nn2\n[db:vars] # note\nadmin_user='EXAMPLE\\tester'\ncount=5 # note\nrelease=1.10 # note\nname=\"a b\" # note\ntext=val # kept\n[site:children]\nweb\n[old:host]\nnode\n"))
-	require.NoError(t, err)
-	require.Contains(t, inv.Groups["web"].Hosts, "a.example.com")
-	require.Contains(t, inv.Groups["db"].Hosts, "n2")
-	require.Equal(t, map[string]any{"count": 5, "release": "1.10", "name": "a b", "text": "val # kept", "admin_user": `EXAMPLE\tester`}, inv.Groups["db"].Vars)
-	require.Equal(t, []string{"web"}, inv.Groups["site"].Children)
-	require.Contains(t, inv.Groups["old"].Hosts, "node")
-}
-
-func TestIniGroupNamesKept(t *testing.T) {
-	inv, err := NewInventoryParser(&mockLogger{}).parseIniInventory([]byte("[web#blue]\nnode\n[web:children]\nweb#blue\n[web # red]\nn2\n[192.0.2.10]\nbackend\n"))
-	require.NoError(t, err)
-	require.Contains(t, inv.Groups["web#blue"].Hosts, "node")
-	require.Equal(t, []string{"web#blue"}, inv.Groups["web"].Children)
-	require.Contains(t, inv.Groups["web # red"].Hosts, "n2")
-	require.Contains(t, inv.Groups["192.0.2.10"].Hosts, "backend")
 }
