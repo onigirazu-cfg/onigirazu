@@ -52,3 +52,35 @@ func TestIniHostLineBeatsGroupVars(t *testing.T) {
 		}
 	}
 }
+
+// Files in host_vars win over the host line, and another file's entry of the
+// host in another group does not change it.
+func TestIniHostLineAndOtherSources(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "host_vars"), 0o700))
+	for name, data := range map[string]string{
+		"a.ini":              "[web]\nnode ansible_user=own ansible_port=2202 ansible_password=line-pass\nboss@brace:2203 ansible_password=pa{{ss\n[web:vars]\nansible_user=group\nansible_port=2201\nansible_password=group-pass\n",
+		"b.ini":              "[other]\nbrace ansible_user=other ansible_port=2204\n",
+		"host_vars/node.yml": "ansible_ssh_port: 2205\nansible_user: rescue\nansible_password: rotated\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600))
+	}
+	log := logger.New(false)
+	e, _, _, _, _, _ := createTestEngine()
+	e.templateEngine = template.NewEngine()
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "a.ini"), filepath.Join(dir, "b.ini")})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	got := map[string]types.Host{}
+	for _, h := range hosts {
+		r, err := e.resolveConnection(t.Context(), h, nil)
+		require.NoError(t, err)
+		got[r.Name] = types.Host{User: r.User, Password: r.Password, Port: r.Port}
+	}
+	require.Equal(t, types.Host{User: "rescue", Password: "rotated", Port: 2202}, got["node"])
+	require.Equal(t, types.Host{User: "boss", Password: "pa{{ss", Port: 2203}, got["brace"])
+}

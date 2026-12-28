@@ -712,11 +712,19 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	groups := m.orderedHostGroups(host.Name)
 
 	merged := make(map[string]interface{})
-	m.visitHostVariables(host, groups, func(_ string, _ *types.Host, vars map[string]interface{}) {
+	lined := false
+	m.visitHostVariables(host, groups, func(_ string, entry *types.Host, vars map[string]interface{}) {
+		if entry != nil && !lined {
+			lined = true
+			applyHostLine(host, merged)
+		}
 		for k, v := range vars {
 			merged[k] = v
 		}
 	})
+	if !lined {
+		applyHostLine(host, merged)
+	}
 	hostCopy := *host
 	hostCopy.InventorySnapshot = true
 	hostCopy.Vars = make(map[string]interface{}, len(host.Vars))
@@ -760,6 +768,39 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	sort.Strings(names)
 	hostCopy.Vars["group_names"] = names
 	return hostCopy
+}
+
+// connectionNames are the names a connection setting has in group variables.
+var connectionNames = map[string][]string{
+	"ansible_host":                 {"onigirazu_host", "ansible_host"},
+	"ansible_user":                 {"onigirazu_user", "ansible_user", "ansible_ssh_user"},
+	"ansible_port":                 {"onigirazu_port", "ansible_port", "ansible_ssh_port"},
+	"ansible_password":             {"onigirazu_password", "ansible_password", "ansible_ssh_pass"},
+	"ansible_ssh_private_key_file": {"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"},
+	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
+}
+
+// applyHostLine puts the settings of an INI host line over the variables of the
+// host's groups. Without such a variable the host's own fields already hold them.
+func applyHostLine(host *types.Host, groupVars map[string]interface{}) {
+	for setting, value := range host.HostLine {
+		if value == "" || value == 0 {
+			continue
+		}
+		text, _ := value.(string)
+		// a password may contain {{ and is not a template then
+		literal := (setting == "ansible_password" || setting == "ansible_become_password") && strings.Contains(text, "{")
+		for _, name := range connectionNames[setting] {
+			if _, ok := groupVars[name]; !ok {
+				continue
+			}
+			if literal {
+				delete(groupVars, name)
+			} else {
+				groupVars[name] = value
+			}
+		}
+	}
 }
 
 // orderedHostGroups is shared by the engine's host view and provenance.
