@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Check hosts behind a bastion:** `StrictHostKeyChecking=no` inside a `ProxyCommand` no longer turns off the host key check of the target host, only of the bastion. Such targets now need a known host key. To skip their check too, add `-o StrictHostKeyChecking=no` outside the `ProxyCommand`.
+- **Check hosts behind a bastion:** `StrictHostKeyChecking=no` inside a `ProxyCommand` no longer turns off the host key check of the target host, only of the bastion. Such targets are now checked like any other host. To skip their check too, add `-o StrictHostKeyChecking=no` outside the `ProxyCommand`.
 - Registered secrets are also masked as Python's repr writes them, for example a value with a quote and a backslash inside a dict that `debug` prints, and in quoted YAML (`to_yaml`, `to_nice_yaml`). A DEL character written as `\u007f` by `to_json` no longer defeats the mask.
 - A registered secret that starts with a byte order mark (U+FEFF), and any secret inside a text that starts with one, is masked in `to_yaml` and `to_nice_yaml` too.
 
