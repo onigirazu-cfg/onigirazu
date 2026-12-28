@@ -11,6 +11,9 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
+// maxDecompressedStateSize caps the size of a decompressed state file.
+var maxDecompressedStateSize int64 = 1 << 30
+
 // CompressionConfig holds compression configuration
 type CompressionConfig struct {
 	Enabled           bool   // Enable compression
@@ -95,9 +98,12 @@ func (cm *CompressionManager) DecompressState(data []byte) (*types.State, error)
 		defer gr.Close()
 
 		// Read decompressed data
-		decompressed, err := io.ReadAll(gr)
+		decompressed, err := io.ReadAll(io.LimitReader(gr, maxDecompressedStateSize+1))
 		if err != nil {
 			return nil, fmt.Errorf("failed to decompress gzip data: %w", err)
+		}
+		if int64(len(decompressed)) > maxDecompressedStateSize {
+			return nil, fmt.Errorf("decompressed state exceeds %d bytes", maxDecompressedStateSize)
 		}
 
 		data = decompressed

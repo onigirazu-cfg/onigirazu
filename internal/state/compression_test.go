@@ -286,3 +286,22 @@ func createGzipData(data []byte) []byte {
 	gz.Close()
 	return buf.Bytes()
 }
+
+func TestDecompressStateRejectsOversizedPayload(t *testing.T) {
+	old := maxDecompressedStateSize
+	maxDecompressedStateSize = 1 << 20
+	t.Cleanup(func() { maxDecompressedStateSize = old })
+
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(make([]byte, 2<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewCompressionManager(&CompressionConfig{Enabled: true})
+	if _, err := mgr.DecompressState(buf.Bytes()); err == nil {
+		t.Fatal("expected an error for an oversized payload")
+	}
+}
