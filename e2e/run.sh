@@ -243,8 +243,15 @@ address_owner() {  # host key -> one line; no address, the log is public
   local ip want got
   ip="$(host_ip "$1")"
   want="$("$HERE/dhcp-leases.sh" macs "/$TF_VAR_datacenter/vm/$TF_VAR_folder/tmp-e2e-onigirazu-$RUN_ID-$1" 2>/dev/null || true)"
-  ping -c 1 -W 2 "$ip" >/dev/null 2>&1 || true
-  got="$(ip neigh show "$ip" 2>/dev/null | sed -n 's/.*lladdr \([^ ]*\).*/\1/p' | tr 'a-f' 'A-F' | head -1)"
+  # REACHABLE only: a stale entry may name the previous owner. A ping makes the
+  # kernel check the entry within seconds, whether or not ping is answered.
+  got=""
+  for _ in 1 2 3 4 5; do
+    ping -c 1 -W 2 "$ip" >/dev/null 2>&1 || true
+    got="$(ip neigh show "$ip" nud reachable 2>/dev/null | sed -n '1s/.*lladdr \([^ ]*\).*/\1/p' | tr 'a-f' 'A-F' || true)"
+    [ -z "$got" ] || break
+    sleep 2
+  done
   if [ -z "$want" ] || [ -z "$got" ]; then echo "address owner unknown (VM MAC: ${want:-none}, answering MAC: ${got:-none})"
   elif grep -qxF "$got" <<<"$want"; then echo "the VM itself answers at its address"
   else echo "ANOTHER MACHINE answers at the address of this VM (MAC $got, the VM has $(paste -sd' ' - <<<"$want"))"; fi
