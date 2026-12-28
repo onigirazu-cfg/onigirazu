@@ -859,7 +859,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 
 	hostSpec := parts[0]
 	var user, address, name string
-	port := 22
+	port, explicitPort := 22, false
 
 	if strings.Contains(hostSpec, "@") {
 		userParts := strings.SplitN(hostSpec, "@", 2)
@@ -873,6 +873,8 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 		if _, err := fmt.Sscanf(portParts[1], "%d", &port); err != nil {
 			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
 			port = 22
+		} else {
+			explicitPort = true
 		}
 	} else {
 		address = hostSpec
@@ -887,6 +889,12 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
+	if user != "" {
+		host.Vars["ansible_user"] = user
+	}
+	if explicitPort {
+		host.Vars["ansible_port"] = port
+	}
 
 	for i := 1; i < len(parts); i++ {
 		if strings.Contains(parts[i], "=") {
@@ -894,23 +902,33 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 			key := strings.TrimSpace(varParts[0])
 			value := strings.TrimSpace(varParts[1])
 
+			// as in YAML: the variable stays under its own name too, so that a
+			// group variable does not win over the host line
+			if strings.Contains(value, "{{") || strings.Contains(value, "{%") {
+				host.Vars[key] = value
+				continue
+			}
 			switch key {
 			case "ansible_host", "onigirazu_host":
 				host.Address = value
+				host.Vars[key] = value
 			case "ansible_port", "onigirazu_port":
 				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 					host.Port = port
+					host.Vars[key] = port
 				}
 			case "ansible_user", "onigirazu_user":
 				host.User = value
+				host.Vars[key] = value
 			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
 				host.KeyFile = value
+				host.Vars[key] = value
 			case "ansible_password", "onigirazu_password":
 				host.Password = value
-				logger.Redact(value)
+				p.keepIniSecret(host, key, value)
 			case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
 				host.BecomePassword = value
-				logger.Redact(value)
+				p.keepIniSecret(host, key, value)
 			default:
 				host.Vars[key] = value
 			}
@@ -918,6 +936,19 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	}
 
 	return host
+}
+
+// keepIniSecret keeps a password of a host line out of the listed variables
+func (p *InventoryParser) keepIniSecret(host *types.Host, key, value string) {
+	logger.Redact(value)
+	if p.preserveStructure {
+		host.Vars[key] = types.InventoryNameOnly{}
+		return
+	}
+	if host.ConnectionSecrets == nil {
+		host.ConnectionSecrets = make(map[string]interface{})
+	}
+	host.ConnectionSecrets[key] = value
 }
 
 // isExecutable checks if file is executable
