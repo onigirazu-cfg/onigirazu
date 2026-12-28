@@ -1,0 +1,146 @@
+package engine
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/onigirazu-cfg/onigirazu/internal/template"
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+// What an INI host line says wins over the variables of its groups.
+func TestIniHostLineBeatsGroupVars(t *testing.T) {
+	group := "[web:vars]\nlogin=templated\nslot=2\nansible_host=192.0.2.9\nansible_user=group\nansible_port=2201\nansible_password=group-pass\nansible_become_password=group-become\nansible_ssh_private_key_file=/group\n"
+	fromGroup := types.Host{Address: "192.0.2.9", User: "group", Port: 2201, Password: "group-pass", BecomePassword: "group-become", KeyFile: "/group"}
+	for line, change := range map[string]func(*types.Host){
+		"node":                                           func(*types.Host) {},
+		"node ansible_host=192.0.2.1":                    func(h *types.Host) { h.Address = "192.0.2.1" },
+		"node ansible_user=own":                          func(h *types.Host) { h.User = "own" },
+		"node onigirazu_user=own":                        func(h *types.Host) { h.User = "own" },
+		"node ansible_user={{login}}":                    func(*types.Host) {},
+		"node ansible_user='own'":                        func(*types.Host) {},
+		"node # ansible_user=own":                        func(*types.Host) {},
+		"node ansible_port=220{{slot}}":                  func(*types.Host) {},
+		"node label=\"No #1\" ansible_user=own":          func(h *types.Host) { h.User = "own" },
+		"node label=\"19\\\" rack #2\" ansible_user=own": func(h *types.Host) { h.User = "own" },
+		"node note=\"for #42 ansible_port=2202 ansible_user=own later\"": func(*types.Host) {},
+		"node ansible_port=2202":                 func(h *types.Host) { h.Port = 2202 },
+		"node ansible_port=22":                   func(h *types.Host) { h.Port = 22 },
+		"own@node:2202":                          func(h *types.Host) { h.User, h.Port = "own", 2202 },
+		"node ansible_password=own":              func(h *types.Host) { h.Password = "own" },
+		"node ansible_become_password=own":       func(h *types.Host) { h.BecomePassword = "own" },
+		"node ansible_ssh_private_key_file=/own": func(h *types.Host) { h.KeyFile = "/own" },
+	} {
+		path := filepath.Join(t.TempDir(), "hosts.ini")
+		require.NoError(t, os.WriteFile(path, []byte("[web]\n"+line+"\n"+group), 0o600))
+		log := logger.New(false)
+		e, _, _, _, _, _ := createTestEngine()
+		e.templateEngine = template.NewEngine()
+		p := parser.NewEnhancedParser(nil, log)
+		inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{path})
+		require.NoError(t, err)
+		m := inventory.NewManager(p, log, nil)
+		require.NoError(t, m.SetInventory(inv))
+		for _, pattern := range []string{"web", "all"} {
+			hosts, err := m.GetHosts(pattern)
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			for name, value := range hosts[0].Vars {
+				require.False(t, strings.Contains(name, "pass") && value == "own", "%s: %s among the variables", line, name)
+			}
+			got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+			require.NoError(t, err)
+			want := fromGroup
+			change(&want)
+			require.Equal(t, want, types.Host{Address: got.Address, User: got.User, Port: got.Port, Password: got.Password, BecomePassword: got.BecomePassword, KeyFile: got.KeyFile}, "%s, hosts: %s", line, pattern)
+		}
+	}
+}
+
+// Files in host_vars win over the host line, and another file's entry of the
+// host in another group does not change it.
+func TestIniHostLineAndOtherSources(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "host_vars"), 0o700))
+	for name, data := range map[string]string{
+		"a.ini":              "[web]\nnode ansible_user=own ansible_port=2202 ansible_password=line-pass\nboss@brace:2203 ansible_password=pa{ss\n[web:vars]\nansible_user=group\nansible_port=2201\nansible_password=group-pass\n",
+		"b.ini":              "[other]\nbrace ansible_user=other ansible_port=2204\n",
+		"host_vars/node.yml": "ansible_ssh_port: 2205\nansible_user: rescue\nansible_password: rotated\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600))
+	}
+	log := logger.New(false)
+	e, _, _, _, _, _ := createTestEngine()
+	e.templateEngine = template.NewEngine()
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "a.ini"), filepath.Join(dir, "b.ini")})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	got := map[string]types.Host{}
+	for _, h := range hosts {
+		r, err := e.resolveConnection(t.Context(), h, nil)
+		require.NoError(t, err)
+		got[r.Name] = types.Host{User: r.User, Password: r.Password, Port: r.Port}
+	}
+	require.Equal(t, types.Host{User: "rescue", Password: "rotated", Port: 2202}, got["node"])
+	require.Equal(t, types.Host{User: "boss", Password: "pa{ss", Port: 2203}, got["brace"])
+}
+
+// A group's sudo password that refers to the ssh password gets the host's own.
+func TestIniHostLinePasswordInGroupTemplate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	require.NoError(t, os.WriteFile(path, []byte("[web]\nnode ansible_password=own\n[web:vars]\nansible_ssh_pass=group\nansible_become_password={{ansible_ssh_pass}}\n"), 0o600))
+	log := logger.New(false)
+	e, _, _, _, _, _ := createTestEngine()
+	e.templateEngine = template.NewEngine()
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{path})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"own", "own"}, []string{got.Password, got.BecomePassword})
+	// ad hoc commands use the fields of the inventory host as they are
+	require.Equal(t, []string{"own", "own"}, []string{hosts[0].Password, hosts[0].BecomePassword})
+}
+
+func TestIniHostLineVariablesAndTheirOrigin(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	require.NoError(t, os.WriteFile(path, []byte("[web]\nnode ansible_port=2202 ansible_password=own onigirazu_ssh_private_key_file=~/key # ansible_user=old\n[web:vars]\nansible_port=2201\nansible_user=group\nansible_password=group\nansible_ssh_private_key_file=/group\n"), 0o600))
+	log := logger.New(false)
+	p := parser.NewEnhancedParser(nil, log)
+	loader := inventory.NewMultiSourceLoader(p, log, nil, 0)
+	loader.TrackSources()
+	inv, err := loader.LoadFromMultipleSources(t.Context(), []string{path})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	vars := hosts[0].Vars
+	require.Equal(t, []interface{}{"2202", "group", "/home/me/key", nil}, []interface{}{vars["ansible_port"], vars["ansible_user"], vars["ansible_ssh_private_key_file"], vars["ansible_password"]})
+	entries, err := inventory.EffectiveProvenance(inv, "node", loader.Sources())
+	require.NoError(t, err)
+	from := map[string]string{}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name, "group_") {
+			continue
+		}
+		from[entry.Name] = entry.From
+		require.Equal(t, path, entry.Source, entry.Name)
+	}
+	require.Equal(t, map[string]string{"ansible_port": "host", "ansible_user": "group:web", "ansible_ssh_private_key_file": "host"}, from)
+}

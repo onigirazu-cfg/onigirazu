@@ -712,8 +712,14 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	groups := m.orderedHostGroups(host.Name)
 
 	merged := make(map[string]interface{})
+	lineSecrets := make(map[string]interface{})
 	m.visitHostVariables(host, groups, func(_ string, _ *types.Host, vars map[string]interface{}) {
 		for k, v := range vars {
+			if secret, ok := v.(hostLineSecret); ok {
+				delete(merged, k)
+				lineSecrets[k] = secret.value
+				continue
+			}
 			merged[k] = v
 		}
 	})
@@ -725,6 +731,16 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	}
 	for k, v := range host.Vars {
 		hostCopy.Vars[k] = v
+	}
+	// host_vars and other definitions of the host win over its line
+	for name := range lineSecrets {
+		if _, ok := hostCopy.Vars[name]; ok {
+			delete(lineSecrets, name)
+		}
+	}
+	if len(lineSecrets) > 0 {
+		maps.Copy(lineSecrets, host.ConnectionSecrets)
+		hostCopy.ConnectionSecrets = lineSecrets
 	}
 
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
@@ -740,6 +756,8 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			overrides[name] = value
 		}
 	}
+	renderVars := maps.Clone(hostCopy.Vars)
+	maps.Copy(renderVars, lineSecrets)
 	data := m.runtimeVars[host.Name].Latest
 	if len(m.literalOverrides) > 0 {
 		data = make(map[string]interface{})
@@ -750,16 +768,60 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			}
 		}
 	}
-	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))
+	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, renderVars, data, m.extraVars))
 	if len(overrides) > 0 {
 		empty := types.Host{Name: host.Name, Vars: map[string]interface{}{}}
-		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, hostCopy.Vars, data, m.extraVars))
+		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, renderVars, data, m.extraVars))
 	}
 
 	names := append([]string(nil), groups...)
 	sort.Strings(names)
 	hostCopy.Vars["group_names"] = names
 	return hostCopy
+}
+
+// connectionNames are the names a connection setting has in group variables.
+var connectionNames = map[string][]string{
+	"ansible_host":                 {"onigirazu_host", "ansible_host"},
+	"ansible_user":                 {"onigirazu_user", "ansible_user", "ansible_ssh_user"},
+	"ansible_port":                 {"onigirazu_port", "ansible_port", "ansible_ssh_port"},
+	"ansible_password":             {"onigirazu_password", "ansible_password", "ansible_ssh_pass"},
+	"ansible_ssh_private_key_file": {"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"},
+	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
+}
+
+// hostLineSecret takes the place of a group's password that an INI host line
+// replaces: the value is for the connection only, out of the variables.
+type hostLineSecret struct{ value interface{} }
+
+// hostLineVars has the group variables that the settings of the host's INI line
+// replace. Without such a variable the host's own fields already decide.
+func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]interface{} {
+	vars := make(map[string]interface{})
+	for setting, value := range host.HostLine {
+		for _, name := range connectionNames[setting] {
+			var old interface{}
+			found := false
+			for _, g := range append([]string{"all"}, groups...) {
+				if v, ok := m.groupVars[g][name]; ok {
+					old, found = v, true
+				}
+			}
+			if !found {
+				continue
+			}
+			switch setting {
+			case "ansible_password", "ansible_become_password":
+				vars[name] = hostLineSecret{value}
+			default:
+				vars[name] = value
+				if _, text := old.(string); text {
+					vars[name] = fmt.Sprint(value) // tasks keep the type they had
+				}
+			}
+		}
+	}
+	return vars
 }
 
 // orderedHostGroups is shared by the engine's host view and provenance.
@@ -804,6 +866,9 @@ func (m *Manager) visitHostVariables(host *types.Host, groups []string, visit fu
 	visit("all", nil, m.groupVars["all"])
 	for _, g := range groups {
 		visit(g, nil, m.groupVars[g])
+	}
+	if line := m.hostLineVars(host, groups); len(line) > 0 {
+		visit("", host, line)
 	}
 	for _, g := range groups {
 		if entry := m.inventory.Groups[g].Hosts[host.Name]; entry != nil {

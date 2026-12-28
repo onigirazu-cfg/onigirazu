@@ -17,10 +17,12 @@ type InventorySources struct {
 	hostDefinitions map[*types.Host]map[string]string
 	// Values of the same variable map share labels even when hosts are copied.
 	hostVariables map[reflect.Value]map[string]string
+	// hostLines has the last source with settings on the host's INI line.
+	hostLines map[string]string
 }
 
 func newInventorySources() InventorySources {
-	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string)}
+	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string), hostLines: make(map[string]string)}
 }
 
 func (sources InventorySources) hostLabels(host *types.Host) map[string]string {
@@ -150,9 +152,27 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 			if labels == nil {
 				labels = sources.Hosts[hostName]
 			}
+			if len(entry.HostLine) > 0 {
+				// settings of an INI host line are not among its variables
+				labels = maps.Clone(labels)
+				if labels == nil {
+					labels = make(map[string]string)
+				}
+				for setting := range entry.HostLine {
+					for _, name := range connectionNames[setting] {
+						if labels[name] == "" {
+							labels[name] = sources.hostLines[hostName]
+						}
+					}
+				}
+			}
 		}
 		for name, value := range vars {
 			if name == "_original_port" || name == "group_names" {
+				continue
+			}
+			if _, ok := value.(hostLineSecret); ok {
+				delete(effective, name)
 				continue
 			}
 			// Inspection keeps names for fields absent from execution vars.
@@ -163,7 +183,6 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 		}
 	}
 	m.visitHostVariables(&selected, m.orderedHostGroups(hostName), visit)
-	base := maps.Clone(effective)
 	visit("", host, host.Vars)
 	resolved := effective
 	// The engine reapplies the selected group's host definition last. Native
@@ -173,7 +192,10 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 		if candidate == nil || candidate == host {
 			continue
 		}
-		effective = maps.Clone(base)
+		effective = make(map[string]VariableProvenance)
+		entry := *candidate
+		entry.Name = hostName
+		m.visitHostVariables(&entry, m.orderedHostGroups(hostName), visit)
 		visit("", candidate, candidate.Vars)
 		if !maps.Equal(resolved, effective) {
 			return nil, fmt.Errorf("host %s has ambiguous variable origins across group definitions", hostName)
