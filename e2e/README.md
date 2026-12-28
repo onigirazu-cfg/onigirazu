@@ -39,6 +39,9 @@ Runs every case in `cases/` on disposable vSphere VMs cloned from the current
   customization). The base images bring their own DHCP netplan (`seal.sh`: client id = MAC) and
   a networkd drop-in `SendRelease=no` on every netplan-generated `.network` file, so a reboot keeps
   the address; `dhcp-release.sh` turns the release back on at the end of a run.
+- When a login fails, the error says whether the VM itself answers at its address: the MAC in the
+  runner's neighbour table is compared with the VM's. "ANOTHER MACHINE" means that DHCP gave the
+  VM an address that is in use, not that the key is missing.
 - Cleanup powers the run's VMs off hard before `terraform destroy` (no clean guest
   shutdown to wait for).
 
