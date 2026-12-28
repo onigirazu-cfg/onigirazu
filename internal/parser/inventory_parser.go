@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
@@ -850,6 +851,20 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	return inventory, nil
 }
 
+// openQuote tells whether a quote opened in the words is still open after them
+func openQuote(words []string) bool {
+	var quote rune
+	for _, c := range strings.Join(words, " ") {
+		switch {
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case c == quote:
+			quote = 0
+		}
+	}
+	return quote != 0
+}
+
 // parseIniHostLine parses a single host line from INI format
 func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host {
 	parts := strings.Fields(line)
@@ -901,7 +916,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	}
 
 	for i := 1; i < len(parts); i++ {
-		if strings.HasPrefix(parts[i], "#") {
+		if strings.HasPrefix(parts[i], "#") && !openQuote(parts[1:i]) {
 			break // the rest is a comment
 		}
 		if strings.Contains(parts[i], "=") {
@@ -916,7 +931,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 			case "ansible_port", "onigirazu_port":
 				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 					host.Port = port
-					if port > 0 {
+					if _, err := strconv.Atoi(value); err == nil && port > 0 {
 						own["ansible_port"] = port
 					}
 				}

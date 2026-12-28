@@ -16,7 +16,7 @@ import (
 
 // What an INI host line says wins over the variables of its groups.
 func TestIniHostLineBeatsGroupVars(t *testing.T) {
-	group := "[web:vars]\nlogin=templated\nansible_host=192.0.2.9\nansible_user=group\nansible_port=2201\nansible_password=group-pass\nansible_become_password=group-become\nansible_ssh_private_key_file=/group\n"
+	group := "[web:vars]\nlogin=templated\nslot=2\nansible_host=192.0.2.9\nansible_user=group\nansible_port=2201\nansible_password=group-pass\nansible_become_password=group-become\nansible_ssh_private_key_file=/group\n"
 	fromGroup := types.Host{Address: "192.0.2.9", User: "group", Port: 2201, Password: "group-pass", BecomePassword: "group-become", KeyFile: "/group"}
 	for line, change := range map[string]func(*types.Host){
 		"node":                                   func(*types.Host) {},
@@ -26,6 +26,8 @@ func TestIniHostLineBeatsGroupVars(t *testing.T) {
 		"node ansible_user={{login}}":            func(*types.Host) {},
 		"node ansible_user='own'":                func(*types.Host) {},
 		"node # ansible_user=own":                func(*types.Host) {},
+		"node ansible_port=220{{slot}}":          func(*types.Host) {},
+		"node label=\"No #1\" ansible_user=own":  func(h *types.Host) { h.User = "own" },
 		"node ansible_port=2202":                 func(h *types.Host) { h.Port = 2202 },
 		"node ansible_port=22":                   func(h *types.Host) { h.Port = 22 },
 		"own@node:2202":                          func(h *types.Host) { h.User, h.Port = "own", 2202 },
