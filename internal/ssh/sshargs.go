@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,27 @@ func parseSSHArgs(args string) sshOptions {
 		o.ProxyCommand = ""
 	}
 	return o
+}
+
+var proxyCommandOption = regexp.MustCompile(`(?i)^(-[a-z0-9]*o)?\s*ProxyCommand[\s=]`)
+
+// DisablesHostKeyCheck tells whether the SSH arguments of a host turn its host
+// key check off. An option inside a ProxyCommand is for the bastion only.
+func DisablesHostKeyCheck(args string) bool {
+	const option = "StrictHostKeyChecking=no"
+	if !strings.Contains(args, option) {
+		return false
+	}
+	for _, w := range shellWords(args) {
+		if !strings.Contains(w, option) || proxyCommandOption.MatchString(w) {
+			continue
+		}
+		// a proxy command further inside: several options in one pair of quotes
+		if w == args || !strings.Contains(strings.ToLower(w), "proxycommand") || DisablesHostKeyCheck(w) {
+			return true
+		}
+	}
+	return false
 }
 
 // shellWords splits like a POSIX shell: quotes group, backslash escapes

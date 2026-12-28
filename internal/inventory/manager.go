@@ -16,6 +16,7 @@ import (
 
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/internal/template"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -848,9 +849,6 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 	if v, ok := groupVar(vars, "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"); ok && host.BecomePassword == "" {
 		hostCopy.BecomePassword = fmt.Sprint(v)
 	}
-	if v, ok := groupVar(vars, "ansible_ssh_common_args", "ansible_ssh_extra_args"); ok && strings.Contains(fmt.Sprint(v), "StrictHostKeyChecking=no") {
-		hostCopy.InsecureIgnoreHostKey = true
-	}
 	// both kinds of arguments, as ssh gets them
 	var sshArgs []string
 	hasSSHArgs := false
@@ -861,6 +859,9 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 				sshArgs = append(sshArgs, arg)
 			}
 		}
+	}
+	if ssh.DisablesHostKeyCheck(strings.Join(sshArgs, " ")) {
+		hostCopy.InsecureIgnoreHostKey = true
 	}
 	if hasSSHArgs && host.SSHArgs == "" {
 		hostCopy.SSHArgs = strings.Join(sshArgs, " ")
