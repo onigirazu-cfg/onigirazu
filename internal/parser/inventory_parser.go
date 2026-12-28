@@ -861,11 +861,19 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	var user, address, name string
 	port := 22
 	own := map[string]interface{}{}
+	comment := false
+	// quotes, templates and trailing comments are not read here: such a value
+	// does not replace the one of a group
+	setOwn := func(name, value string) {
+		if !comment && value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+			own[name] = value
+		}
+	}
 
 	if strings.Contains(hostSpec, "@") {
 		userParts := strings.SplitN(hostSpec, "@", 2)
 		user = userParts[0]
-		own["ansible_user"] = user
+		setOwn("ansible_user", user)
 		hostSpec = userParts[1]
 	}
 
@@ -875,7 +883,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 		if _, err := fmt.Sscanf(portParts[1], "%d", &port); err != nil {
 			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
 			port = 22
-		} else {
+		} else if port > 0 {
 			own["ansible_port"] = port
 		}
 	} else {
@@ -894,6 +902,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	}
 
 	for i := 1; i < len(parts); i++ {
+		comment = comment || strings.HasPrefix(parts[i], "#")
 		if strings.Contains(parts[i], "=") {
 			varParts := strings.SplitN(parts[i], "=", 2)
 			key := strings.TrimSpace(varParts[0])
@@ -902,25 +911,27 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 			switch key {
 			case "ansible_host", "onigirazu_host":
 				host.Address = value
-				own["ansible_host"] = value
+				setOwn("ansible_host", value)
 			case "ansible_port", "onigirazu_port":
 				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 					host.Port = port
-					own["ansible_port"] = port
+					if !comment && port > 0 {
+						own["ansible_port"] = port
+					}
 				}
 			case "ansible_user", "onigirazu_user":
 				host.User = value
-				own["ansible_user"] = value
+				setOwn("ansible_user", value)
 			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
 				host.KeyFile = value
-				own["ansible_ssh_private_key_file"] = value
+				setOwn("ansible_ssh_private_key_file", value)
 			case "ansible_password", "onigirazu_password":
 				host.Password = value
-				own["ansible_password"] = value
+				setOwn("ansible_password", value)
 				logger.Redact(value)
 			case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
 				host.BecomePassword = value
-				own["ansible_become_password"] = value
+				setOwn("ansible_become_password", value)
 				logger.Redact(value)
 			default:
 				host.Vars[key] = value

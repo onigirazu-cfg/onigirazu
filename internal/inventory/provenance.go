@@ -155,6 +155,10 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 			if name == "_original_port" || name == "group_names" {
 				continue
 			}
+			if _, ok := value.(hostLineSecret); ok {
+				delete(effective, name)
+				continue
+			}
 			// Inspection keeps names for fields absent from execution vars.
 			if _, nameOnly := value.(types.InventoryNameOnly); nameOnly {
 				continue

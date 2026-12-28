@@ -712,19 +712,15 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	groups := m.orderedHostGroups(host.Name)
 
 	merged := make(map[string]interface{})
-	lined := false
-	m.visitHostVariables(host, groups, func(_ string, entry *types.Host, vars map[string]interface{}) {
-		if entry != nil && !lined {
-			lined = true
-			applyHostLine(host, merged)
-		}
+	m.visitHostVariables(host, groups, func(_ string, _ *types.Host, vars map[string]interface{}) {
 		for k, v := range vars {
+			if _, ok := v.(hostLineSecret); ok {
+				delete(merged, k)
+				continue
+			}
 			merged[k] = v
 		}
 	})
-	if !lined {
-		applyHostLine(host, merged)
-	}
 	hostCopy := *host
 	hostCopy.InventorySnapshot = true
 	hostCopy.Vars = make(map[string]interface{}, len(host.Vars))
@@ -734,6 +730,7 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	for k, v := range host.Vars {
 		hostCopy.Vars[k] = v
 	}
+	hostCopy.ConnectionSecrets = lineSecrets(host, hostCopy.Vars)
 
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
 	for name, value := range hostCopy.Vars {
@@ -780,27 +777,53 @@ var connectionNames = map[string][]string{
 	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
 }
 
-// applyHostLine puts the settings of an INI host line over the variables of the
-// host's groups. Without such a variable the host's own fields already hold them.
-func applyHostLine(host *types.Host, groupVars map[string]interface{}) {
+// hostLineSecret takes the place of a group's password or key file that an INI
+// host line replaces: the value stays in the host's fields, out of variables.
+type hostLineSecret struct{}
+
+// hostLineVars has the group variables that the settings of the host's INI line
+// replace. Without such a variable the host's own fields already decide.
+func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]interface{} {
+	vars := make(map[string]interface{})
 	for setting, value := range host.HostLine {
-		if value == "" || value == 0 {
-			continue
-		}
-		text, _ := value.(string)
-		// a password may contain {{ and is not a template then
-		literal := (setting == "ansible_password" || setting == "ansible_become_password") && strings.Contains(text, "{")
 		for _, name := range connectionNames[setting] {
-			if _, ok := groupVars[name]; !ok {
+			_, found := m.groupVars["all"][name]
+			for _, g := range groups {
+				_, ok := m.groupVars[g][name]
+				found = found || ok
+			}
+			if !found {
 				continue
 			}
-			if literal {
-				delete(groupVars, name)
-			} else {
-				groupVars[name] = value
+			switch setting {
+			case "ansible_host", "ansible_user", "ansible_port":
+				vars[name] = value
+			default:
+				vars[name] = hostLineSecret{}
 			}
 		}
 	}
+	return vars
+}
+
+// lineSecrets are the passwords of the INI line for the connection only, unless
+// host_vars or another definition of the host sets them
+func lineSecrets(host *types.Host, vars map[string]interface{}) map[string]interface{} {
+	secrets := maps.Clone(host.ConnectionSecrets)
+	for _, setting := range []string{"ansible_password", "ansible_become_password"} {
+		value, ok := host.HostLine[setting]
+		for _, name := range connectionNames[setting] {
+			_, set := vars[name]
+			ok = ok && !set
+		}
+		if ok {
+			if secrets == nil {
+				secrets = make(map[string]interface{})
+			}
+			secrets[setting] = value
+		}
+	}
+	return secrets
 }
 
 // orderedHostGroups is shared by the engine's host view and provenance.
@@ -845,6 +868,9 @@ func (m *Manager) visitHostVariables(host *types.Host, groups []string, visit fu
 	visit("all", nil, m.groupVars["all"])
 	for _, g := range groups {
 		visit(g, nil, m.groupVars[g])
+	}
+	if line := m.hostLineVars(host, groups); len(line) > 0 {
+		visit("", host, line)
 	}
 	for _, g := range groups {
 		if entry := m.inventory.Groups[g].Hosts[host.Name]; entry != nil {

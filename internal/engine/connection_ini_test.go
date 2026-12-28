@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
@@ -22,7 +23,9 @@ func TestIniHostLineBeatsGroupVars(t *testing.T) {
 		"node ansible_host=192.0.2.1":            func(h *types.Host) { h.Address = "192.0.2.1" },
 		"node ansible_user=own":                  func(h *types.Host) { h.User = "own" },
 		"node onigirazu_user=own":                func(h *types.Host) { h.User = "own" },
-		"node ansible_user={{login}}":            func(h *types.Host) { h.User = "templated" },
+		"node ansible_user={{login}}":            func(*types.Host) {},
+		"node ansible_user='own'":                func(*types.Host) {},
+		"node # ansible_user=own":                func(*types.Host) {},
 		"node ansible_port=2202":                 func(h *types.Host) { h.Port = 2202 },
 		"node ansible_port=22":                   func(h *types.Host) { h.Port = 22 },
 		"own@node:2202":                          func(h *types.Host) { h.User, h.Port = "own", 2202 },
@@ -44,6 +47,9 @@ func TestIniHostLineBeatsGroupVars(t *testing.T) {
 			hosts, err := m.GetHosts(pattern)
 			require.NoError(t, err)
 			require.Len(t, hosts, 1)
+			for name, value := range hosts[0].Vars {
+				require.False(t, strings.Contains(name, "pass") && value == "own", "%s: %s among the variables", line, name)
+			}
 			got, err := e.resolveConnection(t.Context(), hosts[0], nil)
 			require.NoError(t, err)
 			want := fromGroup
@@ -59,7 +65,7 @@ func TestIniHostLineAndOtherSources(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "host_vars"), 0o700))
 	for name, data := range map[string]string{
-		"a.ini":              "[web]\nnode ansible_user=own ansible_port=2202 ansible_password=line-pass\nboss@brace:2203 ansible_password=pa{{ss\n[web:vars]\nansible_user=group\nansible_port=2201\nansible_password=group-pass\n",
+		"a.ini":              "[web]\nnode ansible_user=own ansible_port=2202 ansible_password=line-pass\nboss@brace:2203 ansible_password=pa{ss\n[web:vars]\nansible_user=group\nansible_port=2201\nansible_password=group-pass\n",
 		"b.ini":              "[other]\nbrace ansible_user=other ansible_port=2204\n",
 		"host_vars/node.yml": "ansible_ssh_port: 2205\nansible_user: rescue\nansible_password: rotated\n",
 	} {
@@ -82,5 +88,24 @@ func TestIniHostLineAndOtherSources(t *testing.T) {
 		got[r.Name] = types.Host{User: r.User, Password: r.Password, Port: r.Port}
 	}
 	require.Equal(t, types.Host{User: "rescue", Password: "rotated", Port: 2202}, got["node"])
-	require.Equal(t, types.Host{User: "boss", Password: "pa{{ss", Port: 2203}, got["brace"])
+	require.Equal(t, types.Host{User: "boss", Password: "pa{ss", Port: 2203}, got["brace"])
+}
+
+// A group's sudo password that refers to the ssh password gets the host's own.
+func TestIniHostLinePasswordInGroupTemplate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	require.NoError(t, os.WriteFile(path, []byte("[web]\nnode ansible_password=own\n[web:vars]\nansible_password=group\nansible_become_password={{ansible_password}}\n"), 0o600))
+	log := logger.New(false)
+	e, _, _, _, _, _ := createTestEngine()
+	e.templateEngine = template.NewEngine()
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{path})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"own", "own"}, []string{got.Password, got.BecomePassword})
 }
