@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -446,6 +447,9 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 			if name != "" {
 				recordVarSources(msl.sources.Hosts, name, host.Vars, source)
 				msl.sources.recordHostVars(host, host.Vars, source)
+				if len(host.HostLine) > 0 {
+					msl.sources.hostLines[name] = source
+				}
 			}
 		}
 		for name, group := range inv.Groups {
@@ -507,6 +511,15 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			}
 			if host.User != "" && host.User != existingHost.User {
 				existingHost.User = host.User
+			}
+			if len(host.HostLine) > 0 {
+				// a copy: group entries share the map
+				line := maps.Clone(existingHost.HostLine)
+				if line == nil {
+					line = make(map[string]interface{})
+				}
+				maps.Copy(line, host.HostLine)
+				existingHost.HostLine = line
 			}
 			// Merge variables (last-occurrence wins)
 			if host.Vars != nil {

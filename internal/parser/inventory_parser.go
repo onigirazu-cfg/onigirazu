@@ -861,11 +861,10 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	var user, address, name string
 	port := 22
 	own := map[string]interface{}{}
-	comment := false
-	// quotes, templates and trailing comments are not read here: such a value
-	// does not replace the one of a group
+	// quotes and templates are not read here: such a value does not replace the
+	// one of a group
 	setOwn := func(name, value string) {
-		if !comment && value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+		if value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
 			own[name] = value
 		}
 	}
@@ -902,7 +901,9 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	}
 
 	for i := 1; i < len(parts); i++ {
-		comment = comment || strings.HasPrefix(parts[i], "#")
+		if strings.HasPrefix(parts[i], "#") {
+			break // the rest is a comment
+		}
 		if strings.Contains(parts[i], "=") {
 			varParts := strings.SplitN(parts[i], "=", 2)
 			key := strings.TrimSpace(varParts[0])
@@ -915,7 +916,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 			case "ansible_port", "onigirazu_port":
 				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 					host.Port = port
-					if !comment && port > 0 {
+					if port > 0 {
 						own["ansible_port"] = port
 					}
 				}
@@ -924,6 +925,9 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 				setOwn("ansible_user", value)
 			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
 				host.KeyFile = value
+				if home, err := os.UserHomeDir(); err == nil && key == "onigirazu_ssh_private_key_file" && strings.HasPrefix(value, "~/") {
+					value = filepath.Join(home, value[2:])
+				}
 				setOwn("ansible_ssh_private_key_file", value)
 			case "ansible_password", "onigirazu_password":
 				host.Password = value

@@ -94,7 +94,7 @@ func TestIniHostLineAndOtherSources(t *testing.T) {
 // A group's sudo password that refers to the ssh password gets the host's own.
 func TestIniHostLinePasswordInGroupTemplate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts.ini")
-	require.NoError(t, os.WriteFile(path, []byte("[web]\nnode ansible_password=own\n[web:vars]\nansible_password=group\nansible_become_password={{ansible_password}}\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("[web]\nnode ansible_password=own\n[web:vars]\nansible_ssh_pass=group\nansible_become_password={{ansible_ssh_pass}}\n"), 0o600))
 	log := logger.New(false)
 	e, _, _, _, _, _ := createTestEngine()
 	e.templateEngine = template.NewEngine()
@@ -108,4 +108,35 @@ func TestIniHostLinePasswordInGroupTemplate(t *testing.T) {
 	got, err := e.resolveConnection(t.Context(), hosts[0], nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"own", "own"}, []string{got.Password, got.BecomePassword})
+	// ad hoc commands use the fields of the inventory host as they are
+	require.Equal(t, []string{"own", "own"}, []string{hosts[0].Password, hosts[0].BecomePassword})
+}
+
+func TestIniHostLineVariablesAndTheirOrigin(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	require.NoError(t, os.WriteFile(path, []byte("[web]\nnode ansible_port=2202 ansible_password=own onigirazu_ssh_private_key_file=~/key # ansible_user=old\n[web:vars]\nansible_port=2201\nansible_user=group\nansible_password=group\nansible_ssh_private_key_file=/group\n"), 0o600))
+	log := logger.New(false)
+	p := parser.NewEnhancedParser(nil, log)
+	loader := inventory.NewMultiSourceLoader(p, log, nil, 0)
+	loader.TrackSources()
+	inv, err := loader.LoadFromMultipleSources(t.Context(), []string{path})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	vars := hosts[0].Vars
+	require.Equal(t, []interface{}{"2202", "group", "/home/me/key", nil}, []interface{}{vars["ansible_port"], vars["ansible_user"], vars["ansible_ssh_private_key_file"], vars["ansible_password"]})
+	entries, err := inventory.EffectiveProvenance(inv, "node", loader.Sources())
+	require.NoError(t, err)
+	from := map[string]string{}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name, "group_") {
+			continue
+		}
+		from[entry.Name] = entry.From
+		require.Equal(t, path, entry.Source, entry.Name)
+	}
+	require.Equal(t, map[string]string{"ansible_port": "host", "ansible_user": "group:web", "ansible_ssh_private_key_file": "host"}, from)
 }

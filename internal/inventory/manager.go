@@ -712,10 +712,12 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	groups := m.orderedHostGroups(host.Name)
 
 	merged := make(map[string]interface{})
+	lineSecrets := make(map[string]interface{})
 	m.visitHostVariables(host, groups, func(_ string, _ *types.Host, vars map[string]interface{}) {
 		for k, v := range vars {
-			if _, ok := v.(hostLineSecret); ok {
+			if secret, ok := v.(hostLineSecret); ok {
 				delete(merged, k)
+				lineSecrets[k] = secret.value
 				continue
 			}
 			merged[k] = v
@@ -730,7 +732,16 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	for k, v := range host.Vars {
 		hostCopy.Vars[k] = v
 	}
-	hostCopy.ConnectionSecrets = lineSecrets(host, hostCopy.Vars)
+	// host_vars and other definitions of the host win over its line
+	for name := range lineSecrets {
+		if _, ok := hostCopy.Vars[name]; ok {
+			delete(lineSecrets, name)
+		}
+	}
+	if len(lineSecrets) > 0 {
+		maps.Copy(lineSecrets, host.ConnectionSecrets)
+		hostCopy.ConnectionSecrets = lineSecrets
+	}
 
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
 	for name, value := range hostCopy.Vars {
@@ -745,6 +756,8 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			overrides[name] = value
 		}
 	}
+	renderVars := maps.Clone(hostCopy.Vars)
+	maps.Copy(renderVars, lineSecrets)
 	data := m.runtimeVars[host.Name].Latest
 	if len(m.literalOverrides) > 0 {
 		data = make(map[string]interface{})
@@ -755,10 +768,10 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			}
 		}
 	}
-	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))
+	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, renderVars, data, m.extraVars))
 	if len(overrides) > 0 {
 		empty := types.Host{Name: host.Name, Vars: map[string]interface{}{}}
-		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, hostCopy.Vars, data, m.extraVars))
+		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, renderVars, data, m.extraVars))
 	}
 
 	names := append([]string(nil), groups...)
@@ -777,9 +790,9 @@ var connectionNames = map[string][]string{
 	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
 }
 
-// hostLineSecret takes the place of a group's password or key file that an INI
-// host line replaces: the value stays in the host's fields, out of variables.
-type hostLineSecret struct{}
+// hostLineSecret takes the place of a group's password that an INI host line
+// replaces: the value is for the connection only, out of the variables.
+type hostLineSecret struct{ value interface{} }
 
 // hostLineVars has the group variables that the settings of the host's INI line
 // replace. Without such a variable the host's own fields already decide.
@@ -787,43 +800,28 @@ func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]int
 	vars := make(map[string]interface{})
 	for setting, value := range host.HostLine {
 		for _, name := range connectionNames[setting] {
-			_, found := m.groupVars["all"][name]
-			for _, g := range groups {
-				_, ok := m.groupVars[g][name]
-				found = found || ok
+			var old interface{}
+			found := false
+			for _, g := range append([]string{"all"}, groups...) {
+				if v, ok := m.groupVars[g][name]; ok {
+					old, found = v, true
+				}
 			}
 			if !found {
 				continue
 			}
 			switch setting {
-			case "ansible_host", "ansible_user", "ansible_port":
-				vars[name] = value
+			case "ansible_password", "ansible_become_password":
+				vars[name] = hostLineSecret{value}
 			default:
-				vars[name] = hostLineSecret{}
+				vars[name] = value
+				if _, text := old.(string); text {
+					vars[name] = fmt.Sprint(value) // tasks keep the type they had
+				}
 			}
 		}
 	}
 	return vars
-}
-
-// lineSecrets are the passwords of the INI line for the connection only, unless
-// host_vars or another definition of the host sets them
-func lineSecrets(host *types.Host, vars map[string]interface{}) map[string]interface{} {
-	secrets := maps.Clone(host.ConnectionSecrets)
-	for _, setting := range []string{"ansible_password", "ansible_become_password"} {
-		value, ok := host.HostLine[setting]
-		for _, name := range connectionNames[setting] {
-			_, set := vars[name]
-			ok = ok && !set
-		}
-		if ok {
-			if secrets == nil {
-				secrets = make(map[string]interface{})
-			}
-			secrets[setting] = value
-		}
-	}
-	return secrets
 }
 
 // orderedHostGroups is shared by the engine's host view and provenance.
