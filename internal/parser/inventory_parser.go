@@ -854,8 +854,13 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 // openQuote tells whether a quote opened in the words is still open after them
 func openQuote(words []string) bool {
 	var quote rune
+	escaped := false
 	for _, c := range strings.Join(words, " ") {
 		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
 		case quote == 0 && (c == '"' || c == '\''):
 			quote = c
 		case c == quote:
@@ -876,10 +881,11 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	var user, address, name string
 	port := 22
 	own := map[string]interface{}{}
+	quoted := false // the word is inside a quoted value
 	// quotes and templates are not read here: such a value does not replace the
 	// one of a group
 	setOwn := func(name, value string) {
-		if value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+		if !quoted && value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
 			own[name] = value
 		}
 	}
@@ -916,7 +922,8 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	}
 
 	for i := 1; i < len(parts); i++ {
-		if strings.HasPrefix(parts[i], "#") && !openQuote(parts[1:i]) {
+		quoted = openQuote(parts[1:i])
+		if strings.HasPrefix(parts[i], "#") && !quoted {
 			break // the rest is a comment
 		}
 		if strings.Contains(parts[i], "=") {
@@ -931,7 +938,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 			case "ansible_port", "onigirazu_port":
 				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 					host.Port = port
-					if _, err := strconv.Atoi(value); err == nil && port > 0 {
+					if _, err := strconv.Atoi(value); err == nil && port > 0 && !quoted {
 						own["ansible_port"] = port
 					}
 				}
