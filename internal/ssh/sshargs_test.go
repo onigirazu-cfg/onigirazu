@@ -88,3 +88,26 @@ func TestExpandHome(t *testing.T) {
 		t.Errorf("expandHome(/abs) = %q", got)
 	}
 }
+
+func TestDisablesHostKeyCheck(t *testing.T) {
+	for args, want := range map[string]bool{
+		"":                                      false,
+		"-o StrictHostKeyChecking=no":           true,
+		"-oStrictHostKeyChecking=no -J bastion": true,
+		"-C -o 'StrictHostKeyChecking=no'":      true,
+		"-vo StrictHostKeyChecking=no":          true,
+		"-o StrictHostKeyChecking=accept-new":   false,
+		`'-o StrictHostKeyChecking=no'`:         true,
+		`"-o ConnectTimeout=5 -o StrictHostKeyChecking=no" '-J bastion'`:                          true,
+		`-o ProxyCommand="ssh -o StrictHostKeyChecking=no -W %h:%p bastion"`:                      false,
+		`-o 'ProxyCommand=ssh -oStrictHostKeyChecking=no -W %h:%p bastion'`:                       false,
+		`"-oProxyCommand=ssh -o StrictHostKeyChecking=no -W %h:%p bastion"`:                       false,
+		`'-o ProxyCommand="ssh -o StrictHostKeyChecking=no -W %h:%p bastion"'`:                    false,
+		`-o StrictHostKeyChecking=no -o ProxyCommand="ssh -W %h:%p bastion"`:                      true,
+		`'-o ProxyCommand="ssh -o StrictHostKeyChecking=no bastion" -o StrictHostKeyChecking=no'`: true,
+	} {
+		if got := DisablesHostKeyCheck(args); got != want {
+			t.Errorf("%s: %v, want %v", args, got, want)
+		}
+	}
+}

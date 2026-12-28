@@ -60,6 +60,24 @@ func parseSSHArgs(args string) sshOptions {
 	return o
 }
 
+// DisablesHostKeyCheck tells whether the SSH arguments of a host turn its host
+// key check off. An option inside a ProxyCommand is for the bastion only.
+func DisablesHostKeyCheck(args string) bool {
+	for _, w := range shellWords(args) {
+		w = strings.TrimSpace(w)
+		option := strings.TrimSpace(strings.TrimPrefix(w, "-o"))
+		if option == "StrictHostKeyChecking=no" {
+			return true
+		}
+		// all the arguments in one pair of quotes, as INI files have them
+		proxy := len(option) >= 12 && strings.EqualFold(option[:12], "ProxyCommand")
+		if strings.HasPrefix(w, "-") && strings.ContainsAny(w, " \t\n") && (!proxy || strings.ContainsAny(w, `'"`)) && DisablesHostKeyCheck(w) {
+			return true
+		}
+	}
+	return false
+}
+
 // shellWords splits like a POSIX shell: quotes group, backslash escapes
 func shellWords(s string) []string {
 	var words []string
