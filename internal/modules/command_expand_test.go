@@ -44,6 +44,7 @@ func TestCommandExpandsWithBarePath(t *testing.T) {
 	require.NoError(t, err)
 	bin := t.TempDir()
 	require.NoError(t, os.Symlink(sh, bin+"/sh"))
+	require.NoError(t, os.WriteFile(bin+"/printenv", []byte("#!/bin/sh\necho wrong\n"), 0o700)) // #nosec G306 -- a program
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	host := pathTestHost()

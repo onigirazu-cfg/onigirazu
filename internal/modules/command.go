@@ -288,6 +288,8 @@ func splitCommandLine(line string) ([]string, error) {
 				i++
 				cur.WriteRune(runes[i])
 				inWord = true
+			case c == '\\':
+				return nil, fmt.Errorf("nothing follows the last backslash in command: %s", line)
 			default:
 				cur.WriteRune(c)
 				inWord = true

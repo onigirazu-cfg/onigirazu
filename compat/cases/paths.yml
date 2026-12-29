@@ -24,7 +24,7 @@
     - {name: removes text, debug: {msg: "{{ r.stdout }}"}}
     - {name: chdir, command: pwd, args: {chdir: "~/app"}, register: r, changed_when: false}
     - {name: chdir path, debug: {msg: "{{ r.stdout }}"}}
-    - {name: command words, command: "printf '%s|' ~/app $APP '$HOME' \\$HOME \"\\$HOME\" $NOPE $TILDE ~nosuch/x --p=~/x $1 a$ $(id)", register: r, changed_when: false}
+    - {name: command words, command: "printf '%s|' ~/app $APP '$HOME' \\$HOME \"\\$HOME\" $NOPE $TILDE ~nosuch/x --p=~/x $1 a$ $(id) ${x/$HOME", register: r, changed_when: false}
     - {name: command output, debug: {msg: "{{ r.stdout }}"}}
     - {name: command unchanged, command: "echo ~ $HOME", args: {expand_argument_vars: false}, register: r, changed_when: false}
     - {name: unchanged output, debug: {msg: "{{ r.stdout }}"}}

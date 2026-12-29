@@ -29,4 +29,6 @@ func TestSplitCommandLine(t *testing.T) {
 
 	_, err := splitCommandLine("echo 'unterminated")
 	assert.Error(t, err)
+	_, err = splitCommandLine(`echo a\`)
+	assert.Error(t, err)
 }

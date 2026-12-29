@@ -144,10 +144,14 @@ func expandPathArgs(ctx context.Context, host types.Host, module string, args ma
 // Keys are $NAME and ~user. A nil value records a negative answer.
 type pathValues map[string]*string
 
-var pathVar = regexp.MustCompile(`\$(\w+|\{[^}]*\})`)
+// An unclosed ${ takes the rest of the value, which then stays as written.
+var pathVar = regexp.MustCompile(`\$(\w+|\{[^}]*\}?)`)
 var pathUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
 
 func varKey(token string) string {
+	if token[1] == '{' && !strings.HasSuffix(token, "}") {
+		return "$"
+	}
 	if token[1] == '{' {
 		return "$" + token[2:len(token)-1]
 	}
@@ -281,14 +285,17 @@ func expandPaths(ctx context.Context, h types.Host, paths []string) error {
 
 // Keep printenv's final newline inside the substitution, then remove just
 // that newline. Positional parameters leave the environment untouched.
-// The task's PATH may lack the tools, so they have a fallback.
+// The task's PATH may lack the tools or have others under their names, so the
+// system's come first.
 const pathLookupScript = `
-command -v printenv >/dev/null || printenv() {
- if [ -x /usr/bin/printenv ]; then /usr/bin/printenv "$@"; else /bin/printenv "$@"; fi
+tool() {
+ if [ -x "/usr/bin/$1" ]; then "/usr/bin/$@"
+ elif [ -x "/bin/$1" ]; then "/bin/$@"
+ else command "$@"
+ fi
 }
-command -v id >/dev/null || id() {
- if [ -x /usr/bin/id ]; then /usr/bin/id "$@"; else /bin/id "$@"; fi
-}
+printenv() { tool printenv "$@"; }
+id() { tool id "$@"; }
 variable() {
  set -- "$(printenv "$1"; printf '.%s' "$?")"
  case ${1##*.} in
