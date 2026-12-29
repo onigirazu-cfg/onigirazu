@@ -24,7 +24,17 @@ data "vsphere_compute_cluster" "cluster" {
   datacenter_id = data.vsphere_datacenter.dc.id
 }
 
+# for an account that may read the root pool but not place VMs in it
+data "vsphere_resource_pool" "pool" {
+  count         = var.resource_pool == "" ? 0 : 1
+  name          = "${var.cluster}/Resources/${var.resource_pool}"
+  datacenter_id = data.vsphere_datacenter.dc.id
+}
+
+# only for a cluster without DRS: DRS may start a VM on another host, and the
+# provider then moves it back, which needs Resource.ColdMigrate
 data "vsphere_host" "host" {
+  count         = var.host == "" ? 0 : 1
   name          = var.host
   datacenter_id = data.vsphere_datacenter.dc.id
 }
@@ -50,6 +60,7 @@ data "vsphere_virtual_machine" "template" {
 
 locals {
   expires = timeadd(plantimestamp(), "${var.ttl_hours}h")
+  pool_id = var.resource_pool == "" ? data.vsphere_compute_cluster.cluster.resource_pool_id : data.vsphere_resource_pool.pool[0].id
 }
 
 resource "vsphere_virtual_machine" "vm" {
@@ -59,8 +70,8 @@ resource "vsphere_virtual_machine" "vm" {
   # deletes anything in the folder with this prefix once it is past its TTL
   name             = "${var.name_prefix}${var.run_id}-${each.key}"
   folder           = var.folder
-  resource_pool_id = data.vsphere_compute_cluster.cluster.resource_pool_id
-  host_system_id   = data.vsphere_host.host.id
+  resource_pool_id = local.pool_id
+  host_system_id   = one(data.vsphere_host.host[*].id)
   datastore_id     = data.vsphere_datastore.ds.id
 
   num_cpus  = var.cpus

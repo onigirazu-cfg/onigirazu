@@ -1,6 +1,6 @@
 ---
 # CS Server Setup Example
-# Specific playbook for cs.rastiegaiev.com
+# Specific playbook for server.example.com
 
 plays:
   - name: "CS Server Configuration"
@@ -18,18 +18,18 @@ plays:
       # Create user directory structure
       - name: "Create projects directory"
         file:
-          path: "/home/usx/projects"
+          path: "/home/deploy/projects"
           state: "directory"
           mode: "0755"
       - name: "Create scripts directory"
         file:
-          path: "/home/usx/scripts"
+          path: "/home/deploy/scripts"
           state: "directory"
           mode: "0755"
       # Create a welcome script
       - name: "Create welcome script"
         file:
-          path: "/home/usx/scripts/welcome.sh"
+          path: "/home/deploy/scripts/welcome.sh"
           state: "present"
           mode: "0755"
           content: |
@@ -42,7 +42,7 @@ plays:
       # Test the script
       - name: "Run welcome script"
         script:
-          cmd: "/home/usx/scripts/welcome.sh"
+          cmd: "/home/deploy/scripts/welcome.sh"
         register: welcome_output
 
       - name: "Display welcome output"
@@ -51,12 +51,12 @@ plays:
       # Create a simple config file
       - name: "Create server config"
         file:
-          path: "/home/usx/.server_config"
+          path: "/home/deploy/.server_config"
           state: "present"
           content: |
             # CS Server Configuration
-            SERVER_NAME=cs.rastiegaiev.com
-            USER=usx
+            SERVER_NAME=server.example.com
+            USER=deploy
             SETUP_DATE={{ onigirazu_date_time.iso8601 }}
             ONIGIRAZU_VERSION=latest
           mode: "0644"

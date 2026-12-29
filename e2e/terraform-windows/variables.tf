@@ -10,7 +10,16 @@ variable "vsphere_password" {
 
 variable "datacenter" { type = string }
 variable "cluster" { type = string }
-variable "host" { type = string }
+variable "resource_pool" {
+  description = "Resource pool below the cluster's root pool; empty = the root pool"
+  type        = string
+  default     = ""
+}
+variable "host" {
+  description = "Host for the VMs; empty = DRS places them"
+  type        = string
+  default     = ""
+}
 variable "datastore" { type = string }
 variable "network" { type = string }
 variable "folder" { type = string }

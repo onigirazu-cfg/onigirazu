@@ -35,7 +35,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for v in vsphere_server vsphere_user vsphere_password datacenter cluster host datastore network folder library; do
+for v in vsphere_server vsphere_user vsphere_password datacenter cluster datastore network folder library; do
   n="TF_VAR_$v"
   [ -n "${!n:-}" ] || die "$n is not set"
 done
@@ -112,7 +112,7 @@ for key in $(jq -r 'keys[]' <<<"$hosts_json"); do
     # templates, VirtualMachine.Provisioning.MarkAsVM); a running linked
     # clone keeps it, the janitor retries
     if [ "$(govc vm.info -json "$old" | jq -r '(.virtualMachines // .VirtualMachines // [])[0].config.template')" = true ]; then
-      govc vm.markasvm -pool "/$TF_VAR_datacenter/host/$TF_VAR_cluster/Resources" "$old" || { echo "$key: $old: markasvm failed"; continue; }
+      govc vm.markasvm -pool "/$TF_VAR_datacenter/host/$TF_VAR_cluster/Resources${TF_VAR_resource_pool:+/$TF_VAR_resource_pool}" "$old" || { echo "$key: $old: markasvm failed"; continue; }
     fi
     # shellcheck disable=SC2086
     govc vm.destroy "$old" && "$HERE/dhcp-leases.sh" remove $old_macs || echo "$key: $old not removed (linked clones still running?)"

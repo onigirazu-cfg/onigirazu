@@ -1,12 +1,12 @@
 # Примеры запуска Onigirazu
 
-## Запуск к удаленному хосту cs.rastiegaiev.com
+## Запуск к удаленному хосту server.example.com
 
 ### Базовая команда
 
 ```bash
 # Перейдите в директорию examples
-cd /Users/denys.rastiegaiev/work/go_teransible/examples
+cd examples/
 
 # Запуск playbook для управления пакетами
 onigirazu -inventory inventory-remote.yml -config onigirazu.yml -playbook 01-package-management.yml
@@ -17,7 +17,7 @@ onigirazu -inventory inventory-remote.yml -config onigirazu.yml -playbook 01-pac
 
 ### Расположение файлов
 
-Все файлы находятся в директории `/Users/denys.rastiegaiev/work/go_teransible/examples/`:
+Все файлы находятся в директории `examples/`:
 
 - `onigirazu.yml` - конфигурационный файл
 - `inventory-remote.yml` - инвентарь для удаленного хоста
@@ -90,10 +90,10 @@ onigirazu -inventory inventory-remote.yml -config onigirazu.yml -diff -playbook 
 ssh-keygen -t rsa -b 4096 -C "your_email@example.com"
 
 # Копирование ключа на сервер
-ssh-copy-id usx@cs.rastiegaiev.com
+ssh-copy-id deploy@server.example.com
 
 # Проверка подключения
-ssh usx@cs.rastiegaiev.com
+ssh deploy@server.example.com
 ```
 
 ### 2. Настройка SSH config
@@ -102,8 +102,8 @@ ssh usx@cs.rastiegaiev.com
 
 ```
 Host cs-server
-    HostName cs.rastiegaiev.com
-    User usx
+    HostName server.example.com
+    User deploy
     IdentityFile ~/.ssh/id_rsa
     Port 22
 ```
@@ -124,10 +124,10 @@ groups:
 
 ```bash
 # Ping хоста
-ping cs.rastiegaiev.com
+ping server.example.com
 
 # Проверка SSH подключения
-ssh -v usx@cs.rastiegaiev.com
+ssh -v deploy@server.example.com
 
 # Тест с Onigirazu (если поддерживается ping модуль)
 onigirazu -inventory inventory-remote.yml -config onigirazu.yml -playbook quick-test.yml
