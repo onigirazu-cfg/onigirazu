@@ -501,8 +501,14 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 					if group.Hosts == nil {
 						group.Hosts = make(map[string]*types.Host)
 					}
-					if host != nil && !host.Kept && group.KeptChildren[childName] {
-						kept := *host
+					if group.KeptChildren[childName] && (host == nil || !host.Kept) {
+						kept := types.Host{}
+						if host == nil {
+							host = m.findHostInOtherGroups(inventory, hostName, "")
+						}
+						if host != nil {
+							kept = *host
+						}
 						kept.Kept = true
 						host = &kept
 					}

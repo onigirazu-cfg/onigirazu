@@ -150,12 +150,15 @@ func (m *Manager) addToGroup(host *types.Host, name string, parents []string) {
 			m.groupVars[name] = map[string]interface{}{}
 		}
 	}
-	if g.Hosts == nil {
-		g.Hosts = map[string]*types.Host{}
+	put := func(g *types.Group) {
+		if g.Hosts == nil {
+			g.Hosts = map[string]*types.Host{}
+		}
+		if own, ok := g.Hosts[host.Name]; !ok || (own != nil && own.Kept && !host.Kept) {
+			g.Hosts[host.Name] = host
+		}
 	}
-	if _, ok := g.Hosts[host.Name]; !ok {
-		g.Hosts[host.Name] = host
-	}
+	put(g)
 	for _, p := range parents {
 		if p == "" || p == name {
 			continue
@@ -183,9 +186,7 @@ func (m *Manager) addToGroup(host *types.Host, name string, parents []string) {
 			if m.inventory.Groups[p] == nil {
 				m.inventory.Groups[p] = &types.Group{Name: p, Hosts: map[string]*types.Host{}}
 			}
-			if _, ok := m.inventory.Groups[p].Hosts[host.Name]; !ok {
-				m.inventory.Groups[p].Hosts[host.Name] = host
-			}
+			put(m.inventory.Groups[p])
 			up(p)
 		}
 	}
@@ -196,8 +197,6 @@ func (m *Manager) addToGroup(host *types.Host, name string, parents []string) {
 			all = &types.Group{Name: "all", Hosts: map[string]*types.Host{}}
 			m.inventory.Groups["all"] = all
 		}
-		if _, ok := all.Hosts[host.Name]; !ok {
-			all.Hosts[host.Name] = host
-		}
+		put(all)
 	}
 }

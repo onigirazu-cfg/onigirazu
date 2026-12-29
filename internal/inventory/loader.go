@@ -558,6 +558,9 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 		if group.Hosts != nil {
 			hosts := maps.Clone(group.Hosts)
+			for name := range hosts {
+				delete(msl.bareKept, groupMember{groupName, name})
+			}
 			for name, host := range existing.Hosts {
 				if _, listed := hosts[name]; !listed {
 					hosts[name] = msl.keepHost(host)

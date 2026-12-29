@@ -180,6 +180,10 @@ func TestMergeKeptHostComesLast(t *testing.T) {
 			map[string]string{"parent": "192.0.2.2"}},
 		{"kept child", "ini", []string{"[alpha:children]\nzeta\n[zeta]\napp ansible_host=192.0.2.1\n", "[alpha:children]\nempty\n[empty]\n[beta]\napp ansible_host=192.0.2.2\n"},
 			map[string]string{"all": "192.0.2.2", "alpha": "192.0.2.1"}},
+		{"bare in a kept child", "yml", []string{"groups: {root: {children: [middle, zeta]}, middle: {children: [bare]}, bare: {hosts: {app: }}, alpha: {hosts: {app: {address: 192.0.2.1}}}, zeta: {}}", "groups: {zeta: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {middle: {children: []}}"},
+			map[string]string{"root": "192.0.2.2", "middle": "192.0.2.1"}},
+		{"listed again", "yml", []string{"groups: {parent: {hosts: {app: }}, alpha: {hosts: {app: {address: 192.0.2.1}}}}", "groups: {parent: {hosts: {}}}", "groups: {parent: {hosts: {app: }, children: [zeta]}, zeta: {hosts: {app: {address: 192.0.2.2}}}}"},
+			map[string]string{"parent": "192.0.2.1"}},
 		{"bare in a child", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: }}}"},
 			map[string]string{"parent": "192.0.2.1", "kid": "192.0.2.1"}},
 		{"ungrouped", "ini", []string{"app ansible_host=192.0.2.1\n", "[zeta]\napp ansible_host=192.0.2.2\n"},
@@ -225,15 +229,17 @@ func TestMergeKeptHostAtRuntime(t *testing.T) {
 		_, m, _ := loadMergedHosts(t, "yml",
 			"groups: {blue: {hosts: {app: {address: 192.0.2.1, user: first}}}}",
 			"groups: {blue: {hosts: {}}, green: {hosts: {app: {user: second, vars: {onigirazu_host: 192.0.2.2}}}}}")
-		require.NoError(t, m.AddHost("app", nil, []string{"stage"}))
-		for group, user := range map[string]string{"stage": "second", "blue": "first"} {
+		hosts, err := m.GetHosts("blue")
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		assert.Equal(t, "first", hosts[0].User)
+		assert.NotContains(t, hosts[0].Vars, "onigirazu_host")
+		require.NoError(t, m.AddHost("app", nil, []string{"stage", "blue"}))
+		for group, user := range map[string]string{"stage": "second", "blue": "second"} {
 			hosts, err := m.GetHosts(group)
 			require.NoError(t, err)
 			require.Len(t, hosts, 1)
 			assert.Equal(t, user, hosts[0].User, group)
-			if group == "blue" {
-				assert.NotContains(t, hosts[0].Vars, "onigirazu_host")
-			}
 		}
 	}
 }
