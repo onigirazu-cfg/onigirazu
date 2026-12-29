@@ -11,6 +11,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
 	"github.com/onigirazu-cfg/onigirazu/internal/template"
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 // Templates on an INI host line are rendered for the connection.
@@ -53,5 +54,32 @@ word=secret
 			require.NotContains(t, hosts[0].Vars, "ansible_password")
 			require.NotContains(t, hosts[0].Vars, "ansible_become_password")
 		})
+	}
+}
+
+// The strongest name decides, and variables of the play are known.
+func TestIniHostLineTemplateNames(t *testing.T) {
+	for text, want := range map[string]types.Host{
+		"[web]\napp onigirazu_port=2201\n[db]\napp ansible_port='{{ slot }}' slot=2202\n":    {Address: "app", Port: 2201},
+		"[web]\napp onigirazu_host='{{ endpoint }}'\n[web:vars]\nonigirazu_host=192.0.2.9\n": {Address: "192.0.2.10", Port: 22},
+		"[web]\napp ansible_port='{{ \"2202 \" }}'\n[web:vars]\nansible_port=2209\n":         {Address: "app", Port: 2202},
+		"[web]\ndeploy@app ansible_host={{endpoint}}\n":                                      {Address: "192.0.2.10", Port: 22, User: "deploy"},
+		"[web]\ndeploy@app ansible_user='{{ login }}'\n":                                     {Address: "app", Port: 22, User: "ops"},
+	} {
+		path := filepath.Join(t.TempDir(), "hosts.ini")
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+		log := logger.New(false)
+		p := parser.NewEnhancedParser(nil, log)
+		inv, err := p.ParseInventory(t.Context(), path)
+		require.NoError(t, err)
+		m := inventory.NewManager(p, log, nil)
+		require.NoError(t, m.SetInventory(inv))
+		hosts, err := m.GetHosts("web")
+		require.NoError(t, err)
+		e, _, _, _, _, _ := createTestEngine()
+		e.templateEngine = template.NewEngine()
+		got, err := e.resolveConnection(t.Context(), hosts[0], map[string]interface{}{"endpoint": "192.0.2.10", "login": "ops"})
+		require.NoError(t, err, text)
+		require.Equal(t, want, types.Host{Address: got.Address, Port: got.Port, User: got.User}, text)
 	}
 }

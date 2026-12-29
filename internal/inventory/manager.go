@@ -858,12 +858,12 @@ type hostLineSecret struct{ value interface{} }
 // variables or rendered: without that the fields of the host decide.
 func competingHostLine(host *types.Host, vars, secrets map[string]interface{}) map[string]interface{} {
 	line := maps.Clone(host.HostLine)
-	for alias, value := range host.HostLine {
+	for alias := range host.HostLine {
 		setting, _ := types.ConnectionSetting(alias)
-		if text := fmt.Sprint(value); strings.Contains(text, "{{") || strings.Contains(text, "{%") {
-			continue
-		}
-		if !slices.ContainsFunc(ConnectionNames[setting], func(name string) bool { return vars[name] != nil || secrets[name] != nil }) {
+		if !slices.ContainsFunc(ConnectionNames[setting], func(name string) bool {
+			text := fmt.Sprint(host.HostLine[name])
+			return vars[name] != nil || secrets[name] != nil || strings.Contains(text, "{{") || strings.Contains(text, "{%")
+		}) {
 			delete(line, alias)
 		}
 	}
