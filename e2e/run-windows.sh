@@ -56,7 +56,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for v in vsphere_server vsphere_user vsphere_password datacenter cluster host datastore network folder library; do
+for v in vsphere_server vsphere_user vsphere_password datacenter cluster datastore network folder library; do
   n="TF_VAR_$v"
   [ -n "${!n:-}" ] || die "$n is not set"
 done

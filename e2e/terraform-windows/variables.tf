@@ -15,7 +15,11 @@ variable "resource_pool" {
   type        = string
   default     = ""
 }
-variable "host" { type = string }
+variable "host" {
+  description = "Host for the VMs; empty = DRS places them"
+  type        = string
+  default     = ""
+}
 variable "datastore" { type = string }
 variable "network" { type = string }
 variable "folder" { type = string }
