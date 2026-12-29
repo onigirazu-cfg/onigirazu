@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Script for running enhanced package management system demonstration
-# Host: cs.rastiegaiev.com, User: usx
+# Host: server.example.com, User: deploy
 
 set -e
 
@@ -37,27 +37,27 @@ fi
 
 log "🚀 Starting Enhanced Package Management Demo"
 echo "=============================================="
-echo "Target Host: cs.rastiegaiev.com"
-echo "User: usx"
+echo "Target Host: server.example.com"
+echo "User: deploy"
 echo "Demo Type: Enhanced Package Management with Go Concurrency"
 echo ""
 
 # Check host availability
 log "🔍 Checking host connectivity..."
-if ping -c 1 cs.rastiegaiev.com >/dev/null 2>&1; then
-    success "Host cs.rastiegaiev.com is reachable"
+if ping -c 1 server.example.com >/dev/null 2>&1; then
+    success "Host server.example.com is reachable"
 else
-    warning "Host cs.rastiegaiev.com is not reachable via ping (this might be normal if ICMP is blocked)"
+    warning "Host server.example.com is not reachable via ping (this might be normal if ICMP is blocked)"
 fi
 
 # Check SSH availability
 log "🔐 Testing SSH connectivity..."
-if timeout 10 ssh -o ConnectTimeout=5 -o BatchMode=yes usx@cs.rastiegaiev.com exit 2>/dev/null; then
-    success "SSH connection to usx@cs.rastiegaiev.com successful"
+if timeout 10 ssh -o ConnectTimeout=5 -o BatchMode=yes deploy@server.example.com exit 2>/dev/null; then
+    success "SSH connection to deploy@server.example.com successful"
 else
     warning "SSH connection test failed. Please ensure:"
     echo "  - SSH key is properly configured"
-    echo "  - User 'usx' exists on cs.rastiegaiev.com"
+    echo "  - User 'deploy' exists on server.example.com"
     echo "  - SSH service is running on port 22"
     echo ""
     read -p "Continue anyway? (y/N): " -n 1 -r

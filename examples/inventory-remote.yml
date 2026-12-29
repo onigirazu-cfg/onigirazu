@@ -1,14 +1,14 @@
 ---
 # Remote server inventory configuration
-# Example for cs.rastiegaiev.com with user usx
+# Example for server.example.com with user deploy
 
 groups:
   remote_servers:
     hosts:
       cs_server:
-        onigirazu_host: cs.rastiegaiev.com
-        onigirazu_user: usx
-        onigirazu_ssh_private_key_file: /Users/denys.rastiegaiev/.ssh/id_rsa
+        onigirazu_host: server.example.com
+        onigirazu_user: deploy
+        onigirazu_ssh_private_key_file: ~/.ssh/id_rsa
         onigirazu_port: 22
         # onigirazu_become: true  # uncomment if sudo is needed
         # onigirazu_become_user: root  # uncomment if sudo is needed
@@ -16,9 +16,9 @@ groups:
   all:
     hosts:
       cs_server:
-        onigirazu_host: cs.rastiegaiev.com
-        onigirazu_user: usx
-        onigirazu_ssh_private_key_file: /Users/denys.rastiegaiev/.ssh/id_rsa
+        onigirazu_host: server.example.com
+        onigirazu_user: deploy
+        onigirazu_ssh_private_key_file: ~/.ssh/id_rsa
         onigirazu_port: 22
 
 # Alternative configuration with password authentication
@@ -27,7 +27,7 @@ groups:
 #   remote_servers:
 #     hosts:
 #       cs_server:
-#         onigirazu_host: cs.rastiegaiev.com
-#         onigirazu_user: usx
-#         onigirazu_ssh_pass: "your_password"
-#         onigirazu_become_pass: "sudo_password"
+#         onigirazu_host: server.example.com
+#         onigirazu_user: deploy
+#         onigirazu_password: "your_password"
+#         onigirazu_become_password: "sudo_password"
