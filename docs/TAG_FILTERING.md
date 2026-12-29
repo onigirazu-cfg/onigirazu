@@ -85,21 +85,24 @@ onigirazu apply playbook.yml --skip-tags debug,test
 
 ### `always`
 
-Tasks tagged `always` run with any `--tags` value and any `--skip-tags` value, except `--skip-tags always`:
+Tasks tagged `always` run with any `--tags` value. `--skip-tags` skips them, as in ansible-core, when it names `always`, another tag of the task, or `tagged`. `--skip-tags all` leaves them running unless `always` is skipped too:
 
 ```bash
-# 'always' tasks run:
+# a task tagged [always, debug] runs:
 onigirazu apply playbook.yml --tags setup
-onigirazu apply playbook.yml --skip-tags debug
 onigirazu apply playbook.yml --tags untagged
+onigirazu apply playbook.yml --skip-tags all
 
-# 'always' tasks are skipped:
+# and is skipped:
 onigirazu apply playbook.yml --skip-tags always
+onigirazu apply playbook.yml --skip-tags debug
+onigirazu apply playbook.yml --skip-tags tagged
+onigirazu apply playbook.yml --skip-tags all,always
 ```
 
 ### `never`
 
-Tasks tagged `never` do not run, with any filter, including `--tags never` or `--tags` with one of their other tags. To run such a task, remove the `never` tag.
+Tasks tagged `never` run only when `--tags` names one of their tags (`never` or another one), as in ansible-core. `--tags all` and `--tags tagged` do not run them.
 
 A task tagged both `always` and `never` runs (`always` is checked first).
 
@@ -107,11 +110,12 @@ A task tagged both `always` and `never` runs (`always` is checked first).
 
 For each task:
 
-1. Tagged `always`: runs, unless `--skip-tags` contains `always`
-2. Tagged `never`: skipped
-3. Any tag listed in `--skip-tags`: skipped
-4. `--tags`: `tagged` / `untagged` / a tag list must match
-5. No `--tags`: runs
+1. `--skip-tags` contains `all`: skipped, unless tagged `always` and `always` is not skipped too
+2. Otherwise, a tag of the task in `--skip-tags`, or `tagged` / `untagged` matching it: skipped
+3. Tagged `always`: runs
+4. Tagged `never`: skipped, unless `--tags` names one of its tags
+5. `--tags`: `tagged` / `untagged` / a tag list must match
+6. No `--tags`: runs
 
 Tag matching is case-insensitive (`--tags Setup` matches `setup`).
 
@@ -256,7 +260,7 @@ onigirazu drift playbook.yml --tags setup
 
 ### Task running when it shouldn't
 
-1. Does it have the `always` tag? Skip it with `--skip-tags always`.
+1. Does it have the `always` tag? Skip it with `--skip-tags always` or one of its other tags.
 2. Is it untagged while no `--tags` is given? Untagged tasks run by default.
 3. Does it inherit a matching tag from a block, include or `include_role`?
 

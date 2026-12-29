@@ -46,8 +46,8 @@ func TestRender_WhitespaceControl(t *testing.T) {
 	defer e.Close()
 	vars := map[string]interface{}{"xs": []interface{}{"a", "b"}, "n": 1}
 	cases := map[string]string{
-		// expected values are what Jinja2 renders with trim_blocks (Ansible)
-		"list:\n  {%- for x in xs %}\n  - {{ x }}\n  {%- endfor %}\n":                       "list:  - a  - b",
+		// expected values are what Ansible's template module writes
+		"list:\n  {%- for x in xs %}\n  - {{ x }}\n  {%- endfor %}\n":                       "list:  - a  - b\n",
 		"# h\n{% for x in xs %}\n{{ x }}{% if loop.first %} p{% endif %}\n\n{% endfor %}\n": "# h\na p\nb\n",
 		"n = {{- n -}} ;":              "n =1;",
 		"a {%- if n %} b {%- endif %}": "a b",

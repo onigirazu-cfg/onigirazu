@@ -2,7 +2,10 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -11,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/validator"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -465,9 +469,25 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 			out = append(out, task)
 			continue
 		}
+		// A conditional dynamic include may never run. Leave it for the
+		// host's when check instead of opening a literal template as a path.
+		if task.When != "" {
+			name, _ := task.Args["name"].(string)
+			if task.Module == "include_role" && expression.HasTemplate(name) || !task.IncludeStatic && expression.HasTemplate(task.Include) {
+				if task.Include != "" {
+					task.Module = "include_tasks"
+				}
+				out = append(out, task)
+				continue
+			}
+		}
 		if task.Module == "include_role" || task.Module == "import_role" {
 			if err := p.loadIncludedRole(ctx, &task, depth); err != nil {
-				return nil, err
+				if task.Module == "import_role" {
+					return nil, err
+				}
+				// Report dynamic role errors only after the host passes its condition.
+				task.IncludeError = err
 			}
 			out = append(out, task)
 			continue
@@ -482,6 +502,13 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 		}
 		included, err := p.loadIncludedTasks(ctx, path)
 		if err != nil {
+			// A role or enclosing block may still skip this include.
+			var pathErr *fs.PathError
+			if !task.IncludeStatic && !expression.HasTemplate(task.Include) && errors.As(err, &pathErr) {
+				task.Module, task.IncludeError = "include_tasks", err
+				out = append(out, task)
+				continue
+			}
 			return nil, err
 		}
 		included, err = p.expandIncludes(ctx, included, filepath.Dir(path), depth+1)
@@ -491,9 +518,10 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 		// run_once on include_tasks: its tasks run on one host, not each
 		// of them once (an outer include's group wins over an inner one's);
 		// import_tasks passes run_once on to each task
+		includeID := onceGroups.Add(1)
 		group := ""
 		if task.RunOnce && !task.IncludeStatic {
-			group = fmt.Sprintf("%s#%d", path, onceGroups.Add(1))
+			group = fmt.Sprintf("%s#%d", path, includeID)
 		}
 		if task.Loop != nil {
 			for i := range included {
@@ -503,6 +531,11 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 			}
 		}
 		for i := range included {
+			// A static import's tasks are known and declare themselves:
+			// only a dynamic include holds every family while unreached.
+			if !task.IncludeStatic {
+				included[i].IncludeGroups = append(included[i].IncludeGroups, includeID)
+			}
 			// the include's become; the included task's own settings win
 			if (task.BecomeSet || task.Become) && !included[i].BecomeSet {
 				included[i].Become, included[i].BecomeExpr, included[i].BecomeSet = task.Become, task.BecomeExpr, task.BecomeSet
@@ -516,13 +549,13 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 			// vars of the include apply to every included task and win over
 			// the task's own, as Ansible's include params do
 			if len(task.Vars) > 0 {
-				merged := map[string]interface{}{}
-				for k, v := range included[i].Vars {
-					merged[k] = v
-				}
-				for k, v := range task.Vars {
-					merged[k] = v
-				}
+				params := map[string]any{}
+				maps.Copy(params, included[i].IncludeParams)
+				maps.Copy(params, task.Vars)
+				included[i].IncludeParams = params
+				merged := map[string]any{}
+				maps.Copy(merged, included[i].Vars)
+				maps.Copy(merged, params)
 				included[i].Vars = merged
 			}
 			// a loop over the include runs each included task over the items
@@ -627,18 +660,11 @@ func (p *EnhancedParser) processRoles(ctx context.Context, playbook *types.Playb
 			if err != nil {
 				return fmt.Errorf("failed to load role %s: %w", roleRef.Name, err)
 			}
-			// includes in a role are relative to its tasks/ and handlers/
-			if role.Tasks, err = p.expandIncludes(ctx, role.Tasks, filepath.Join(role.Path, "tasks"), 0); err != nil {
-				return fmt.Errorf("role %s: %w", roleRef.Name, err)
+			expanded, err := p.expandRole(ctx, role, 0)
+			if err != nil {
+				return err
 			}
-			if role.Handlers, err = p.expandIncludes(ctx, role.Handlers, filepath.Join(role.Path, "handlers"), 0); err != nil {
-				return fmt.Errorf("role %s: %w", roleRef.Name, err)
-			}
-			// tasks brought in by includes point into the role too
-			for _, list := range [][]types.Task{role.Tasks, role.Handlers} {
-				resolveRoleFiles(list, role.Path)
-			}
-			playbook.Plays[i].RoleObjects = append(playbook.Plays[i].RoleObjects, role)
+			playbook.Plays[i].RoleObjects = append(playbook.Plays[i].RoleObjects, expanded)
 		}
 
 		p.logger.Debug("Loaded %d roles for play %d", len(playbook.Plays[i].RoleObjects), i)

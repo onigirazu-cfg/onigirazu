@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,7 +92,17 @@ func (m *UfwModule) Execute(ctx context.Context, host types.Host, args map[strin
 			if err != nil {
 				return fail(fmt.Sprintf("ufw %s: %v", cmd, err))
 			}
-			ruleChanged = !strings.Contains(out, "Skipping")
+			current, err := runShellOnHost(ctx, host, args, `for dir in /etc/ufw /lib/ufw /var/lib/ufw; do
+	for file in "$dir/user.rules" "$dir/user6.rules"; do
+		if [ -f "$file" ]; then
+			grep '^### tuple' "$file" || [ "$?" = 1 ] || exit 1
+		fi
+	done
+done`)
+			if err != nil {
+				return fail(fmt.Sprintf("reading ufw rules: %v", err))
+			}
+			ruleChanged = ufwDryChanged(current, out)
 		} else {
 			out, err := runShellOnHost(ctx, host, args, "ufw "+cmd)
 			if err != nil {
@@ -130,6 +141,48 @@ func (m *UfwModule) Execute(ctx context.Context, host types.Host, args map[strin
 	}
 	result.Duration = time.Since(start)
 	return result, nil
+}
+
+func ufwEndpoints(args map[string]interface{}) (string, string) {
+	src := getStringArg(args, "src", getStringArg(args, "from_ip", getStringArg(args, "from", "any")))
+	dst := getStringArg(args, "dest", getStringArg(args, "to_ip", getStringArg(args, "to", "any")))
+	return src, dst
+}
+
+// A dry run prints the resulting rules even for a no-op delete. Compare
+// ordered tuples for each family ufw processed, including an empty result.
+func ufwDryChanged(current, dry string) bool {
+	var v4, v6 bool
+	for line := range strings.SplitSeq(dry, "\n") {
+		header, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch header {
+		case ":ufw-user-input":
+			v4 = true
+		case ":ufw6-user-input":
+			v6 = true
+		}
+	}
+	tuples := func(text string, ipv6 bool) []string {
+		var lines []string
+		for line := range strings.SplitSeq(text, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "### tuple") {
+				continue
+			}
+			// A port range can also contain a colon. Only inspect the
+			// destination address in a full ufw tuple.
+			address := line
+			if fields := strings.Fields(line); len(fields) > 6 {
+				address = fields[6]
+			}
+			if strings.Contains(address, ":") == ipv6 {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	return v4 && !slices.Equal(tuples(current, false), tuples(dry, false)) ||
+		v6 && !slices.Equal(tuples(current, true), tuples(dry, true))
 }
 
 // ufwRuleChanged reads what ufw said about a rule: "Rule added", "Rule
@@ -173,12 +226,11 @@ func ufwRuleCommand(rule string, args map[string]interface{}) string {
 	if p := getStringArg(args, "proto", getStringArg(args, "protocol", "")); p != "" && p != "any" {
 		parts = append(parts, "proto", shellQuote(p))
 	}
-	src := getStringArg(args, "src", getStringArg(args, "from_ip", getStringArg(args, "from", "any")))
+	src, dst := ufwEndpoints(args)
 	parts = append(parts, "from", shellQuote(src))
 	if fp := getStringArg(args, "from_port", ""); fp != "" {
 		parts = append(parts, "port", shellQuote(fp))
 	}
-	dst := getStringArg(args, "dest", getStringArg(args, "to_ip", getStringArg(args, "to", "any")))
 	parts = append(parts, "to", shellQuote(dst))
 	if p := getStringArg(args, "port", getStringArg(args, "to_port", "")); p != "" {
 		parts = append(parts, "port", shellQuote(p))

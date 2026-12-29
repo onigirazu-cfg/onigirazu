@@ -41,3 +41,34 @@ func TestRenderLazyVars(t *testing.T) {
 		t.Errorf("a value that does not render stays: %v", vars["broken"])
 	}
 }
+
+func TestLazyComments(t *testing.T) {
+	e := &ExecutionEngine{templateEngine: template.NewEngine()}
+	vars := map[string]interface{}{"v": "a{# c #}b {{ x }}", "w": "{# c #}plain", "x": 1}
+	e.renderLazyVars(context.Background(), "h", vars)
+	got, err := e.templateEngine.RenderTaskArgs(context.Background(), map[string]interface{}{"content": "[{{ v }}] [{{ w }}] {# in copy #}end\n"}, vars)
+	if err != nil || got["content"] != "[ab 1] [plain] end\n" {
+		t.Fatalf("content = %q, err = %v", got["content"], err)
+	}
+}
+
+func TestConditionQuotedComment(t *testing.T) {
+	e := &ExecutionEngine{templateEngine: template.NewEngine()}
+	for stdout, want := range map[string]bool{"{# marker #}": true, "other": false} {
+		vars := map[string]interface{}{"r": map[string]interface{}{"stdout": stdout}}
+		got, err := e.conditionHolds(context.Background(), "'{# marker #}' in r.stdout", vars)
+		if err != nil || got != want {
+			t.Errorf("stdout=%q: got %v, %v", stdout, got, err)
+		}
+	}
+}
+
+func TestConditionComments(t *testing.T) {
+	e := &ExecutionEngine{templateEngine: template.NewEngine()}
+	for _, code := range []string{"true {# ignored {{ missing }} #}", "{# prefix #}{{ true }}", "'{# literal #}' == '{# literal #}' {# end #}"} {
+		got, err := e.conditionHolds(context.Background(), code, nil)
+		if err != nil || !got {
+			t.Errorf("%s: %v, %v", code, got, err)
+		}
+	}
+}

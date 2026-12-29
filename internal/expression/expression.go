@@ -53,6 +53,11 @@ var (
 	quoted     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
 )
 
+// HasTemplate reports whether a string contains a Jinja opening delimiter.
+func HasTemplate(s string) bool {
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
+}
+
 // Unwrap returns the expression inside a condition that is one {{ }} block
 func Unwrap(s string) (string, bool) {
 	if m := wholeTemplate.FindStringSubmatch(strings.TrimSpace(s)); m != nil {
@@ -93,19 +98,14 @@ func GoSyntax(code string) bool {
 
 // DefinitionValue keeps scalar types until a rendered argument needs text.
 func DefinitionValue(text string, vars map[string]any) (any, error) {
+	if strings.TrimSpace(text) != text {
+		return nil, nil
+	}
 	code, whole := Unwrap(text)
 	if !whole || strings.Contains(text, "{{-") || strings.Contains(text, "-}}") || GoSyntax(code) {
 		return nil, nil
 	}
-	v, err := Reference(KeepBackslashes(code), vars)
-	if err == nil && v != nil && strings.TrimSpace(text) != text {
-		switch v.(type) {
-		case []any, map[string]any:
-		default:
-			return strings.Replace(text, strings.TrimSpace(text), PyStr(v), 1), nil
-		}
-	}
-	return v, err
+	return Reference(KeepBackslashes(code), vars)
 }
 
 // Eval evaluates an expression; "{{ }}" around it is optional. Undefined

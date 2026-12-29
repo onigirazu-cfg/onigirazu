@@ -100,6 +100,24 @@ tasks:
 - The result (and `register`) is recorded for the current host.
 - `delegate_to` can be a template, e.g. `delegate_to: "{{ groups['lb'][0] }}"`.
 
+### Delegated facts
+
+`setup` and `gather_facts` connect to the delegate. By default the play host
+receives the facts. Set `delegate_facts: true` to store them on the delegate
+instead. This also applies to `set_fact` and modules returning `ansible_facts`.
+Each host keeps its own connection variables. The registered result stays
+on the play host in both modes.
+
+```yaml
+- name: Gather facts for the other host
+  setup: {}
+  delegate_to: db.example.com
+  delegate_facts: true
+
+- debug:
+    msg: "{{ hostvars['db.example.com'].ansible_facts.hostname }}"
+```
+
 ### Host Resolution
 
 1. `localhost`, `127.0.0.1` or `::1`: runs on the control machine with a local connection; no inventory entry is needed.

@@ -224,6 +224,7 @@ type Task struct {
 	// IncludedRole is the role of an include_role/import_role task, loaded
 	// by the parser
 	IncludedRole *Role `yaml:"-" json:"-"`
+	IncludeError error `yaml:"-" json:"-"`
 	// Diff asks modules for the before/after of what they change (--diff)
 	Diff bool `yaml:"-" json:"-"`
 	// RetriesExpr and DelayExpr are retries/delay given as templates,
@@ -231,11 +232,12 @@ type Task struct {
 	RetriesExpr string `yaml:"-" json:"-"`
 	DelayExpr   string `yaml:"-" json:"-"`
 	// Listens are all the topics of a handler's listen (a string or a list)
-	Listens      []string `yaml:"-" json:"-"`
-	BecomeUser   string   `yaml:"become_user,omitempty"`
-	BecomeMethod string   `yaml:"become_method,omitempty"`
-	RunOnce      bool     `yaml:"run_once,omitempty"`
-	DelegateTo   string   `yaml:"delegate_to,omitempty"`
+	Listens       []string `yaml:"-" json:"-"`
+	BecomeUser    string   `yaml:"become_user,omitempty"`
+	BecomeMethod  string   `yaml:"become_method,omitempty"`
+	RunOnce       bool     `yaml:"run_once,omitempty"`
+	DelegateFacts bool     `yaml:"delegate_facts,omitempty"`
+	DelegateTo    string   `yaml:"delegate_to,omitempty"`
 	// block / rescue / always (a task with a block has no module)
 	Block  []Task `yaml:"block,omitempty"`
 	Rescue []Task `yaml:"rescue,omitempty"`
@@ -246,7 +248,7 @@ type Task struct {
 	// CheckMode overrides --check for this task (check_mode: true/false)
 	CheckMode *bool `yaml:"check_mode,omitempty"`
 	// Environment variables for the commands the task runs
-	Environment map[string]interface{} `yaml:"environment,omitempty"`
+	Environment any `yaml:"environment,omitempty"`
 	// Vars are variables of this task only
 	Vars map[string]interface{} `yaml:"vars,omitempty"`
 	// NoLog hides the task's arguments, output and errors from logs and state
@@ -269,6 +271,11 @@ type Task struct {
 	// Key identifies the task across runs (play, role, block path and
 	// name); the engine assigns it
 	Key string `yaml:"-" json:"-"`
+	// ManagedID is local to one run. IncludeGroups identify flattened includes.
+	ManagedID     int      `yaml:"-" json:"-"`
+	IncludeGroups []uint64 `yaml:"-" json:"-"`
+	// IncludeParams keeps include arguments above task vars and set_fact.
+	IncludeParams map[string]any `yaml:"-" json:"-"`
 	// IncludeStatic: Include came from import_tasks
 	IncludeStatic bool `yaml:"-" json:"-"`
 	// OnceGroup marks the tasks of an include_tasks with run_once (set by
@@ -316,6 +323,7 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		"become_method":      true,
 		"run_once":           true,
 		"delegate_to":        true,
+		"delegate_facts":     true,
 		"block":              true,
 		"rescue":             true,
 		"always":             true,
@@ -339,9 +347,8 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		}
 	}
 
-	if env, ok := taskMap["environment"].(map[string]interface{}); ok {
-		t.Environment = env
-	}
+	t.Environment = taskMap["environment"]
+	t.DelegateFacts, _ = yamlBool(taskMap["delegate_facts"])
 	if vars, ok := taskMap["vars"].(map[string]interface{}); ok {
 		t.Vars = vars
 	}
@@ -472,7 +479,11 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	t.BreakWhen = conditionValue(taskMap["break_when"])
 	// include, include_tasks and import_tasks are expanded by the parser
 	for _, key := range []string{"include", "include_tasks", "import_tasks"} {
-		if include, ok := taskMap[key].(string); ok {
+		include, _ := taskMap[key].(string)
+		if options, ok := taskMap[key].(map[string]any); ok {
+			include, _ = options["file"].(string)
+		}
+		if include != "" {
 			t.Include, t.IncludeStatic = include, key == "import_tasks"
 		}
 	}
@@ -744,8 +755,20 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	return nil
 }
 
-// MarshalYAML implements custom YAML marshaling for Task
-// Formats the task using the new simplified syntax (module name as field)
+// CommandEnvironment copies the resolved environment for a host executor.
+func (t *Task) CommandEnvironment() map[string]string {
+	env, _ := t.Environment.(map[string]any)
+	if len(env) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		out[k] = fmt.Sprint(v)
+	}
+	return out
+}
+
+// MarshalYAML formats a task with the module name as a field.
 func (t *Task) MarshalYAML() (interface{}, error) {
 	// Create a map to hold the task structure
 	result := make(map[string]interface{})
@@ -762,6 +785,15 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 	}
 
 	// Add task-level fields
+	if t.Environment != nil {
+		result["environment"] = t.Environment
+	}
+	if t.DelegateTo != "" {
+		result["delegate_to"] = t.DelegateTo
+	}
+	if t.DelegateFacts {
+		result["delegate_facts"] = true
+	}
 	if t.When != "" {
 		result["when"] = t.When
 	}
@@ -860,8 +892,8 @@ type Play struct {
 	IgnoreErrors bool                     `yaml:"ignore_errors,omitempty"`
 	GatherFacts  bool                     `yaml:"gather_facts,omitempty"`
 	// Environment of every task of the play; a task's own environment wins
-	Environment map[string]interface{} `yaml:"environment,omitempty"`
-	Roles       []RoleReference        `yaml:"roles,omitempty"` // NEW: List of roles to execute
+	Environment any             `yaml:"environment,omitempty"`
+	Roles       []RoleReference `yaml:"roles,omitempty"` // NEW: List of roles to execute
 	// BaseDir is the directory of the file the play came from (a playbook
 	// it was imported from): its relative paths start there
 	BaseDir     string  `yaml:"-" json:"-"`
@@ -924,8 +956,11 @@ type TaskResult struct {
 	Ignored bool `json:"ignored,omitempty"`
 	// RolledBack: a failed batch's rollback has undone this change
 	RolledBack bool `json:"rolled_back,omitempty"`
-	// TaskKey is the task's Key; Resources are what the task manages on
-	// the host (the managed state registry)
+	// Keep the execution target and outcome before failed_when for cleanup.
+	Delegate     string `json:"-" yaml:"-"`
+	ModuleFailed bool   `json:"-" yaml:"-"`
+	Dynamic      bool   `json:"-" yaml:"-"`
+	// TaskKey identifies the task that claimed Resources.
 	TaskKey   string                 `json:"task_key,omitempty"`
 	Resources []ManagedResource      `json:"resources,omitempty"`
 	Output    map[string]interface{} `json:"output"`
@@ -1223,7 +1258,8 @@ type PlaybookResult struct {
 	Rollout []BatchReport `json:"rollout,omitempty"`
 	// RolledBack: a batch was unhealthy and its changes were undone
 	RolledBack bool `json:"rolled_back,omitempty"`
-	// Orphans are managed resources no task of the playbook claims any more
+	// Kept explains why cleanup was deferred.
+	Kept    []string        `json:"kept,omitempty"`
 	Orphans []ManagedOrphan `json:"orphans,omitempty"`
 }
 
@@ -1320,6 +1356,10 @@ type Group struct {
 
 // Role represents a reusable role
 type Role struct {
+	// Dependencies are expanded in execution order by the playbook parser.
+	Dependencies []*Role `yaml:"-" json:"-"`
+	Environment  any     `yaml:"-" json:"-"`
+
 	Name        string                 `yaml:"name"`
 	Path        string                 // Filesystem path
 	Description string                 `yaml:"description"`
@@ -1354,17 +1394,19 @@ type RoleMeta struct {
 
 // RoleDependency specifies a role dependency
 type RoleDependency struct {
-	Name string                 `yaml:"name"`
-	Vars map[string]interface{} `yaml:"vars,omitempty"`
+	Environment any                    `yaml:"environment,omitempty"`
+	Name        string                 `yaml:"name"`
+	Vars        map[string]interface{} `yaml:"vars,omitempty"`
 }
 
 // RoleReference is used in playbooks to reference roles
 type RoleReference struct {
-	Name string                 `yaml:"name"`
-	Vars map[string]interface{} `yaml:"vars"`
-	Path string                 `yaml:"path"`
-	Tags []string               `yaml:"tags"`
-	When string                 `yaml:"when,omitempty"` // Conditional execution
+	Environment any                    `yaml:"environment,omitempty"`
+	Name        string                 `yaml:"name"`
+	Vars        map[string]interface{} `yaml:"vars"`
+	Path        string                 `yaml:"path"`
+	Tags        []string               `yaml:"tags"`
+	When        string                 `yaml:"when,omitempty"` // Conditional execution
 }
 
 // UnmarshalYAML accepts hosts as a pattern string or as a list of patterns
@@ -1434,7 +1476,7 @@ func (r *RoleReference) UnmarshalYAML(value *yaml.Node) error {
 	}
 	for k, v := range raw {
 		switch k {
-		case "name", "role", "vars", "path", "tags", "when":
+		case "name", "role", "vars", "path", "tags", "when", "environment":
 			continue
 		}
 		if r.Vars == nil {
@@ -1452,7 +1494,7 @@ func (d *RoleDependency) UnmarshalYAML(value *yaml.Node) error {
 	if err := ref.UnmarshalYAML(value); err != nil {
 		return err
 	}
-	d.Name, d.Vars = ref.Name, ref.Vars
+	d.Name, d.Vars, d.Environment = ref.Name, ref.Vars, ref.Environment
 	return nil
 }
 

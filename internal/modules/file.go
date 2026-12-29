@@ -106,6 +106,10 @@ func (m *FileModule) Execute(ctx context.Context, host types.Host, args map[stri
 	if err != nil || !result.Success {
 		return result, err
 	}
+	if state == "directory" && result.Changed && !inCheckMode(args) {
+		// Just created with its attributes, with no descendants to recurse into.
+		return result, nil
+	}
 	if state == "directory" && getBoolArg(args, "recurse", false) {
 		result, err = m.applyRecursive(ctx, host, args, path, result, startTime)
 		if err != nil || !result.Success {
@@ -255,8 +259,7 @@ func (m *FileModule) applyAttributes(ctx context.Context, host types.Host, args 
 			return fail(fmt.Sprintf("invalid mode %q", mode))
 		}
 		var out string
-		// unchanged so far: the mode captured before the task is current;
-		// a directory just created got its mode with mkdir
+		// unchanged so far: the mode captured before the task is current
 		if b, ok := captured(args, path); ok && !result.Changed && (b["kind"] == "file" || b["kind"] == "directory") && b["mode"] != nil {
 			out = fmt.Sprint(b["mode"])
 		} else if args["_mode_set"] == path {
@@ -440,35 +443,25 @@ func (m *FileModule) ensureFileAbsent(exec *executor.CommandExecutor, path strin
 }
 
 func (m *FileModule) ensureDirectory(exec *executor.CommandExecutor, args map[string]interface{}, path string, result types.TaskResult, startTime time.Time, check bool) (types.TaskResult, error) {
-	// the capture before the task found nothing there: no need to look again
-	output, err := "notexists", error(nil)
-	if b, ok := captured(args, path); !ok || b["kind"] != "absent" {
-		output, err = exec.Execute(fmt.Sprintf(`test -d %s && echo exists || echo notexists`, shellQuote(path)))
-	}
-
-	if err == nil && strings.TrimSpace(output) == "exists" {
-		result.Success = true
-		result.Changed = false
-		result.Output = map[string]interface{}{
-			"message": fmt.Sprintf("Directory %s already exists", path),
-		}
-		result.Duration = time.Since(startTime)
-		return result, nil
-	}
-
+	probe := "if test -d " + shellQuote(path) + "; then echo exists; exit 0; fi"
 	if check {
+		if b, ok := captured(args, path); !ok || b["kind"] != "absent" {
+			if out, err := exec.Execute("sh", "-c", probe); err == nil && strings.TrimSpace(out) == "exists" {
+				result.Output = map[string]interface{}{"message": fmt.Sprintf("Directory %s already exists", path)}
+				result.Duration = time.Since(startTime)
+				return result, nil
+			}
+		}
 		return wouldChange(result, startTime, fmt.Sprintf("directory %s would be created", path))
 	}
 
-	// Create directory, with its mode in the same command
-	createCmd := fmt.Sprintf(`mkdir -p %s`, shellQuote(path))
-	if mode := getStringArg(args, "mode", ""); mode != "" {
-		if want, perr := strconv.ParseUint(mode, 8, 32); perr == nil {
-			createCmd += fmt.Sprintf(" && chmod %04o %s", want, shellQuote(path))
-			args["_mode_set"] = path // applyAttributes need not read it back
-		}
+	script, err := directoryScript(path, args, getStringArg(args, "mode", ""))
+	if err != nil {
+		result.Success = false
+		result.Error = err.Error()
+		return result, nil
 	}
-	_, err = exec.Execute(createCmd)
+	output, err := exec.Execute("sh", "-c", probe+"; "+script)
 	if err != nil {
 		result.Success = false
 		result.Error = fmt.Sprintf("error creating directory: %v", err)
@@ -476,11 +469,12 @@ func (m *FileModule) ensureDirectory(exec *executor.CommandExecutor, args map[st
 		return result, nil
 	}
 
-	result.Success = true
-	result.Changed = true
-	result.Output = map[string]interface{}{
-		"message": fmt.Sprintf("Directory %s created", path),
+	result.Changed = strings.HasSuffix(strings.TrimSpace(output), "created")
+	message := "Directory %s already exists"
+	if result.Changed {
+		message = "Directory %s created"
 	}
+	result.Output = map[string]interface{}{"message": fmt.Sprintf(message, path)}
 	result.Duration = time.Since(startTime)
 	return result, nil
 }

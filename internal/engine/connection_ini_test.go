@@ -144,3 +144,38 @@ func TestIniHostLineVariablesAndTheirOrigin(t *testing.T) {
 	}
 	require.Equal(t, map[string]string{"ansible_port": "host", "ansible_user": "group:web", "ansible_ssh_private_key_file": "host"}, from)
 }
+
+// "{#" in a password is not a comment, whatever source it comes from.
+func TestPasswordWithCommentMarker(t *testing.T) {
+	const pass, become = "a{#b#}c", "{#x"
+	for name, data := range map[string]string{
+		"hosts.yml":  "all:\n  hosts:\n    node: {ansible_password: '" + pass + "', ansible_become_password: '" + become + "'}\n",
+		"group.yml":  "all:\n  vars: {ansible_password: '" + pass + "', ansible_become_password: '" + become + "'}\n  hosts:\n    node: {}\n",
+		"native.yml": "all:\n  hosts:\n    node: {onigirazu_password: '" + pass + "', onigirazu_become_password: '" + become + "'}\n",
+	} {
+		path := filepath.Join(t.TempDir(), name)
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+		log := logger.New(false)
+		e, _, _, _, _, _ := createTestEngine()
+		e.templateEngine = template.NewEngine()
+		p := parser.NewEnhancedParser(nil, log)
+		inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{path})
+		require.NoError(t, err)
+		m := inventory.NewManager(p, log, nil)
+		require.NoError(t, m.SetInventory(inv))
+		hosts, err := m.GetHosts("all")
+		require.NoError(t, err)
+		got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err, name)
+		require.Equal(t, []string{pass, become}, []string{got.Password, got.BecomePassword}, name)
+		e.extraVars = map[string]interface{}{"ansible_password": "-e{#b#}", "onigirazu_password": "-e{#b#}"}
+		got, err = e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err, name)
+		require.Equal(t, "-e{#b#}", got.Password, name)
+		// other settings render comments
+		e.extraVars = map[string]interface{}{"ansible_port": "2222{# alternate port #}"}
+		got, err = e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err, name)
+		require.Equal(t, 2222, got.Port, name)
+	}
+}

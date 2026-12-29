@@ -47,7 +47,14 @@ func init() {
 func NewEngine() *Engine {
 	engine := &Engine{
 		funcMap: template.FuncMap{
-			"default":   defaultFunc,
+			"default":    defaultFunc,
+			"renderSlot": func(mark string) string { return mark },
+			"requireDefined": func(v any) (any, error) {
+				if v == nil {
+					return nil, expression.ErrUndefined
+				}
+				return v, nil
+			},
 			"index":     expression.TemplateIndex,
 			"operand":   expression.TemplateOperand,
 			"receiver":  expression.TemplateReceiver,
@@ -189,30 +196,90 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	variables = expression.EvaluationVars(ctx, e.ExpressionVariables(variables))
 	// no template syntax at all: most arguments; the passes below are
 	// regular expressions over the whole text
-	if !strings.Contains(templateStr, "{") {
+	if !strings.Contains(templateStr, "{") && !strings.HasPrefix(templateStr, "#jinja2:") {
 		return templateStr, nil
 	}
 	opts := blockOptionsFrom(ctx)
+	if strings.HasPrefix(templateStr, "#jinja2:") {
+		var err error
+		templateStr, opts, err = blockHeader(templateStr, opts)
+		if err != nil {
+			return "", err
+		}
+	}
+	// Jinja drops one newline at the end of a template, and Ansible then adds
+	// what the result lacks of the newlines the template ended with: one lost
+	// after a block comes back, and a value ending in a newline gets no second
+	source := strings.TrimSuffix(templateStr, "\n")
+	source, literals := extractLiterals(source, opts)
+	renderer := blockRenderer{Engine: e, blockOptions: opts, literals: literals}
+	out, err := renderer.renderBlocks(ctx, source, variables)
+	if err != nil {
+		return "", err
+	}
+	if out != "" || renderer.printed && (!opts.trim || hasTopLevelExpression(source)) {
+		if missing := endNewlines(templateStr) - endNewlines(out); missing > 0 {
+			out += strings.Repeat("\n", missing)
+		}
+	}
+	return out, nil
+}
+
+func endNewlines(s string) int { return len(s) - len(strings.TrimRight(s, "\n")) }
+
+// An empty expression still prints a value. Comments and raw blocks have
+// already been replaced with placeholders, and skipped branches print nothing.
+func hasTopLevelExpression(text string) bool {
+	depth := 0
+	for i := 0; i+1 < len(text); {
+		if text[i] != '{' || (text[i+1] != '{' && text[i+1] != '%') {
+			i++
+			continue
+		}
+		statement := text[i+1] == '%'
+		if !statement && depth == 0 {
+			return true
+		}
+		end := exprBlockEnd(text, i+2)
+		if end < 0 {
+			break
+		}
+		if statement {
+			fields := strings.Fields(strings.Trim(text[i+2:end-2], "+-"))
+			if len(fields) > 0 {
+				switch fields[0] {
+				case "if", "for":
+					depth++
+				case "endif", "endfor":
+					depth--
+				}
+			}
+		}
+		i = end
+	}
+	return false
+}
+
+// Loop bodies share the source literals and record whether a selected
+// expression printed a value, even an empty string.
+type blockRenderer struct {
+	*Engine
+	blockOptions
+	literals []string
+	printed  bool
+}
+
+func (e *blockRenderer) renderBlocks(ctx context.Context, templateStr string, variables map[string]interface{}) (string, error) {
 	// lstrip_blocks: spaces and tabs before a block tag at the start of a
 	// line go; {%+ keeps them
-	if opts.lstrip {
+	if e.lstrip {
 		templateStr = leadingBlockSpace.ReplaceAllString(templateStr, "$1")
 	}
 	templateStr = strings.ReplaceAll(templateStr, "{%+", "{%")
 	// Jinja whitespace control: {%- / {{- strip before, -%} / -}} after
 	templateStr = trimBefore.ReplaceAllString(templateStr, "$1")
 	templateStr = trimAfter.ReplaceAllString(templateStr, "$1")
-	// {% raw %}...{% endraw %}: the text inside stays as it is
-	templateStr, raws := extractRaw(templateStr)
-	if len(raws) > 0 {
-		out, err := e.Render(ctx, templateStr, variables)
-		if err != nil {
-			return "", err
-		}
-		return restoreRaw(out, raws), nil
-	}
-
-	templateStr, variables, err := selectBlocks(templateStr, variables, opts.trim)
+	templateStr, variables, err := selectBlocks(templateStr, variables, e.trim)
 	if err != nil {
 		return "", err
 	}
@@ -222,16 +289,17 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 	}
 	// trim_blocks (on by default, as in Ansible's template module): no
 	// newline after a block tag
-	if opts.trim {
+	if e.trim {
 		templateStr = blockTagNewline.ReplaceAllString(templateStr, "$1")
 	}
+	e.printed = e.printed || strings.Contains(templateStr, "{{")
 	templateStr, values, exprErr := evalBlocks(ctx, templateStr, variables)
 	var failure *expression.EntryError
 	if errors.As(exprErr, &failure) {
 		return "", exprErr
 	}
 	if !strings.Contains(templateStr, "{{") && !strings.Contains(templateStr, "{%") {
-		return restoreLoops(restoreBlocks(templateStr, values), loops), nil
+		return insertValues(templateStr, values, loops, e.literals), nil
 	}
 
 	// Convert Jinja2-style syntax to Go template syntax
@@ -240,6 +308,14 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 		return "", fmt.Errorf("failed to convert template syntax: %w", err)
 	}
 
+	// Turn source markers into actions before Go emits any bytes. Bind
+	// their values only on the execution copy, never in the shared cache.
+	mixed := len(values)+len(loops)+len(e.literals) > 0
+	if mixed {
+		converted = valueMarker.ReplaceAllStringFunc(converted, func(mark string) string {
+			return "{{renderSlot " + strconv.Quote(mark) + "}}"
+		})
+	}
 	// Get or parse template from cache
 	tmpl, cached := e.templateCache.Get(ctx, converted)
 	if !cached {
@@ -258,6 +334,16 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 		_ = e.templateCache.Set(ctx, converted, tmpl)
 	}
 
+	if mixed {
+		tmpl, err = tmpl.Clone()
+		if err != nil {
+			return "", err
+		}
+		tmpl.Funcs(template.FuncMap{"renderSlot": func(mark string) string {
+			return insertValues(mark, values, loops, e.literals)
+		}})
+	}
+
 	// Execute template using pooled buffer
 	buf := bufferpool.GetBytesBuffer()
 	defer bufferpool.PutBytesBuffer(buf)
@@ -269,56 +355,13 @@ func (e *Engine) Render(ctx context.Context, templateStr string, variables map[s
 		if exprErr != nil {
 			return "", exprErr
 		}
+		if errors.Is(err, expression.ErrUndefined) {
+			return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
+		}
 		return "", fmt.Errorf("failed to execute template: %w", err)
 	}
 
-	// Go templates print a missing variable as "<no value>"; treat it as an
-	// error, as Jinja does. default(...) and "is defined" still work.
-	out := buf.String()
-	if strings.Contains(out, noValue) && !strings.Contains(templateStr, noValue) {
-		return "", fmt.Errorf("%w in %q", expression.ErrUndefined, templateStr)
-	}
-	return restoreLoops(restoreBlocks(out, values), loops), nil
-}
-
-const noValue = "<no value>"
-
-var rawBlock = regexp.MustCompile(`(?s)^\{%\s*raw\s*%\}(.*?)\{%\s*endraw\s*%\}`)
-
-// Skip whole expressions and statements when looking for comments or raw
-// text. A delimiter in a string literal is part of the expression.
-func extractRaw(text string) (string, []string) {
-	if !strings.Contains(text, "{#") && !strings.Contains(text, "raw") {
-		return text, nil
-	}
-	var out strings.Builder
-	var raws []string
-	start := 0
-	for i := 0; i+1 < len(text); i++ {
-		if text[i] != '{' {
-			continue
-		}
-		switch text[i+1] {
-		case '#':
-			if end := strings.Index(text[i+2:], "#}"); end >= 0 {
-				out.WriteString(text[start:i])
-				start = i + end + 4
-				i = start - 1
-			}
-		case '%', '{':
-			if loc := rawBlock.FindStringSubmatchIndex(text[i:]); loc != nil {
-				out.WriteString(text[start:i])
-				fmt.Fprintf(&out, "\x02%d\x02", len(raws))
-				raws = append(raws, text[i+loc[2]:i+loc[3]])
-				start = i + loc[1]
-				i = start - 1
-			} else if end := exprBlockEnd(text, i+2); end >= 0 {
-				i = end - 1
-			}
-		}
-	}
-	out.WriteString(text[start:])
-	return out.String(), raws
+	return buf.String(), nil
 }
 
 // Keep offsets into the original source while hiding delimiters inside
@@ -344,13 +387,6 @@ func controlText(text string) string {
 		i = end - 1
 	}
 	return string(masked)
-}
-
-func restoreRaw(text string, raws []string) string {
-	for i, r := range raws {
-		text = strings.Replace(text, fmt.Sprintf("\x02%d\x02", i), r, 1)
-	}
-	return text
 }
 
 var (
@@ -450,6 +486,14 @@ func indexFields(node parse.Node) {
 		indexFields(n.ElseList)
 	case *parse.ActionNode:
 		indexFields(n.Pipe)
+		// Check only printed values, before Go turns nil into "<no value>".
+		// Literal text and assignments must pass through unchanged.
+		if len(n.Pipe.Decl) == 0 {
+			n.Pipe.Cmds = append(n.Pipe.Cmds, &parse.CommandNode{
+				NodeType: parse.NodeCommand, Pos: n.Pos,
+				Args: []parse.Node{parse.NewIdentifier("requireDefined").SetPos(n.Pos)},
+			})
+		}
 	case *parse.ChainNode:
 		indexFields(n.Node)
 	case *parse.TemplateNode:
@@ -614,11 +658,21 @@ func wrappedInParens(expr string) (string, bool) {
 	return expr[1 : len(expr)-1], depth == 0
 }
 
-func restoreBlocks(text string, values []string) string {
-	for i, v := range values {
-		text = strings.Replace(text, fmt.Sprintf("\x00%d\x00", i), v, 1)
+// Replace in one pass so inserted bytes are never scanned for markers.
+var valueMarker = regexp.MustCompile("\x00[0-9]+\x00|\x01[0-9]+\x01|\x02[0-9]+\x02")
+
+func insertValues(text string, values, loops, literals []string) string {
+	if len(values)+len(loops)+len(literals) == 0 {
+		return text
 	}
-	return text
+	return valueMarker.ReplaceAllStringFunc(text, func(mark string) string {
+		group := [3][]string{values, loops, literals}[mark[0]]
+		i, err := strconv.Atoi(mark[1 : len(mark)-1])
+		if err != nil || i >= len(group) {
+			return mark
+		}
+		return group[i]
+	})
 }
 
 // formatValue prints scalars as Go does and lists and maps as JSON
@@ -655,6 +709,7 @@ func FileVariables(ctx context.Context, vars map[string]any) map[string]any {
 
 // ValidateTemplate validates template syntax
 func (e *Engine) ValidateTemplate(templateStr string) error {
+	templateStr, _ = extractLiterals(templateStr, blockOptions{trim: true})
 	converted, err := e.convertJinja2Syntax(templateStr)
 	if err != nil {
 		return fmt.Errorf("failed to convert template syntax: %w", err)
