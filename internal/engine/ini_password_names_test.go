@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
@@ -16,9 +17,9 @@ import (
 // Passwords stay out of JSON listings and logs, whichever name they have and
 // wherever they are set, and still reach the connection.
 func TestPasswordsStayOutOfOutput(t *testing.T) {
-	ssh := []string{"ansible_password", "ansible_ssh_pass", "onigirazu_password"}
+	ssh := []string{"ansible_password", "ansible_ssh_pass", "onigirazu_password", "password"}
 	sudo := []string{"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"}
-	for i, name := range append(append([]string{}, ssh...), sudo...) {
+	for i, name := range slices.Concat(ssh, sudo, []string{"routeros_api_password"}) {
 		for _, place := range []string{"line", "group", "host_vars", "group_vars"} {
 			t.Run(name+" "+place, func(t *testing.T) {
 				secret := "s3cret-" + name + "-" + place
@@ -64,7 +65,7 @@ func TestPasswordsStayOutOfOutput(t *testing.T) {
 				require.NoError(t, err)
 				if i < len(ssh) {
 					require.Equal(t, secret, got.Password)
-				} else {
+				} else if i < len(ssh)+len(sudo) {
 					require.Equal(t, secret, got.BecomePassword)
 				}
 			})

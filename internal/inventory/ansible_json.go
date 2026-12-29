@@ -125,10 +125,8 @@ func ansibleHostVars(h types.Host) map[string]interface{} {
 	if h.KeyFile != "" {
 		vars["ansible_ssh_private_key_file"] = h.KeyFile
 	}
-	for _, setting := range []string{"ansible_password", "ansible_become_password"} {
-		for _, name := range connectionNames[setting] {
-			delete(vars, name) // secrets stay out of listings
-		}
+	for _, name := range passwordNames() {
+		delete(vars, name) // secrets stay out of listings
 	}
 	return vars
 }
