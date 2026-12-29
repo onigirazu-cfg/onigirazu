@@ -501,7 +501,12 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 					if group.Hosts == nil {
 						group.Hosts = make(map[string]*types.Host)
 					}
-					if own, exists := group.Hosts[hostName]; !exists || (own != nil && own.Kept && (host == nil || !host.Kept)) {
+					if host != nil && !host.Kept && group.KeptChildren[childName] {
+						kept := *host
+						kept.Kept = true
+						host = &kept
+					}
+					if own, exists := group.Hosts[hostName]; !exists || (own != nil && own.Kept && host != nil && !host.Kept) {
 						group.Hosts[hostName] = host
 					}
 				}
@@ -588,6 +593,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 				if foundHost != nil {
 					// Create a copy of the found host
 					hostCopy := *foundHost
+					hostCopy.Kept = false
 					// Make a deep copy of Vars
 					hostCopy.Vars = make(map[string]interface{})
 					for k, v := range foundHost.Vars {
@@ -922,7 +928,7 @@ func (m *Manager) visitHostVariables(host *types.Host, groups []string, visit fu
 		visit("", host, line)
 	}
 	for _, g := range groups {
-		if entry := m.inventory.Groups[g].Hosts[host.Name]; entry != nil && (!entry.Kept || host.Kept) {
+		if entry := m.inventory.Groups[g].Hosts[host.Name]; entry != nil && entry.Kept == host.Kept {
 			visit("", entry, entry.Vars)
 		}
 	}

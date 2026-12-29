@@ -73,6 +73,7 @@ func TestInventoryGroupGraph(t *testing.T) {
 	}{
 		{"empty", web + ", pending: ", "", false},
 		{"merged empty", web, "pending: ", false},
+		{"unknown child replaced", web + ", pending: {children: [missing]}", "pending: {children: []}", false},
 		{"cycle", alpha + ", " + beta, "", true},
 		{"merged cycle", alpha + ", beta: {}", "alpha: {}, " + beta, true},
 	} {
@@ -177,6 +178,10 @@ func TestMergeKeptHostComesLast(t *testing.T) {
 			map[string]string{"parent": "192.0.2.2"}},
 		{"parent", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: {address: 192.0.2.2}}}}"},
 			map[string]string{"parent": "192.0.2.2"}},
+		{"kept child", "ini", []string{"[alpha:children]\nzeta\n[zeta]\napp ansible_host=192.0.2.1\n", "[alpha:children]\nempty\n[empty]\n[beta]\napp ansible_host=192.0.2.2\n"},
+			map[string]string{"all": "192.0.2.2", "alpha": "192.0.2.1"}},
+		{"bare in a child", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: }}}"},
+			map[string]string{"parent": "192.0.2.1", "kid": "192.0.2.1"}},
 		{"ungrouped", "ini", []string{"app ansible_host=192.0.2.1\n", "[zeta]\napp ansible_host=192.0.2.2\n"},
 			map[string]string{"all": "192.0.2.1", "zeta": "192.0.2.2"}},
 		{"without settings", "yml", []string{"groups: {blue: {hosts: {app: }}, green: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {blue: {hosts: {other: {}}}}"},
@@ -210,5 +215,25 @@ func TestMergeKeptHostComesLast(t *testing.T) {
 				assert.True(t, found, pattern)
 			}
 		})
+	}
+}
+
+// add_host copies the entry in use, and a kept host does not take the address
+// that another group's variables give it.
+func TestMergeKeptHostAtRuntime(t *testing.T) {
+	for range 20 {
+		_, m, _ := loadMergedHosts(t, "yml",
+			"groups: {blue: {hosts: {app: {address: 192.0.2.1, user: first}}}}",
+			"groups: {blue: {hosts: {}}, green: {hosts: {app: {user: second, vars: {onigirazu_host: 192.0.2.2}}}}}")
+		require.NoError(t, m.AddHost("app", nil, []string{"stage"}))
+		for group, user := range map[string]string{"stage": "second", "blue": "first"} {
+			hosts, err := m.GetHosts(group)
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			assert.Equal(t, user, hosts[0].User, group)
+			if group == "blue" {
+				assert.NotContains(t, hosts[0].Vars, "onigirazu_host")
+			}
+		}
 	}
 }

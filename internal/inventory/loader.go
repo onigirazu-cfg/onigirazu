@@ -125,7 +125,7 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 		}
 	}
 
-	msl.finishKeptHosts()
+	msl.finishKept()
 
 	for _, dir := range msl.extraVarsDirs {
 		abs, err := filepath.Abs(dir)
@@ -552,7 +552,6 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			// a copy: a cached dynamic inventory keeps its own maps
 			added := *group
 			added.Hosts = maps.Clone(group.Hosts)
-			added.Vars = maps.Clone(group.Vars)
 			added.Children = slices.Clone(group.Children)
 			msl.groupMap[groupName] = &added
 			continue
@@ -577,12 +576,22 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 		// the later children first: a parent takes a host from the first of them
 		children := slices.Clone(group.Children)
+		kept := maps.Clone(existing.KeptChildren)
+		if kept == nil {
+			kept = make(map[string]bool)
+		}
+		for _, child := range children {
+			delete(kept, child)
+		}
 		for _, child := range existing.Children {
 			if !slices.Contains(children, child) {
 				children = append(children, child)
+				if group.Children != nil {
+					kept[child] = true
+				}
 			}
 		}
-		existing.Children = children
+		existing.Children, existing.KeptChildren = children, kept
 	}
 }
 
@@ -599,9 +608,10 @@ func (msl *MultiSourceLoader) keepHost(host *types.Host) *types.Host {
 	return &kept
 }
 
-// finishKeptHosts gives kept hosts without an entry the one of their other
-// groups, and takes kept hosts that have a group out of "ungrouped".
-func (msl *MultiSourceLoader) finishKeptHosts() {
+// finishKept gives kept hosts without an entry the one of their other groups,
+// takes kept hosts that have a group out of "ungrouped" and drops kept children
+// that no source defines.
+func (msl *MultiSourceLoader) finishKept() {
 	filled := make(map[groupMember]*types.Host)
 	for m := range msl.bareKept {
 		if host, listed := msl.groupMap[m.group].Hosts[m.host]; !listed || host != nil {
@@ -617,6 +627,13 @@ func (msl *MultiSourceLoader) finishKeptHosts() {
 	}
 	for m, entry := range filled {
 		msl.groupMap[m.group].Hosts[m.host] = entry
+	}
+
+	// The later source may have replaced a list that names an unknown group.
+	for _, group := range msl.groupMap {
+		group.Children = slices.DeleteFunc(group.Children, func(child string) bool {
+			return group.KeptChildren[child] && msl.groupMap[child] == nil
+		})
 	}
 
 	if ungrouped := msl.groupMap["ungrouped"]; ungrouped != nil {

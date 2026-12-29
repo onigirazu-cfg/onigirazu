@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -72,6 +73,16 @@ func (m *Manager) AddHost(name string, vars map[string]interface{}, groups []str
 			entries = append(entries, h)
 		}
 	}
+	// the new groups get a copy of the first entry
+	slices.SortStableFunc(entries, func(a, b *types.Host) int {
+		switch {
+		case a.Kept == b.Kept:
+			return 0
+		case b.Kept:
+			return -1
+		}
+		return 1
+	})
 	if len(entries) == 0 {
 		h := &types.Host{Name: name, Address: name, Vars: map[string]interface{}{}}
 		m.inventory.Hosts = append(m.inventory.Hosts, *h)
