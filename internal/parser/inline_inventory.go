@@ -279,7 +279,6 @@ func (d *InlineInventoryDetector) ParseInlineInventory(input string) (*types.Inv
 func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index int) *types.Host {
 	var user, address string
 	port := 22
-	portSet := false
 
 	// Check for user@host format
 	if strings.Contains(hostSpec, "@") {
@@ -293,7 +292,7 @@ func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index 
 		parts := strings.SplitN(hostSpec, ":", 2)
 		address = parts[0]
 		if portNum, err := d.parsePort(parts[1]); err == nil {
-			port, portSet = portNum, true
+			port = portNum
 		} else {
 			d.logger.Warn("Invalid port in host specification: %s, using default 22", hostSpec)
 			port = 22
@@ -311,7 +310,6 @@ func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index 
 		Name:    name,
 		Address: address,
 		Port:    port,
-		PortSet: portSet,
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}

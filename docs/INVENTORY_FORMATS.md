@@ -362,17 +362,14 @@ so they win). They override variables written in the inventory itself.
 ## Several sources and directories
 
 - `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): sources are merged; for the same host or
-  group the later source wins setting by setting; a group has the hosts and children
-  of all sources.
-  For example, a later `ansible_ssh_pass` replaces an earlier `ansible_password`
-  and leaves the port unchanged. A host in any named group other than `all`
-  or `ungrouped` leaves `ungrouped` after the merge.
+  group the later source wins; a group has the hosts and children of all sources.
+  A host in any group other than `all` leaves `ungrouped`.
 - `-i inventory/`: every `.yml`, `.yaml`, `.json`, `.ini` and `.toml` file (alphabetically)
   and then every executable in the directory tree is loaded. Other files, hidden
   directories and `group_vars/`/`host_vars/` are skipped.
 
-A null group such as `pending:` is empty. A cycle in group children, even across
-files, reports the groups in the loop. Lenient mode warns and skips the child.
+An empty group such as `pending:` is accepted. A cycle in group children, even across
+files, is an error that names the groups; lenient mode warns and skips the child.
 
 For a host's effective variables, the engine applies `all` first, then its groups in
 ascending inheritance depth and name order, then the host's own variables. Later

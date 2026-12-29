@@ -236,7 +236,6 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 
 	var user, address, name string
 	port := 22
-	portSet := false
 
 	// Check for user@host format
 	if strings.Contains(line, "@") {
@@ -252,8 +251,6 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 		if _, err := fmt.Sscanf(parts[1], "%d", &port); err != nil {
 			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
 			port = 22
-		} else {
-			portSet = true
 		}
 	} else {
 		address = line
@@ -266,7 +263,6 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 		Name:    name,
 		Address: address,
 		Port:    port,
-		PortSet: portSet,
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
@@ -336,7 +332,6 @@ func linkGroupHosts(inv *types.Inventory) {
 				}
 				if entry.Port != 0 {
 					merged.Port = entry.Port
-					merged.PortSet = entry.PortSet
 				}
 				if entry.User != "" {
 					merged.User = entry.User
@@ -347,7 +342,6 @@ func linkGroupHosts(inv *types.Inventory) {
 				if entry.KeyFile != "" {
 					merged.KeyFile = entry.KeyFile
 				}
-				merged.HostKeyCheckSet = base.HostKeyCheckSet || entry.HostKeyCheckSet
 				if entry.InsecureIgnoreHostKey {
 					merged.InsecureIgnoreHostKey = true
 				}
@@ -634,7 +628,7 @@ type tomlHost struct {
 	User                  string                 `toml:"user"`
 	KeyFile               string                 `toml:"key_file"`
 	Password              string                 `toml:"password"`
-	InsecureIgnoreHostKey *bool                  `toml:"insecure_ignore_host_key"`
+	InsecureIgnoreHostKey bool                   `toml:"insecure_ignore_host_key"`
 	Vars                  map[string]interface{} `toml:"vars"`
 }
 
@@ -660,18 +654,14 @@ func (p *InventoryParser) parseTomlInventory(data []byte) (*types.Inventory, err
 	// Convert hosts
 	for name, tomlHost := range tomlInv.Hosts {
 		host := types.Host{
-			Name:     name,
-			Address:  tomlHost.Address,
-			Port:     tomlHost.Port,
-			User:     tomlHost.User,
-			KeyFile:  tomlHost.KeyFile,
-			Password: tomlHost.Password,
-			PortSet:  tomlHost.Port != 0,
-			Vars:     tomlHost.Vars,
-		}
-		if tomlHost.InsecureIgnoreHostKey != nil {
-			host.InsecureIgnoreHostKey = *tomlHost.InsecureIgnoreHostKey
-			host.HostKeyCheckSet = true
+			Name:                  name,
+			Address:               tomlHost.Address,
+			Port:                  tomlHost.Port,
+			User:                  tomlHost.User,
+			KeyFile:               tomlHost.KeyFile,
+			Password:              tomlHost.Password,
+			InsecureIgnoreHostKey: tomlHost.InsecureIgnoreHostKey,
+			Vars:                  tomlHost.Vars,
 		}
 
 		// Set defaults

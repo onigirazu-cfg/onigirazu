@@ -63,8 +63,8 @@ func TestIniHostLineBeatsGroupVars(t *testing.T) {
 	}
 }
 
-// Files in host_vars win over the host line. A later INI file overrides
-// the settings it names, even in another group.
+// Files in host_vars win over the host line, and another file's entry of the
+// host in another group does not change it.
 func TestIniHostLineAndOtherSources(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "host_vars"), 0o700))
@@ -92,7 +92,7 @@ func TestIniHostLineAndOtherSources(t *testing.T) {
 		got[r.Name] = types.Host{User: r.User, Password: r.Password, Port: r.Port}
 	}
 	require.Equal(t, types.Host{User: "rescue", Password: "rotated", Port: 2202}, got["node"])
-	require.Equal(t, types.Host{User: "other", Password: "pa{ss", Port: 2204}, got["brace"])
+	require.Equal(t, types.Host{User: "boss", Password: "pa{ss", Port: 2203}, got["brace"])
 }
 
 // A group's sudo password that refers to the ssh password gets the host's own.

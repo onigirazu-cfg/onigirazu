@@ -17,12 +17,12 @@ type InventorySources struct {
 	hostDefinitions map[*types.Host]map[string]string
 	// Values of the same variable map share labels even when hosts are copied.
 	hostVariables map[reflect.Value]map[string]string
-	// hostLines tracks each INI connection setting separately.
-	hostLines map[string]map[string]string
+	// hostLines has the last source with settings on the host's INI line.
+	hostLines map[string]string
 }
 
 func newInventorySources() InventorySources {
-	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string), hostLines: make(map[string]map[string]string)}
+	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string), hostLines: make(map[string]string)}
 }
 
 func (sources InventorySources) hostLabels(host *types.Host) map[string]string {
@@ -83,6 +83,35 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 			m.groupParents[child] = append(m.groupParents[child], name)
 		}
 	}
+	// Validate the graph before using the engine's inheritance resolver.
+	visiting, done := make(map[string]bool), make(map[string]bool)
+	var check func(string) error
+	check = func(name string) error {
+		if visiting[name] {
+			return fmt.Errorf("inventory group cycle at %s", name)
+		}
+		if done[name] {
+			return nil
+		}
+		group := view.Groups[name]
+		if group == nil {
+			return fmt.Errorf("inventory group %s not found", name)
+		}
+		visiting[name] = true
+		for _, child := range group.Children {
+			if err := check(child); err != nil {
+				return err
+			}
+		}
+		delete(visiting, name)
+		done[name] = true
+		return nil
+	}
+	for name := range view.Groups {
+		if err := check(name); err != nil {
+			return nil, err
+		}
+	}
 	if err := m.resolveGroupInheritance(view); err != nil {
 		return nil, err
 	}
@@ -132,7 +161,7 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 				for setting := range entry.HostLine {
 					for _, name := range connectionNames[setting] {
 						if labels[name] == "" {
-							labels[name] = sources.hostLines[hostName][setting]
+							labels[name] = sources.hostLines[hostName]
 						}
 					}
 				}
