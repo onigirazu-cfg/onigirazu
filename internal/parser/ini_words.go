@@ -2,14 +2,25 @@ package parser
 
 import "strings"
 
-// iniWords splits a host line as Ansible does: shlex.split with comments. Where
-// Ansible refuses the line, a quote that never closes and a backslash at the end
-// are ordinary characters, and a # inside a word after such a quote is one too.
-// The warning tells what was dropped from a value, without the value.
+// iniWords splits a host line as Ansible does: shlex.split with comments. The
+// warning tells what was dropped from a value, without the value.
+//
+// Ansible refuses a line with a quote that never closes or a backslash at the
+// end. In such a line a quote opens only at the start of a word or a value, and
+// all other quotes, backslashes and # inside words are ordinary characters: a
+// lone apostrophe must not hide the settings after it.
 func iniWords(line string) (words []string, warning string) {
+	words, warning, ok := splitIniWords(line, true)
+	if !ok {
+		words, warning, _ = splitIniWords(line, false)
+	}
+	return words, warning
+}
+
+func splitIniWords(line string, strict bool) (words []string, warning string, ok bool) {
 	var word strings.Builder
 	var quote byte
-	inWord, lone := false, false
+	inWord := false
 	warn := func(text string) {
 		if warning != "" && warning != text {
 			text = warning + " and " + text
@@ -38,7 +49,7 @@ func iniWords(line string) (words []string, warning string) {
 			}
 			continue
 		case '#':
-			if lone && inWord {
+			if !strict && inWord {
 				word.WriteByte(c)
 				break
 			}
@@ -48,17 +59,18 @@ func iniWords(line string) (words []string, warning string) {
 				}
 				words = append(words, word.String())
 			}
-			return words, warning
+			return words, warning, true
 		case '\'', '"':
-			if quoteEnds(line[i:]) {
+			if strict || (!inWord || line[i-1] == '=') && quoteEnds(line[i:]) {
 				quote = c
 			} else {
-				lone = true
 				word.WriteByte(c)
 			}
 		case '\\':
-			if i+1 < len(line) {
-				i++
+			if strict {
+				if i++; i == len(line) {
+					return nil, "", false
+				}
 				warn("an unquoted backslash was removed")
 			}
 			word.WriteByte(line[i])
@@ -67,10 +79,13 @@ func iniWords(line string) (words []string, warning string) {
 		}
 		inWord = true
 	}
+	if quote != 0 {
+		return nil, "", false
+	}
 	if inWord {
 		words = append(words, word.String())
 	}
-	return words, warning
+	return words, warning, true
 }
 
 // quoteEnds tells whether the quote at the start of the text is closed in it.

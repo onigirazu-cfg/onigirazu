@@ -33,8 +33,10 @@ func TestIniWords(t *testing.T) {
 		// Ansible refuses these lines
 		{`x=it's y="a b"`, []string{"x=it's", "y=a b"}},
 		{`x=it's#1 y=2 #3`, []string{"x=it's#1", "y=2"}},
-		{`x="a \" y=1`, []string{`x="a`, `"`, "y=1"}},
+		{`x="a \" y=1`, []string{`x="a`, `\"`, "y=1"}},
 		{`x="rack #2" y=a\`, []string{"x=rack #2", `y=a\`}},
+		{`x=worker's y=secret z='edge'`, []string{"x=worker's", "y=secret", "z=edge"}},
+		{`x=C:\dir\ y=secret z=\`, []string{`x=C:\dir\`, "y=secret", `z=\`}},
 	} {
 		got, _ := iniWords(tc.line)
 		require.Equal(t, tc.want, got, tc.line)
