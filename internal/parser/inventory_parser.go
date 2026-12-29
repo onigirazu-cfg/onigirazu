@@ -745,6 +745,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	var isChildrenSection bool
 	var isVarsSection bool
 	lineNum := 0
+	hostLines := make(map[string]*iniHostLines)
 
 	for scanner.Scan() {
 		lineNum++
@@ -834,6 +835,10 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 				if host != nil {
 					inventory.Hosts = append(inventory.Hosts, *host)
 					currentGroup.Hosts[host.Name] = host
+					if hostLines[host.Name] == nil {
+						hostLines[host.Name] = &iniHostLines{}
+					}
+					hostLines[host.Name].add(line, lineNum)
 				}
 			}
 		} else {
@@ -848,8 +853,71 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		return nil, fmt.Errorf("error reading INI inventory: %w", err)
 	}
 
+	p.joinIniHostLines(inventory, hostLines)
+
 	p.logger.Info("Parsed INI inventory: %d groups, %d hosts", len(inventory.Groups), len(inventory.Hosts))
 	return inventory, nil
+}
+
+// iniHostLines has the words of all lines of one host in a file.
+type iniHostLines struct {
+	words   []string
+	count   int
+	lineNum int
+	open    bool // a quote is not closed: the lines cannot be joined
+}
+
+func (l *iniHostLines) add(line string, lineNum int) {
+	parts := strings.Fields(line)
+	words := parts[1:]
+	for i, word := range words {
+		if strings.HasPrefix(word, "#") && !openQuote(words[:i]) {
+			words = words[:i] // the rest is a comment
+			break
+		}
+	}
+	l.open = l.open || openQuote(words)
+	l.lineNum = lineNum
+	l.count++
+	if l.count == 1 {
+		l.words = append([]string{parts[0]}, words...)
+		return
+	}
+	// user@host:port of a later line replaces the settings of the earlier ones
+	spec := parts[0]
+	if user, rest, ok := strings.Cut(spec, "@"); ok {
+		l.words = append(l.words, "ansible_user="+user)
+		spec = rest
+	}
+	if _, value, ok := strings.Cut(spec, ":"); ok && !strings.Contains(spec, "://") {
+		var port int
+		if _, err := fmt.Sscanf(value, "%d", &port); err == nil && port > 0 {
+			l.words = append(l.words, "ansible_port="+strconv.Itoa(port))
+		}
+	}
+	l.words = append(l.words, words...)
+}
+
+// joinIniHostLines gives a host that has several lines, usually one in each of
+// its groups, the settings of all of them as if they were on one line. A later
+// line wins, as in Ansible.
+func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines map[string]*iniHostLines) {
+	for name, lines := range hostLines {
+		if lines.count < 2 || lines.open {
+			continue
+		}
+		joined := strings.Join(lines.words, " ")
+		for _, group := range inventory.Groups {
+			if group.Hosts[name] != nil {
+				group.Hosts[name] = p.parseIniHostLine(joined, lines.lineNum)
+			}
+		}
+		for i := range inventory.Hosts {
+			if inventory.Hosts[i].Name == name {
+				inventory.Hosts[i] = *p.parseIniHostLine(joined, lines.lineNum)
+			}
+		}
+	}
 }
 
 // openQuote tells whether a quote opened in the words is still open after them
@@ -886,6 +954,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	// quotes and templates are not read here: such a value does not replace the
 	// one of a group
 	setOwn := func(name, value string) {
+		delete(own, name) // an earlier value of the host does not come back
 		if !quoted && value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
 			own[name] = value
 		}
@@ -939,6 +1008,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 			case "ansible_port", "onigirazu_port":
 				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 					host.Port = port
+					delete(own, "ansible_port")
 					if _, err := strconv.Atoi(value); err == nil && port > 0 && !quoted {
 						own["ansible_port"] = port
 					}
