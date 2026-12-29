@@ -348,6 +348,9 @@ func (m *Manager) ApplyHostOverrides(user, keyFile string) {
 		}
 		if user != "" {
 			host.User = user
+			if _, ok := host.HostLine[types.LoginInName]; ok {
+				host.HostLine[types.LoginInName] = user
+			}
 			for _, name := range ConnectionNames["ansible_user"] {
 				if _, ok := host.HostLine[name]; ok {
 					host.HostLine[name] = user
@@ -867,21 +870,21 @@ func competingHostLine(host *types.Host, vars, secrets map[string]interface{}) m
 // hostLineVars replaces existing group names without adding fields to task variables.
 func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]interface{} {
 	vars := make(map[string]interface{})
-	for alias, value := range host.HostLine {
-		setting, rank := types.ConnectionSetting(alias)
-		names := ConnectionNames[setting]
-		if rank < 0 {
-			continue
+	login, byLogin := host.HostLine[types.LoginInName]
+	for setting, names := range ConnectionNames {
+		// a name takes the line's value for it or for the nearest stronger one
+		alias, value := "", interface{}(nil)
+		if byLogin && setting == "ansible_user" {
+			alias, value = types.LoginInName, login
 		}
-		// A name already in Vars wins directly. Keep other task variables intact.
-		if _, visible := host.Vars[alias]; visible {
-			continue
-		}
-		// Only the strongest name on this line replaces group values.
-		if _, stronger := groupVar(host.HostLine, names[:rank]...); stronger {
-			continue
-		}
-		for _, name := range names[rank:] {
+		for _, name := range names {
+			if v, ok := host.HostLine[name]; ok {
+				alias, value = name, v
+			}
+			// a name among the host's variables wins by itself
+			if _, visible := host.Vars[alias]; alias == "" || visible {
+				continue
+			}
 			var old interface{}
 			found := false
 			for _, g := range append([]string{"all"}, groups...) {
@@ -984,30 +987,34 @@ func groupVar(vars map[string]interface{}, names ...string) (interface{}, bool) 
 // Native fields take precedence. Ansible and INI fields mirror variables.
 func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interface{}) {
 	fromVars := host.AnsibleHost || host.HostLine != nil
-	connectionVar := func(setting string, plain ...string) (any, bool) {
-		if value, ok := groupVar(vars, ConnectionNames[setting]...); ok {
-			return value, true
-		}
-		return groupVar(vars, plain...)
-	}
-	if v, ok := connectionVar("ansible_host", "address"); ok && (fromVars || host.Address == "" || host.Address == host.Name) {
-		hostCopy.Address = fmt.Sprint(v)
-	}
-	if v, ok := connectionVar("ansible_user", "user"); ok && (fromVars || host.User == "") {
-		hostCopy.User = fmt.Sprint(v)
-	}
-	if v, ok := connectionVar("ansible_port", "port"); ok {
-		origPort, hasOrig := host.Vars["_original_port"].(int)
-		if fromVars || (hasOrig && origPort == 0) || (!hasOrig && (host.Port == 0 || host.Port == 22)) {
-			if port, err := strconv.Atoi(fmt.Sprint(v)); err == nil && port > 0 {
-				hostCopy.Port = port
+	// the plain names (user, port, ...) only fill what the host leaves open
+	connectionVar := func(setting string, unset bool, plain ...string) (any, bool) {
+		if fromVars || unset {
+			if value, ok := groupVar(vars, ConnectionNames[setting]...); ok {
+				return value, true
 			}
 		}
+		if unset {
+			return groupVar(vars, plain...)
+		}
+		return nil, false
 	}
-	if v, ok := connectionVar("ansible_password", "password"); ok && (fromVars || host.Password == "") {
+	if v, ok := connectionVar("ansible_host", host.Address == "" || host.Address == host.Name, "address"); ok {
+		hostCopy.Address = fmt.Sprint(v)
+	}
+	if v, ok := connectionVar("ansible_user", host.User == "", "user"); ok {
+		hostCopy.User = fmt.Sprint(v)
+	}
+	origPort, hasOrig := host.Vars["_original_port"].(int)
+	if v, ok := connectionVar("ansible_port", (hasOrig && origPort == 0) || (!hasOrig && (host.Port == 0 || host.Port == 22)), "port"); ok {
+		if port, err := strconv.Atoi(fmt.Sprint(v)); err == nil && port > 0 {
+			hostCopy.Port = port
+		}
+	}
+	if v, ok := connectionVar("ansible_password", host.Password == "", "password"); ok {
 		hostCopy.Password = fmt.Sprint(v)
 	}
-	if v, ok := connectionVar("ansible_ssh_private_key_file", "key_file"); ok && (fromVars || host.KeyFile == "") {
+	if v, ok := connectionVar("ansible_ssh_private_key_file", host.KeyFile == "", "key_file"); ok {
 		hostCopy.KeyFile = fmt.Sprint(v)
 		if vars["onigirazu_ssh_private_key_file"] == hostCopy.KeyFile && strings.HasPrefix(hostCopy.KeyFile, "~/") {
 			if home, err := os.UserHomeDir(); err == nil {
@@ -1015,7 +1022,7 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 			}
 		}
 	}
-	if v, ok := connectionVar("ansible_become_password"); ok && (fromVars || host.BecomePassword == "") {
+	if v, ok := connectionVar("ansible_become_password", host.BecomePassword == ""); ok {
 		hostCopy.BecomePassword = fmt.Sprint(v)
 	}
 	// both kinds of arguments, as ssh gets them

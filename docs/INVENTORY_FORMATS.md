@@ -343,8 +343,9 @@ each row wins. For example, `ansible_ssh_user` in `group_vars/all.yml` wins over
 | Private key | `onigirazu_ssh_private_key_file`, `ansible_ssh_private_key_file`, `ansible_private_key_file` |
 | Sudo password | `onigirazu_become_password`, `ansible_sudo_pass`, `ansible_become_pass`, `ansible_become_password` |
 
-On an INI host line, `deploy@app:2222` sets the user with the priority of
-`onigirazu_user` and the port with the priority of `ansible_port`.
+On an INI host line, the user of `deploy@app:2222` wins over the variables of
+groups, but not over a user variable of the host itself. The port has the
+priority of `ansible_port`.
 If you give several names with `-e`, the same order applies among them.
 
 `apply -u USER` and `--private-key FILE` (`run -u`/`-k`) override user and key for every host.

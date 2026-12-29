@@ -159,6 +159,9 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 				}
 				for alias := range entry.HostLine {
 					setting, rank := types.ConnectionSetting(alias)
+					if alias == types.LoginInName {
+						setting, rank = "ansible_user", 0
+					}
 					if rank < 0 {
 						continue
 					}

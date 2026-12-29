@@ -559,9 +559,8 @@ func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}
 	// literal passwords also stays under its own name, as Ansible has it
 	// (hostvars[h].ansible_host, ansible_connection, ansible_ssh_common_args)
 	for key, value := range hostMap {
-		setting, _ := types.ConnectionSetting(key)
-		switch setting {
-		case "ansible_password", "ansible_become_password":
+		switch key {
+		case "ansible_password", "ansible_ssh_pass", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password":
 			if p.preserveStructure {
 				host.Vars[key] = types.InventoryNameOnly{}
 			} else if v, ok := value.(string); ok && (strings.Contains(v, "{{") || strings.Contains(v, "{%")) {
@@ -572,6 +571,11 @@ func (p *InventoryParser) parseAnsibleHost(hostName string, hostData interface{}
 				}
 				host.ConnectionSecrets[key] = value
 				logger.Redact(fmt.Sprint(value))
+			}
+		case "onigirazu_password", "ansible_ssh_password":
+			host.Vars[key] = value
+			if v := fmt.Sprint(value); value != nil && !strings.Contains(v, "{{") && !strings.Contains(v, "{%") {
+				logger.Redact(v)
 			}
 		default:
 			host.Vars[key] = value
@@ -926,7 +930,7 @@ func laterIniHostWords(line string) (words [][]string) {
 	parts := strings.Fields(line)
 	spec := parts[0]
 	if user, rest, ok := strings.Cut(spec, "@"); ok {
-		words = append(words, []string{"@=" + user})
+		words = append(words, []string{types.LoginInName + "=" + user})
 		spec = rest
 	}
 	if _, value, ok := splitIniHostPort(spec); ok {
@@ -980,9 +984,8 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 	var user, name string
 	port := 22
 	own := map[string]interface{}{}
-	loginInName := false // deploy@app: wins over the groups, not over the rest of the line
-	quoted := false      // the word is inside a quoted value
-	lineOf := 0          // the line of the host the word is on
+	quoted := false // the word is inside a quoted value
+	lineOf := 0     // the line of the host the word is on
 	setOn := map[string]int{}
 	// the value of an earlier line does not come back
 	replaceEarlier := func(name string) {
@@ -1008,7 +1011,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 	if strings.Contains(hostSpec, "@") {
 		userParts := strings.SplitN(hostSpec, "@", 2)
 		user = userParts[0]
-		loginInName = setOwn("onigirazu_user", user)
+		setOwn(types.LoginInName, user)
 		hostSpec = userParts[1]
 	}
 
@@ -1055,18 +1058,18 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 				varParts := strings.SplitN(words[i], "=", 2)
 				key := strings.TrimSpace(varParts[0])
 				value := strings.TrimSpace(varParts[1])
-				// text in quotes is not a setting for the other groups of the host
-				if len(further) > 0 && quoted && quoteCloses(words, i) {
+				// text in quotes is not a setting
+				if quoted && quoteCloses(words, i) {
 					continue
 				}
 
-				inName := key == "@"
-				if inName {
-					if !loginInName && (own["onigirazu_user"] != nil || own["ansible_ssh_user"] != nil) {
-						continue // set by name on an earlier line
+				if key == types.LoginInName { // of a further line
+					if own["onigirazu_user"] == nil && own["ansible_ssh_user"] == nil {
+						delete(own, "ansible_user")
+						host.User = value
+						setOwn(key, value)
 					}
-					delete(own, "ansible_user")
-					key = "onigirazu_user"
+					continue
 				}
 				setting, rank := types.ConnectionSetting(key)
 				// These names have always been visible to tasks as strings.
@@ -1078,10 +1081,14 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 				if setting == "ansible_password" || setting == "ansible_become_password" {
 					logger.Redact(value)
 				}
-				if setting == "ansible_user" && loginInName {
-					rank = 0 // nothing on the line is stronger yet
-				}
 				if rank > 0 && slices.ContainsFunc(types.ConnectionNames[setting][:rank], func(name string) bool { return own[name] != nil }) {
+					// not for the connection, but it still replaces the group's
+					if n, err := strconv.Atoi(value); setting != "ansible_port" {
+						setOwn(key, value)
+					} else if err == nil && n > 0 && !quoted {
+						replaceEarlier(key)
+						own[key] = n
+					}
 					continue
 				}
 				switch setting {
@@ -1100,15 +1107,8 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 					}
 				case "ansible_user":
 					host.User = value
-					if loginInName && !inName && !quoted && value != "" && setOn["onigirazu_user"] < lineOf {
-						delete(own, "onigirazu_user")
-						loginInName = false
-					}
-					if setOwn(key, value) {
-						if loginInName && key != "onigirazu_user" {
-							delete(own, "onigirazu_user")
-						}
-						loginInName = inName
+					if usable := setOwn(key, value); usable || !quoted && value != "" && setOn[types.LoginInName] < lineOf {
+						delete(own, types.LoginInName)
 					}
 				case "ansible_ssh_private_key_file":
 					host.KeyFile = value

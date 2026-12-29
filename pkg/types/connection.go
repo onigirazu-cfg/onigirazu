@@ -12,6 +12,10 @@ var ConnectionNames = map[string][]string{
 	"ansible_become_password":      {"onigirazu_become_password", "ansible_sudo_pass", "ansible_become_pass", "ansible_become_password"},
 }
 
+// LoginInName is the key in Host.HostLine of the login in an INI host name
+// (deploy@app): it wins over the groups and loses to any name the host sets.
+const LoginInName = "@"
+
 // ConnectionSetting returns the canonical name and priority of an alias.
 func ConnectionSetting(name string) (string, int) {
 	for setting, names := range ConnectionNames {

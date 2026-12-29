@@ -555,6 +555,12 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 				if line == nil {
 					line = make(map[string]interface{})
 				}
+				// the later file decides between deploy@app and a login by name
+				if _, ok := host.HostLine[types.LoginInName]; ok {
+					delete(line, "ansible_user")
+				} else if slices.ContainsFunc(ConnectionNames["ansible_user"], func(name string) bool { return host.HostLine[name] != nil }) {
+					delete(line, types.LoginInName)
+				}
 				maps.Copy(line, host.HostLine)
 				existingHost.HostLine = line
 			}
