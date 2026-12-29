@@ -897,7 +897,7 @@ func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]int
 				continue
 			}
 			// a template may refer to the other names of the setting
-			if alias != name && isTemplate(value) {
+			if alias != name && alias != types.LoginInName && isTemplate(value) {
 				continue
 			}
 			var old interface{}
