@@ -649,8 +649,7 @@ func applySSHConfig(host *types.Host, get func(alias, key string) string) {
 	// the inventory defaults the port to 22: a port is explicit only when
 	// the host says so
 	explicitPort := slices.ContainsFunc(types.ConnectionNames["ansible_port"], func(name string) bool {
-		_, ok := host.Vars[name]
-		return ok
+		return host.Vars[name] != nil
 	})
 	if host.Port == 0 || (host.Port == 22 && !explicitPort) {
 		if v := get(alias, "Port"); v != "" {

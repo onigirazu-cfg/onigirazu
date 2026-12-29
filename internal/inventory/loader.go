@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -368,8 +369,19 @@ func (msl *MultiSourceLoader) loadDynamicInventory(ctx context.Context, scriptPa
 // takes the variables of host_vars and of later sources.
 func cloneInventory(inv *types.Inventory) *types.Inventory {
 	out := *inv
+	shared := make(map[uintptr]map[string]interface{}) // a host and its group entries share their maps
+	mapCopy := func(m map[string]interface{}) map[string]interface{} {
+		if m == nil {
+			return nil
+		}
+		at := reflect.ValueOf(m).Pointer()
+		if shared[at] == nil {
+			shared[at] = maps.Clone(m)
+		}
+		return shared[at]
+	}
 	hostCopy := func(h types.Host) types.Host {
-		h.Vars, h.ConnectionSecrets, h.HostLine = maps.Clone(h.Vars), maps.Clone(h.ConnectionSecrets), maps.Clone(h.HostLine)
+		h.Vars, h.ConnectionSecrets, h.HostLine = mapCopy(h.Vars), mapCopy(h.ConnectionSecrets), mapCopy(h.HostLine)
 		return h
 	}
 	out.Hosts = slices.Clone(inv.Hosts)
@@ -383,7 +395,7 @@ func cloneInventory(inv *types.Inventory) *types.Inventory {
 			continue
 		}
 		g := *group
-		g.Vars, g.Hosts, g.Children = maps.Clone(group.Vars), maps.Clone(group.Hosts), slices.Clone(group.Children)
+		g.Vars, g.Hosts, g.Children = mapCopy(group.Vars), maps.Clone(group.Hosts), slices.Clone(group.Children)
 		for key, h := range g.Hosts {
 			if h == nil {
 				continue
