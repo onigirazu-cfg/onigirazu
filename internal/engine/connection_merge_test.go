@@ -75,6 +75,10 @@ func TestMergeConnectionNames(t *testing.T) {
 			}
 		}
 	}
+	t.Run("group-only hosts", func(t *testing.T) {
+		check(t, "groups: {web: {hosts: {app: {user: first, port: 2201}}}}", "groups: {db: {hosts: {app: {user: second}}}}",
+			func(h types.Host) any { return []any{h.User, h.Port} }, []any{"second", 2201})
+	})
 	t.Run("explicit defaults", func(t *testing.T) {
 		check(t, native("port: 2201, insecure_ignore_host_key: true"), native("port: 22, insecure_ignore_host_key: false"),
 			func(h types.Host) any { return []any{h.Port, h.InsecureIgnoreHostKey} }, []any{22, false})

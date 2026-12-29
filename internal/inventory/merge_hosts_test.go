@@ -172,3 +172,121 @@ func TestMergeExplicitDefaults(t *testing.T) {
 		})
 	}
 }
+
+func TestInventoryGroupGraph(t *testing.T) {
+	const web = "web: {hosts: {app: {}}}"
+	const alpha = "alpha: {children: [beta]}"
+	const beta = "beta: {children: [alpha], hosts: {app: {}}}"
+	for _, tc := range []struct {
+		name, first, second string
+		cycle               bool
+	}{
+		{"empty", web + ", pending: ", "", false},
+		{"merged empty", web, "pending: ", false},
+		{"cycle", alpha + ", " + beta, "", true},
+		{"merged cycle", alpha + ", beta: {}", "alpha: {}, " + beta, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			paths := []string{filepath.Join(dir, "a.yml")}
+			writeFiles(t, dir, map[string]string{"a.yml": "groups: {" + tc.first + "}"})
+			if tc.second != "" {
+				writeFiles(t, dir, map[string]string{"b.yml": "groups: {" + tc.second + "}"})
+				paths = append(paths, filepath.Join(dir, "b.yml"))
+			}
+			log := &mockLogger{}
+			p := parser.NewEnhancedParser(nil, log)
+			inv, err := NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), paths)
+			require.NoError(t, err)
+			m := NewManager(p, log, nil)
+			err = m.SetInventory(inv)
+			if !tc.cycle {
+				require.NoError(t, err)
+				require.NotNil(t, inv.Groups["pending"])
+				assert.Empty(t, inv.Groups["pending"].Hosts)
+				assert.True(t, m.IsHostInGroup("app", "web"))
+				return
+			}
+			require.ErrorContains(t, err, "cycle")
+			assert.ErrorContains(t, err, "alpha")
+			assert.ErrorContains(t, err, "beta")
+			m.SetLenient(true)
+			before := log.warnCalls
+			require.NoError(t, m.SetInventory(inv))
+			assert.Greater(t, log.warnCalls, before)
+			hosts, err := m.GetAllHostsInGroup("beta")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"app"}, hosts)
+		})
+	}
+}
+
+func TestMergeUngrouped(t *testing.T) {
+	_, m, _ := loadMergedHosts(t, "yml", "all: {hosts: {app: {}}}",
+		"all: {hosts: {other: {}}, children: {web: {hosts: {app: {}}}}}")
+	assert.True(t, m.IsHostInGroup("app", "web"))
+	assert.False(t, m.IsHostInGroup("app", "ungrouped"))
+	assert.True(t, m.IsHostInGroup("other", "ungrouped"))
+}
+
+func TestMergeHostPorts(t *testing.T) {
+	const first = "web: {hosts: {app: {ansible_port: 2202}}}"
+	for _, tc := range []struct {
+		ext, first, second string
+		port               int
+	}{
+		{"txt", "app:2222", "app:22", 22},
+		{"txt", "app:2222", "app", 2222},
+		{"yml", first, "web: {hosts: {app: {ansible_ssh_port: 2203}}}", 2203},
+		{"yml", first, "web: {hosts: {app: {onigirazu_port: 2203}}}", 2203},
+		{"toml", "[hosts.app]\nport = 2202\n[groups.web]\nhosts = ['app']", "[hosts.app.vars]\nansible_port = 2203\n[groups.web]\nhosts = ['app']", 2203},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			_, m, _ := loadMergedHosts(t, tc.ext, tc.first, tc.second)
+			hosts, err := m.GetHosts("all")
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			assert.Equal(t, tc.port, hosts[0].Port)
+		})
+	}
+}
+
+func TestMergeGroupOnlyHosts(t *testing.T) {
+	inv, m, _ := loadMergedHosts(t, "yml",
+		"groups: {web: {hosts: {app: {user: first, port: 2201}}}}",
+		"groups: {db: {hosts: {app: {user: second}}}}")
+	assert.Empty(t, inv.Hosts)
+	for _, group := range []string{"web", "db", "all"} {
+		hosts, err := m.GetHosts(group)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		assert.Equal(t, "second", hosts[0].User, group)
+		assert.Equal(t, 2201, hosts[0].Port, group)
+	}
+}
+
+func TestMergeGroupOnlyOrder(t *testing.T) {
+	const entries = "groups: {zeta: {hosts: {app: {user: last}}}, alpha: {hosts: {app: {user: first, port: 2201}}}}"
+	const web = "groups: {web: {hosts: {app: {}}}}"
+	for _, tc := range []struct{ first, second string }{{entries, web}, {web, entries}} {
+		inv, _, _ := loadMergedHosts(t, "yml", tc.first, tc.second)
+		assert.Equal(t, "first", inv.Groups["alpha"].Hosts["app"].User)
+		assert.Equal(t, "last", inv.Groups["zeta"].Hosts["app"].User)
+		assert.Equal(t, "last", inv.Groups["web"].Hosts["app"].User)
+		assert.Equal(t, 2201, inv.Groups["web"].Hosts["app"].Port)
+	}
+}
+
+func TestPlainTextPortBeforeComment(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		port          int
+	}{
+		{"app:2222 # note", "other", 2222},
+		{"app:2222", "app:22 # note", 22},
+		{"app:2222", "app", 2222},
+	} {
+		inv, _, _ := loadMergedHosts(t, "txt", tc.first, tc.second)
+		assert.Equal(t, tc.port, inv.Hosts[0].Port, "%s, %s", tc.first, tc.second)
+	}
+}

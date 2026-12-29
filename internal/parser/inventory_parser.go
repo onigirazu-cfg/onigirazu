@@ -236,6 +236,7 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 
 	var user, address, name string
 	port := 22
+	portSet := false
 
 	// Check for user@host format
 	if strings.Contains(line, "@") {
@@ -251,6 +252,8 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 		if _, err := fmt.Sscanf(parts[1], "%d", &port); err != nil {
 			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
 			port = 22
+		} else {
+			portSet = true
 		}
 	} else {
 		address = line
@@ -263,6 +266,7 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 		Name:    name,
 		Address: address,
 		Port:    port,
+		PortSet: portSet,
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
@@ -306,6 +310,7 @@ func linkGroupHosts(inv *types.Inventory) {
 	}
 	for groupName, g := range inv.Groups {
 		if g == nil {
+			inv.Groups[groupName] = &types.Group{Name: groupName}
 			continue
 		}
 		// "vars:" of a group is read into Variables; everything else reads Vars

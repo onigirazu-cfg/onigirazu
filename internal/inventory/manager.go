@@ -450,11 +450,8 @@ func (m *Manager) processInventory(inventory *types.Inventory) error {
 
 // resolveGroupInheritance resolves parent-child relationships between groups
 func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
-	// Build dependency graph
-	dependencies := make(map[string][]string)
-	for groupName, group := range inventory.Groups {
-		dependencies[groupName] = group.Children
-	}
+	visiting := make(map[string]int)
+	var path []string
 
 	// Resolve inheritance using topological sort
 	resolved := make(map[string]bool)
@@ -465,6 +462,10 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 			return nil
 		}
 
+		if i, ok := visiting[groupName]; ok {
+			return fmt.Errorf("inventory group cycle: %s -> %s", strings.Join(path[i:], " -> "), groupName)
+		}
+
 		group, exists := inventory.Groups[groupName]
 		if !exists {
 			if m.lenient {
@@ -473,6 +474,13 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 			}
 			return fmt.Errorf("group '%s' not found", groupName)
 		}
+
+		visiting[groupName] = len(path)
+		path = append(path, groupName)
+		defer func() {
+			delete(visiting, groupName)
+			path = path[:len(path)-1]
+		}()
 
 		// Resolve children first
 		for _, childName := range group.Children {
@@ -1248,15 +1256,21 @@ func (m *Manager) GetAllHostsInGroup(groupName string) ([]string, error) {
 
 // collectHostsRecursive recursively collects all hosts from a group and its children
 func (m *Manager) collectHostsRecursive(group *types.Group, hostSet map[string]bool) {
-	for hostName := range group.Hosts {
-		hostSet[hostName] = true
-	}
-
-	for _, childName := range group.Children {
-		if childGroup, exists := m.inventory.Groups[childName]; exists {
-			m.collectHostsRecursive(childGroup, hostSet)
+	seen := make(map[*types.Group]bool)
+	var collect func(*types.Group)
+	collect = func(g *types.Group) {
+		if g == nil || seen[g] {
+			return
+		}
+		seen[g] = true
+		for hostName := range g.Hosts {
+			hostSet[hostName] = true
+		}
+		for _, child := range g.Children {
+			collect(m.inventory.Groups[child])
 		}
 	}
+	collect(group)
 }
 
 // GroupHierarchy represents the hierarchy information for a group

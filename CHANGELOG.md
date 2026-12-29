@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Inventory loading now reports the groups in a cycle and treats a null group as empty. Both cases could crash the process.
 - **Check inventories made of several files:** a group described in more than one source keeps the hosts and children of all of them, as in Ansible. The later source used to replace the whole list, so hosts of the earlier one were left out without a message and are now included in runs. A host keeps the settings that a later source does not mention, and a setting in a later source applies in every group of the host, whichever name it has (`ansible_password`, `ansible_ssh_pass`). Inventories of a single file work as before.
 - **Check INI inventories:** the address, user, port, key file and passwords on a host line win over the variables of the host's groups, as in Ansible and as in YAML inventories; `host_vars` files still win over the line. What follows ` #` on a host line is a comment. A group's `ansible_user` or `ansible_port` was used instead.
 - A host with different entries in several groups gives the same result on every run for `hosts: all`, for name patterns and in inventory listings.

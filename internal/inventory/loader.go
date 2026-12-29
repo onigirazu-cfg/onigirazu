@@ -28,6 +28,8 @@ type MultiSourceLoader struct {
 	dynamicTTL   time.Duration // Time-to-live for dynamic inventory cache
 	hostMap      map[string]*types.Host
 	groupMap     map[string]*types.Group
+	groupHosts   map[string]*types.Host // Hosts defined only in groups
+	sourceCount  int
 	hostOrder    []string // Track insertion order for last-occurrence-wins
 	loadingMutex sync.Mutex
 	trackSources bool
@@ -74,6 +76,7 @@ func NewMultiSourceLoader(
 		dynamicTTL: dynamicTTL,
 		hostMap:    make(map[string]*types.Host),
 		groupMap:   make(map[string]*types.Group),
+		groupHosts: make(map[string]*types.Host),
 		hostOrder:  make([]string, 0),
 	}
 }
@@ -98,6 +101,8 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	// Reset state
 	msl.hostMap = make(map[string]*types.Host)
 	msl.groupMap = make(map[string]*types.Group)
+	msl.groupHosts = make(map[string]*types.Host)
+	msl.sourceCount = 0
 	msl.hostOrder = make([]string, 0)
 	msl.groupVarsFiles = make(map[string]map[string]interface{})
 	msl.hostVarsFiles = make(map[string]map[string]interface{})
@@ -118,6 +123,16 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 
 		if err := msl.loadSingleSource(ctx, path); err != nil {
 			return nil, fmt.Errorf("failed to load inventory from %s: %w", path, err)
+		}
+	}
+
+	if ungrouped := msl.groupMap["ungrouped"]; msl.sourceCount > 1 && ungrouped != nil {
+		for name, group := range msl.groupMap {
+			if name != "all" && name != "ungrouped" {
+				for host := range group.Hosts {
+					delete(ungrouped.Hosts, host)
+				}
+			}
 		}
 	}
 
@@ -542,18 +557,28 @@ func (msl *MultiSourceLoader) mergeHost(name string, old, next *types.Host) *typ
 	// INI and TOML may already have defaulted the port to 22.
 	explicitPort := func(host *types.Host) bool {
 		original, _ := host.Vars["_original_port"].(int)
-		return host.PortSet || host.Port != 0 && (host.Port != 22 || original != 0)
+		if host.PortSet || host.Port != 0 && (host.Port != 22 || original != 0) {
+			return true
+		}
+		for _, vars := range []map[string]interface{}{host.HostLine, host.Vars} {
+			if v := vars["ansible_port"]; v != nil && fmt.Sprint(v) == fmt.Sprint(host.Port) {
+				return true
+			}
+		}
+		return false
 	}
-	portSet := replace("ansible_port", explicitPort(next))
+	explicit := explicitPort(next)
+	if replace("ansible_port", explicit) {
+		h.Port, h.PortSet = next.Port, next.PortSet
+	} else {
+		explicit = explicitPort(old)
+	}
 	maps.Copy(h.Vars, next.Vars)
 	maps.Copy(h.HostLine, next.HostLine)
 	maps.Copy(h.ConnectionSecrets, next.ConnectionSecrets)
 	h.Vars["_original_port"] = 0
-	if portSet {
-		h.Port, h.PortSet = next.Port, next.PortSet
-		h.Vars["_original_port"] = next.Port
-	} else if explicitPort(old) || old.HostLine["ansible_port"] != nil || old.Vars["ansible_port"] != nil {
-		h.Vars["_original_port"] = old.Port
+	if explicit {
+		h.Vars["_original_port"] = h.Port
 	}
 	if msl.trackSources {
 		maps.Copy(labels, msl.sources.hostDefinitions[next])
@@ -566,6 +591,8 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 	if inv == nil {
 		return
 	}
+
+	msl.sourceCount++
 
 	// Collect this source before changing any earlier definition.
 	incoming := make(map[string]*types.Host, len(inv.Hosts))
@@ -627,12 +654,22 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 	}
 
+	// Combine group-only definitions for propagation across sources only.
+	groupOnly := make(map[string]*types.Host)
+	for _, groupName := range slices.Sorted(maps.Keys(inv.Groups)) {
+		for name, entry := range inv.Groups[groupName].Hosts {
+			if incoming[name] == nil && entry != nil {
+				groupOnly[name] = msl.mergeHost(name, groupOnly[name], entry)
+			}
+		}
+	}
+
 	for groupName, group := range msl.groupMap {
 		for name, entry := range group.Hosts {
 			if next := inv.Groups[groupName]; next != nil && next.Hosts[name] != nil {
 				continue // Merge the two group entries below.
 			}
-			if host := incoming[name]; host != nil {
+			if host := cmp.Or(incoming[name], groupOnly[name]); host != nil {
 				group.Hosts[name] = msl.mergeHost(name, entry, host)
 			}
 		}
@@ -663,13 +700,21 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		for name, entry := range group.Hosts {
 			base := dst.Hosts[name]
 			if base == nil {
-				base = msl.hostMap[name]
+				base = cmp.Or(msl.hostMap[name], msl.groupHosts[name])
 			}
 			dst.Hosts[name] = msl.mergeHost(name, base, entry)
 		}
 	}
 	for name, host := range incoming {
-		msl.hostMap[name] = msl.mergeHost(name, msl.hostMap[name], host)
+		msl.hostMap[name] = msl.mergeHost(name, cmp.Or(msl.hostMap[name], msl.groupHosts[name]), host)
+		delete(msl.groupHosts, name)
+	}
+	for name, host := range groupOnly {
+		if old := msl.hostMap[name]; old != nil {
+			msl.hostMap[name] = msl.mergeHost(name, old, host)
+		} else {
+			msl.groupHosts[name] = msl.mergeHost(name, msl.groupHosts[name], host)
+		}
 	}
 }
 
