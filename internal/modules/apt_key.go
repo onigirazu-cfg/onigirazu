@@ -55,7 +55,7 @@ func (m *AptKeyModule) Validate(args map[string]interface{}) error {
 	if id != "" && !keyID.MatchString(id) {
 		return fmt.Errorf("apt_key: id %q is not a key id", id)
 	}
-	if kr := getStringArg(args, "keyring", ""); kr != "" && !filepath.IsAbs(kr) {
+	if kr := getStringArg(args, "keyring", ""); kr != "" && !filepath.IsAbs(kr) && !needsPathLookup(kr) {
 		return fmt.Errorf("apt_key: keyring must be an absolute path")
 	}
 	sources := 0

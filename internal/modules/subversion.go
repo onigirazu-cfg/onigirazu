@@ -33,7 +33,7 @@ func (m *SubversionModule) Execute(ctx context.Context, host types.Host, args ma
 	if repo == "" || dest == "" {
 		return fail("subversion requires 'repo' and 'dest'")
 	}
-	svn := getStringArg(args, "executable", "svn") + " --non-interactive --trust-server-cert"
+	svn := shellQuote(getStringArg(args, "executable", "svn")) + " --non-interactive --trust-server-cert"
 	if u := getStringArg(args, "username", ""); u != "" {
 		svn += " --username " + shellQuote(u)
 	}

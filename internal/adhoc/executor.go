@@ -3,6 +3,7 @@ package adhoc
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -187,6 +188,10 @@ func (e *Executor) executeOnHost(
 		result.Duration = time.Since(startTime)
 		return result
 	}
+	// one name per argument, as in a playbook: the policy looks at "path",
+	// not at its alias "dest"
+	args = maps.Clone(args)
+	types.CanonicalArgs(task.Module, args)
 	if e.validator != nil {
 		if err := e.validator.ValidateHostAccess(host); err != nil {
 			result.Error = fmt.Errorf("security validation failed: %w", err)
@@ -198,6 +203,12 @@ func (e *Executor) executeOnHost(
 			result.Duration = time.Since(startTime)
 			return result
 		}
+		ctx = modules.WithPathCheck(ctx, func(t types.Task) error {
+			if v := e.validator.ValidateTask(t); !v.Valid {
+				return fmt.Errorf("security validation failed: %s", v.Error())
+			}
+			return nil
+		})
 	}
 	if err := module.Validate(copyArgs(args)); err != nil {
 		result.Error = fmt.Errorf("invalid arguments for %s: %w", task.Module, err)

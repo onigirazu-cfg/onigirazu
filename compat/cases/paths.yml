@@ -1,0 +1,40 @@
+# ~, ~user, $VAR and ${VAR} in path arguments
+- hosts: all
+  gather_facts: false
+  become: true
+  become_user: testuser
+  environment: {APP: /home/testuser/app, TILDE: "~/tilde", NESTED: "$HOME/x"}
+  tasks:
+    - {name: directory, file: {path: "~/app", state: directory}}
+    - {name: value with a tilde, file: {path: "$TILDE", state: directory}}
+    - {name: its path, stat: {path: /home/testuser/tilde}, register: r}
+    - {name: is there, debug: {msg: "{{ r.stat.exists }}"}}
+    - {name: copy, copy: {dest: "$APP/copy", content: "a\n"}}
+    - {name: template, template: {src: templates/paths.j2, dest: "${APP}/template"}}
+    - {name: line, lineinfile: {path: "$HOME/app/line", line: b, create: true}}
+    - {name: named user, file: {src: "~/app/copy", path: "~testuser/app/link", state: link}}
+    - {name: loop, copy: {dest: "~/app/{{ item }}", content: "{{ item }}\n"}, loop: [one, two]}
+    - {name: stat, stat: {path: "~/app/copy"}, register: r}
+    - {name: stat path, debug: {msg: "{{ r.stat.exists }} {{ r.stat.path }}"}}
+    - {name: unknown names, stat: {path: "$NOPE/${NOPE}/~x"}, register: r}
+    - {name: unknown exists, debug: {msg: "{{ r.stat.exists }}"}}
+    - {name: creates, command: echo hi, args: {creates: "$APP/c[o]py"}, register: r}
+    - {name: creates text, debug: {msg: "{{ r.stdout }}"}}
+    - {name: removes, shell: echo hi, args: {removes: "~/nope*"}, register: r}
+    - {name: removes text, debug: {msg: "{{ r.stdout }}"}}
+    - {name: chdir, command: pwd, args: {chdir: "~/app"}, register: r, changed_when: false}
+    - {name: chdir path, debug: {msg: "{{ r.stdout }}"}}
+    - {name: command words, command: "printf '%s|' ~/app $APP '$HOME' \\$HOME \"\\$HOME\" $NOPE $TILDE ~nosuch/x --p=~/x $1 a$ $(id) ${x/$HOME", register: r, changed_when: false}
+    - {name: command output, debug: {msg: "{{ r.stdout }}"}}
+    - {name: command unchanged, command: "echo ~ $HOME", args: {expand_argument_vars: false}, register: r, changed_when: false}
+    - {name: unchanged output, debug: {msg: "{{ r.stdout }}"}}
+    - {name: find, find: {paths: "~testuser/app,$APP"}, become_user: root, register: r}
+    - {name: found, debug: {msg: "{{ r.files | map(attribute='path') | unique | sort | join(',') }}"}}
+    - {name: slurp, slurp: {src: "~/app/copy"}, register: r}
+    - {name: slurped, debug: {msg: "{{ r.content }}"}}
+    - {name: "values are not expanded twice, a bad user stays", stat: {path: "{{ item }}"}, loop: ["$NESTED/y", "~nosuch/x"], register: r}
+    - {name: neither exists, debug: {msg: "{{ r.results | map(attribute='stat.exists') | select | list | length }}"}}
+    - name: result
+      become_user: root
+      shell: mkdir -p /root/compat && cd /home/testuser && tar cf - app tilde | tar xf - -C /root/compat
+      changed_when: false

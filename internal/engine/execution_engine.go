@@ -1352,6 +1352,16 @@ func (e *ExecutionEngine) executeTaskParallel(ctx context.Context, task *types.T
 	return failed.err()
 }
 
+// withPathPolicy has the modules apply the security policy to expanded paths
+func (e *ExecutionEngine) withPathPolicy(ctx context.Context) context.Context {
+	return modules.WithPathCheck(ctx, func(t types.Task) error {
+		if v := e.securityValidator.ValidateTask(t); !v.Valid {
+			return fmt.Errorf("security validation failed: %s", v.Error())
+		}
+		return nil
+	})
+}
+
 // SetSecurityPolicy replaces the security policy tasks are validated against
 func (e *ExecutionEngine) SetSecurityPolicy(cfg security.SecurityConfig) {
 	e.securityValidator = security.NewSecurityValidator(cfg)
@@ -1480,6 +1490,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		e.metricsManager.IncrementErrorByType("security_validation")
 		return failed(fmt.Errorf("security validation failed: %s", validationResult.Error()))
 	}
+	ctx = e.withPathPolicy(ctx)
 
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target.Environment = taskForValidation.CommandEnvironment()
@@ -1604,6 +1615,11 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			err = asyncOutcome(&result, err, runCtx, ctx, task.Async)
 		}
 		cancelRun()
+		// refused by the policy, as before the run: no retry, no failed_when
+		if refused := (modules.PathCheckError{}); errors.As(err, &refused) {
+			e.metricsManager.IncrementErrorByType("security_validation")
+			return failed(refused)
+		}
 		// a skipped task (check mode the module does not support) has
 		// nothing to retry, as in Ansible
 		if result.Skipped && err == nil {
@@ -1652,6 +1668,9 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 				if result.Error == "" {
 					reason = errors.New("task failed")
 				}
+			}
+			if task.NoLog {
+				reason = errors.New(noLogMessage)
 			}
 			e.logger.Retry(task.Name, host.Name, attempt, maxAttempts, delay, reason)
 
@@ -1970,6 +1989,7 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 		indexVar = "item_index"
 	}
 
+	ctx = e.withPathPolicy(modules.WithPathLookups(ctx))
 	// Dynamic selectors can vary per item, so there is no batch to prefetch.
 	if task.Module != types.DynamicAction {
 		ctx = modules.WithLoopProbes(ctx, e.prefetchLoop(ctx, task, host, variables, items, itemVar, indexVar))
@@ -3510,6 +3530,7 @@ func (e *ExecutionEngine) prefetchLoop(ctx context.Context, task *types.Task, ho
 	}
 	e.mutex.RLock()
 	become := effectiveBecome(task, e.playBecome)
+	hasEnv := task.Environment != nil || e.playEnvironment != nil
 	e.mutex.RUnlock()
 	// A become expression can vary by item or use task vars; each item
 	// captures its own paths after resolving it.
@@ -3531,7 +3552,7 @@ func (e *ExecutionEngine) prefetchLoop(ctx context.Context, task *types.Task, ho
 		}
 	}
 	return modules.PrefetchLoop(ctx, *host, &types.Task{Module: task.Module, Become: become.Become,
-		BecomeUser: become.User, BecomeMethod: become.Method}, paths)
+		BecomeUser: become.User, BecomeMethod: become.Method}, paths, hasEnv)
 }
 
 // applyRegisterProjections sets the variables of a register: map, each the

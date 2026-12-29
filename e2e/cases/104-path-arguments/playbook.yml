@@ -1,0 +1,47 @@
+# ~, ~user, $VAR and ${VAR} in path arguments, as the become user has them
+plays:
+  - name: path arguments
+    hosts: all
+    become: true
+    become_user: onigirazu-e2e-path
+    gather_facts: false
+    environment:
+      E2E_APP: /home/onigirazu-e2e-path/app
+    tasks:
+      - file: {path: "~/app", state: directory, mode: "0750"}
+      - copy: {dest: "$E2E_APP/copy", content: "copied\n"}
+      - lineinfile: {path: "${E2E_APP}/line", line: "added", create: true}
+      - file: {src: "~/app/copy", dest: "~onigirazu-e2e-path/app/link", state: link}
+      - copy: {dest: "~/app/{{ item }}", content: "{{ item }}\n"}
+        loop: [one, two]
+      - stat: {path: "$HOME/app/copy"}
+        register: found
+      - assert:
+          that:
+            - found.stat.exists
+            - found.stat.path == '/home/onigirazu-e2e-path/app/copy'
+      # expansion comes before the glob
+      - command: touch /home/onigirazu-e2e-path/skipped
+        args: {creates: "~/app/c[o]py"}
+      - command: pwd
+        args: {chdir: "$E2E_APP"}
+        register: dir
+        changed_when: false
+      - assert: {that: "dir.stdout == '/home/onigirazu-e2e-path/app'"}
+      # the words of command itself, also inside quotes; its result keeps cmd
+      - command: printf '%s|' ~/app "$E2E_APP" '$HOME' $E2E_UNKNOWN a~ $(id)
+        register: words
+        changed_when: false
+      - assert:
+          that:
+            - words.stdout == '/home/onigirazu-e2e-path/app|/home/onigirazu-e2e-path/app|/home/onigirazu-e2e-path|$E2E_UNKNOWN|a~|$(id)|'
+            - "'$E2E_APP' in words.cmd"
+      - command: echo ~ $HOME
+        args: {expand_argument_vars: false}
+        register: words
+        changed_when: false
+      - assert: {that: "words.stdout == '~ $HOME'"}
+      # unknown names stay as written, and no shell reads the rest
+      - stat: {path: "/tmp/$E2E_UNKNOWN/$(touch /tmp/onigirazu-e2e-injected)"}
+        register: unknown
+      - assert: {that: "not unknown.stat.exists"}

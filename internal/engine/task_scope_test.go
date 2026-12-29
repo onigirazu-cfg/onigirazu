@@ -226,3 +226,21 @@ func TestTaskScopeAttempt(t *testing.T) {
 	require.True(t, r.Hosts[0].Tasks[0].Changed)
 	require.Equal(t, "{{ 42 }}", r.Hosts[0].Tasks[0].Output["msg"])
 }
+
+func TestLoopPrefetchPathEnvironment(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	h := types.Host{Name: "example.com", Address: "localhost", Vars: map[string]any{"onigirazu_connection": "local"}}
+	t.Setenv("HOME", t.TempDir())
+	task := types.Task{Module: "file", Args: map[string]any{"path": "~/{{ item }}"}}
+	prefetch := func() bool {
+		return e.prefetchLoop(t.Context(), &task, &h, nil, []any{"a", "b"}, "item", "index") != nil
+	}
+	require.True(t, prefetch())
+	task.Environment = map[string]any{"HOME": "{{ item }}"}
+	require.False(t, prefetch())
+	e.playEnvironment = task.Environment
+	task.Environment = nil
+	require.False(t, prefetch())
+	task.Args["path"] = t.TempDir() + "/{{ item }}"
+	require.True(t, prefetch())
+}
