@@ -3,6 +3,8 @@ package modules
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -98,6 +100,7 @@ func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
 func runCommand(ctx context.Context, host types.Host, args map[string]interface{}, shell bool, result types.TaskResult, startTime time.Time) (types.TaskResult, error) {
 	command := getStringArg(args, "command", getStringArg(args, "cmd", ""))
 	line := command
+	var words []string
 	if !shell {
 		// split like a shell would (quotes, backslashes), then quote each word:
 		// no shell syntax is interpreted
@@ -110,28 +113,11 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 			result.Duration = time.Since(startTime)
 			return result, nil
 		}
-		line = shellJoin(parts...)
+		words = parts
 	} else if executable := getStringArg(args, "executable", ""); executable != "" {
 		line = shellJoin(executable, "-c", command)
 	}
-	if env, ok := args["environment"].(map[string]interface{}); ok && len(env) > 0 {
-		keys := make([]string, 0, len(env))
-		for k := range env {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		words := []string{"env"}
-		for _, k := range keys {
-			words = append(words, k+"="+fmt.Sprint(env[k]))
-		}
-		// its own shell, so $VAR in the command sees the new value
-		line = shellJoin(append(words, "sh", "-c", line)...)
-	}
-	if cd := commandChdir(args); cd != "" {
-		// Stop the whole script, including commands after a semicolon or newline.
-		line = cd + " || exit $?; " + line
-	}
-
+	env, _ := args["environment"].(map[string]interface{})
 	exec, err := executor.NewCommandExecutor(host)
 	if err != nil {
 		result.Failed = true
@@ -148,6 +134,36 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 	if guardedCommand(ctx, exec, args, &result) {
 		result.Duration = time.Since(startTime)
 		return result, nil
+	}
+
+	if !shell {
+		if getBoolArg(args, "expand_argument_vars", true) {
+			if err := expandCommandWords(ctx, host, env, words); err != nil {
+				result.Success, result.Failed = false, true
+				result.Error = fmt.Sprintf("command could not run: %v", err)
+				result.Output = map[string]interface{}{"cmd": command, "stdout": "", "stderr": "", "rc": nil}
+				result.Duration = time.Since(startTime)
+				return result, err
+			}
+		}
+		line = shellJoin(words...)
+	}
+	if len(env) > 0 {
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		withEnv := []string{"env"}
+		for _, k := range keys {
+			withEnv = append(withEnv, k+"="+fmt.Sprint(env[k]))
+		}
+		// its own shell, so $VAR in the command sees the new value
+		line = shellJoin(append(withEnv, "sh", "-c", line)...)
+	}
+	if cd := commandChdir(args); cd != "" {
+		// Stop the whole script, including commands after a semicolon or newline.
+		line = cd + " || exit $?; " + line
 	}
 
 	run, err := exec.Run(ctx, line)
@@ -180,6 +196,27 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 	}
 	result.Success = true
 	return result, nil
+}
+
+// expandCommandWords expands ~ and variables in the words of a command, with
+// the task's environment and then the module's own, as Ansible does after the
+// split. The security policy sees the command that will run.
+func expandCommandWords(ctx context.Context, host types.Host, env map[string]interface{}, words []string) error {
+	if !slices.ContainsFunc(words, needsPathLookup) {
+		return nil
+	}
+	host.Environment = maps.Clone(host.Environment)
+	if host.Environment == nil {
+		host.Environment = map[string]string{}
+	}
+	for k, v := range env {
+		host.Environment[k] = fmt.Sprint(v)
+	}
+	if err := expandPaths(ctx, host, words); err != nil {
+		return err
+	}
+	args := map[string]interface{}{"command": strings.Join(words, " ")}
+	return checkExpanded(ctx, &types.Task{Module: "command", Args: args}, args)
 }
 
 // lastLines is the tail of a text, for error messages. It keeps whole lines and

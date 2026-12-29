@@ -173,7 +173,9 @@ Facts are gathered at the start of every play unless the play sets `gather_facts
 
 ### command
 
-Run a command without a shell: pipes, redirections and variables such as `$HOME` are not interpreted. Use `shell` for those.
+Run a command without a shell: pipes, redirections and globs are not interpreted. Use `shell` for those.
+
+A leading `~` or `~user`, `$VAR` and `${VAR}` in each word of the command are expanded on the target host, as in Ansible: also inside single quotes and after a backslash, and unknown names stay as written. Set `expand_argument_vars: false` to pass the words unchanged. The result `cmd` is the command as written.
 
 #### Parameters
 
@@ -185,6 +187,7 @@ Run a command without a shell: pipes, redirections and variables such as `$HOME`
 | `removes` | string | - | Skip when a path or glob pattern has no match (relative to `chdir`) |
 | `environment` | dict | - | Extra environment variables (the task keyword `environment` works too) |
 | `shell` | boolean | `false` | Run through the shell, as the `shell` module does |
+| `expand_argument_vars` | boolean | `true` | Expand `~` and variables in the command (without `shell`) |
 
 If `command` or `shell` cannot enter `chdir`, the task fails before any command runs. This also applies when checking `creates` or `removes` in check mode.
 
