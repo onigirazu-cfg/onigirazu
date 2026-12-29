@@ -166,10 +166,12 @@ Run a command without a shell: pipes, redirections and variables such as `$HOME`
 |-----------|------|---------|-------------|
 | `cmd` | string | - | Command to run (required; free form in the short form; `command` is an alias) |
 | `chdir` | string | - | Change into this directory first |
-| `creates` | string | - | Skip when this path exists |
-| `removes` | string | - | Skip when this path does not exist |
+| `creates` | string | - | Skip when a path or glob pattern matches (relative to `chdir`) |
+| `removes` | string | - | Skip when a path or glob pattern has no match (relative to `chdir`) |
 | `environment` | dict | - | Extra environment variables (the task keyword `environment` works too) |
 | `shell` | boolean | `false` | Run through the shell, as the `shell` module does |
+
+If `command` or `shell` cannot enter `chdir`, the task fails before any command runs. This also applies when checking `creates` or `removes` in check mode.
 
 A non-zero exit code fails the task; use `failed_when` or `ignore_errors` to accept it. The task always reports `changed`; use `changed_when: false` for read-only commands.
 
@@ -213,8 +215,8 @@ Run a command through `/bin/sh` (or `executable`). Same arguments, results and f
 | `cmd` | string | - | Shell command (required; free form in the short form; `command` is an alias) |
 | `chdir` | string | - | Working directory |
 | `executable` | string | - | Shell to run the command with, e.g. `/bin/bash` |
-| `creates` | string | - | Skip when this path exists |
-| `removes` | string | - | Skip when this path does not exist |
+| `creates` | string | - | Skip when a path or glob pattern matches (relative to `chdir`) |
+| `removes` | string | - | Skip when a path or glob pattern has no match (relative to `chdir`) |
 | `environment` | dict | - | Extra environment variables (string values) |
 
 #### Example
