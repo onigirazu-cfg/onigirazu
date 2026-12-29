@@ -303,7 +303,7 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 			return types.TaskResult{
 				TaskName: task.Name, Host: host.Name, Module: task.Module,
 				Success: true, Skipped: true, Timestamp: time.Now(),
-				Output: map[string]interface{}{"msg": fmt.Sprintf("skipped: check mode is not supported by %s", task.Module)},
+				Output: skippedCheckOutput(task.Module),
 			}, nil
 		}
 		args["_check_mode"] = true
@@ -401,6 +401,17 @@ func unsupportedParameters(module string, args map[string]interface{}) string {
 	sort.Strings(bad)
 	return fmt.Sprintf("Unsupported parameters for (%s) module: %s. Supported parameters include: %s",
 		module, strings.Join(bad, ", "), strings.Join(known, ", "))
+}
+
+// skippedCheckOutput is the result of a module skipped in check mode. A
+// skipped command has empty stdout and stderr and rc 0, as in Ansible, so
+// changed_when and later tasks can read them.
+func skippedCheckOutput(module string) map[string]interface{} {
+	out := map[string]interface{}{"msg": fmt.Sprintf("skipped: check mode is not supported by %s", module)}
+	if module == "command" || module == "shell" {
+		out["stdout"], out["stderr"], out["rc"] = "", "", 0
+	}
+	return out
 }
 
 // checkModeModules support check mode: they read, or they compare and stop

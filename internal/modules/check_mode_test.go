@@ -85,3 +85,20 @@ func TestCheckMode_UnsupportedModuleIsSkipped(t *testing.T) {
 func TestCheckMode_AuthorizedKeySupported(t *testing.T) {
 	assert.True(t, checkModeModules["authorized_key"])
 }
+
+// a skipped command has the result keys Ansible gives it, so changed_when and
+// later tasks can read them
+func TestCheckMode_SkippedCommandHasEmptyResult(t *testing.T) {
+	check := true
+	host := types.Host{Name: "local", Address: "localhost", Vars: map[string]interface{}{"onigirazu_connection": "local"}}
+	for _, module := range []string{"command", "shell"} {
+		res, err := NewRegistry().ExecuteTask(context.Background(), &types.Task{
+			Name: "run", Module: module, Args: map[string]interface{}{"cmd": "echo ran"}, CheckMode: &check,
+		}, host, nil)
+		require.NoError(t, err, module)
+		assert.True(t, res.Skipped, module)
+		assert.Equal(t, "", res.Output["stdout"], module)
+		assert.Equal(t, "", res.Output["stderr"], module)
+		assert.Equal(t, 0, res.Output["rc"], module)
+	}
+}
