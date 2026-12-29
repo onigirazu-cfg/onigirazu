@@ -152,8 +152,8 @@ func TestMergeHostAliasSources(t *testing.T) {
 		"web: {hosts: {app: {ansible_ssh_user: '{{ login }}', login: second}}}")
 	require.Len(t, inv.Hosts, 1)
 	assert.Empty(t, inv.Hosts[0].User)
-	assert.Equal(t, "{{ login }}", inv.Hosts[0].Vars["ansible_user"])
-	assert.Equal(t, "second.yml", files["ansible_user"])
+	assert.NotContains(t, inv.Hosts[0].Vars, "ansible_user")
+	assert.NotContains(t, files, "ansible_user")
 	assert.Equal(t, "second.yml", files["ansible_ssh_user"])
 	assert.Equal(t, "first.yml", files["keep"])
 }

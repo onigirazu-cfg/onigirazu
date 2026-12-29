@@ -505,8 +505,8 @@ func (msl *MultiSourceLoader) mergeHost(name string, old, next *types.Host) *typ
 		maps.Copy(labels, msl.sources.hostDefinitions[old])
 	}
 
-	// The new value replaces the earlier one under every name it had there: a
-	// group's value under such a name must not come through.
+	// Remove the earlier value under all its names. Where the host had one, the
+	// new value also covers the group variables, as a setting of an INI line does.
 	replace := func(setting string, set bool, native interface{}) bool {
 		value, source := native, ""
 		for _, key := range slices.Backward(connectionNames[setting]) {
@@ -519,30 +519,28 @@ func (msl *MultiSourceLoader) mergeHost(name string, old, next *types.Host) *typ
 		if !set {
 			return false
 		}
+		had := false
 		for _, key := range connectionNames[setting] {
-			for _, vars := range []map[string]interface{}{h.Vars, h.ConnectionSecrets} {
-				if _, ok := vars[key]; ok && value != nil {
-					vars[key] = value
-				} else {
+			for _, vars := range []map[string]interface{}{h.Vars, h.HostLine, h.ConnectionSecrets} {
+				if _, ok := vars[key]; ok {
+					had = true
 					delete(vars, key)
 				}
 			}
-			delete(h.HostLine, key)
-			if !msl.trackSources {
-				continue
-			}
 			delete(labels, key)
-			if _, ok := h.Vars[key]; ok && source != "" {
-				labels[key] = source
-			}
-			if _, ok := next.Vars[key]; !ok {
-				delete(msl.sources.Hosts[name], key)
-				if labels[key] != "" {
-					msl.sources.Hosts[name][key] = labels[key]
+			if msl.trackSources {
+				if _, ok := next.Vars[key]; !ok {
+					delete(msl.sources.Hosts[name], key)
+				}
+				if _, ok := next.HostLine[key]; !ok {
+					delete(msl.sources.hostLines[name], key)
 				}
 			}
-			if _, ok := next.HostLine[key]; !ok {
-				delete(msl.sources.hostLines[name], key)
+		}
+		if v := fmt.Sprint(value); had && value != nil && !strings.Contains(v, "{{") && !strings.Contains(v, "{%") {
+			h.HostLine[setting] = value
+			if msl.trackSources && source != "" {
+				recordVarSources(msl.sources.hostLines, name, map[string]interface{}{setting: value}, source)
 			}
 		}
 		return true
@@ -568,11 +566,8 @@ func (msl *MultiSourceLoader) mergeHost(name string, old, next *types.Host) *typ
 	if replace("ansible_become_password", next.BecomePassword != "", text(next.BecomePassword)) {
 		h.BecomePassword = next.BecomePassword
 	}
-	// its names have opposite meanings: only the new ones stay
 	if replace("ansible_ssh_host_key_checking", next.HostKeyCheckSet || next.InsecureIgnoreHostKey, nil) {
-		for _, key := range connectionNames["ansible_ssh_host_key_checking"] {
-			delete(h.Vars, key)
-		}
+		delete(h.HostLine, "ansible_ssh_host_key_checking") // its names have opposite meanings
 		h.InsecureIgnoreHostKey = next.InsecureIgnoreHostKey
 		h.HostKeyCheckSet = next.HostKeyCheckSet
 	}

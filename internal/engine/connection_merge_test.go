@@ -101,3 +101,45 @@ func TestMergeConnectionNames(t *testing.T) {
 			func(h types.Host) any { return []any{h.Password, h.Port, h.Address} }, []any{"second", 2201, "192.0.2.1"})
 	})
 }
+
+// The replaced password must not reach tasks, and host_vars still win.
+func TestMergedPasswordsAndOverrides(t *testing.T) {
+	for _, tc := range []struct{ a, b, hostVars, user, password, address string }{
+		{"web: {hosts: {app: {ansible_ssh_pass: \"{{ 'old' }}\"}}}", "web: {hosts: {app: {ansible_password: secret}}}", "", "", "secret", "app"},
+		{"web: {hosts: {app: {ansible_password: '{{ pw }}'}}}", "db: {hosts: {app: {ansible_ssh_pass: secret}}}", "", "", "secret", "app"},
+		{"[web]\napp ansible_host=192.0.2.10 ansible_user=deploy ansible_password=old\n[web:vars]\nonigirazu_host=192.0.2.99\nonigirazu_user=group\nonigirazu_password=group\n",
+			"db: {hosts: {app: {ansible_host: 192.0.2.11, ansible_ssh_user: ops, ansible_ssh_pass: secret}}}", "", "ops", "secret", "192.0.2.11"},
+		{"web: {hosts: {app: {onigirazu_user: first, ansible_password: first}}}", "web: {hosts: {app: {ansible_ssh_user: second, ansible_password: '{{ token }}', token: other}}}",
+			"ansible_ssh_user: rescue\nansible_password: override\n", "rescue", "override", "app"},
+	} {
+		dir := t.TempDir()
+		first := filepath.Join(dir, "a.yml")
+		if strings.HasPrefix(tc.a, "[") {
+			first = filepath.Join(dir, "a.ini")
+		}
+		second := filepath.Join(dir, "b.yml")
+		require.NoError(t, os.WriteFile(first, []byte(tc.a), 0o600))
+		require.NoError(t, os.WriteFile(second, []byte(tc.b), 0o600))
+		if tc.hostVars != "" {
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "host_vars"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "host_vars", "app.yml"), []byte(tc.hostVars), 0o600))
+		}
+		log := logger.New(false)
+		p := parser.NewEnhancedParser(nil, log)
+		inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{first, second})
+		require.NoError(t, err)
+		m := inventory.NewManager(p, log, nil)
+		require.NoError(t, m.SetInventory(inv))
+		e, _, _, _, _, _ := createTestEngine()
+		e.templateEngine = template.NewEngine()
+		for _, pattern := range []string{"web", "all"} {
+			hosts, err := m.GetHosts(pattern)
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			require.NotContains(t, fmt.Sprint(hosts[0].Vars), "secret", tc.b)
+			got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.user, tc.password, tc.address}, []string{got.User, got.Password, got.Address}, "%s, %s", tc.b, pattern)
+		}
+	}
+}
