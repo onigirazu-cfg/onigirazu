@@ -29,6 +29,21 @@ For a one-line summary of each module see the [Alphabetical Index](INDEX.md).
 Each task calls one module with its arguments. An argument the module does not have fails the task
 (`Unsupported parameters for (...) module`), as in Ansible; `add_host` and `set_fact` take any argument.
 
+### Paths
+
+In the arguments Ansible declares as paths (`path`, `dest`, `chdir`, `creates`, `removes`, `virtualenv`,
+`home` and others), `~`, `~user`, `$VAR` and `${VAR}` are expanded on the target host, as in Ansible:
+
+- `~` and the variables are those of the user the task runs as (`become_user`), with the task's `environment`.
+- An unknown variable or user stays as written. Nothing else in the path is interpreted by a shell.
+- Results, rollback and the managed state hold the expanded path. For `creates` and `removes` the
+  expansion comes before the glob.
+- `src` of `copy`, `unarchive` and `assemble` is expanded this way only when it is on the target
+  (`remote_src`).
+
+A path that does not start with `~` and has no `$` costs nothing extra; otherwise the task asks the host
+once more, and a loop shares the answer. Windows modules and `config` take paths as written.
+
 ### Module Structure
 
 ```yaml
