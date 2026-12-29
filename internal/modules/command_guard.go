@@ -38,13 +38,10 @@ func guardedCommand(ctx context.Context, exec *executor.CommandExecutor, args ma
 	if err != nil {
 		result.Success, result.Failed = false, true
 		result.Error = fmt.Sprintf("command could not run: %v", err)
-		// failed_when and later tasks read these also after a failure. Without
-		// an exit code rc is empty, as in Ansible: 0 would look like success.
+		// failed_when and later tasks read these also after a failure. The
+		// command never ran, so rc is empty, as in Ansible.
 		result.Output = map[string]interface{}{
 			"cmd": command, "stdout": "", "stderr": strings.TrimRight(run.Stderr, "\r\n"), "rc": nil,
-		}
-		if run.RC != 0 {
-			result.Output["rc"] = run.RC
 		}
 		return true
 	}

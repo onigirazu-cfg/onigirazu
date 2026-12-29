@@ -76,7 +76,7 @@ func TestCommandGuardFailures(t *testing.T) {
 				require.Contains(t, res.Error, "Unable to change directory before execution")
 				require.NotContains(t, res.Error, "does not exist")
 				require.Contains(t, res.Output["stderr"], "Unable to change directory")
-				require.NotEqual(t, 0, res.Output["rc"])
+				require.Nil(t, res.Output["rc"])
 			}
 		}
 		for _, cmd := range []string{"echo 'oops", "   "} {
@@ -143,7 +143,7 @@ func TestCommandGuardOutput(t *testing.T) {
 		if tc.failure != "" {
 			require.True(t, res.Failed)
 			require.Contains(t, res.Error, tc.failure)
-			require.NotEqual(t, 0, res.Output["rc"])
+			require.Nil(t, res.Output["rc"])
 		} else {
 			require.True(t, res.Success, res.Error)
 			require.False(t, res.Changed)
