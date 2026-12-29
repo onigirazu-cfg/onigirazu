@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -84,6 +86,15 @@ type factGatherer interface {
 	Regather(context.Context, types.Host, string) (*cache.SystemFacts, error)
 	GetCacheStats() cache.FactsCacheStats
 	InvalidateCache(string)
+}
+
+// cacheableFact reads set_fact's cacheable as ansible-core does: a string
+// that is not a true word ("off") is false.
+func cacheableFact(value interface{}) bool {
+	if s, ok := value.(string); ok {
+		return slices.Contains([]string{"y", "yes", "on", "1", "true", "t", "1.0"}, strings.ToLower(strings.TrimSpace(s)))
+	}
+	return expression.Truthy(value)
 }
 
 func factOwner(task *types.Task, host string) string {

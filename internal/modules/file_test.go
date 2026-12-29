@@ -3,6 +3,7 @@ package modules
 import (
 	"archive/zip"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -938,6 +939,43 @@ func TestArchiveStripComponentsAttributes(t *testing.T) {
 	}
 	if st, err := os.Stat(unrelated); err != nil || st.Mode().Perm() != 0755 {
 		t.Errorf("unrelated release: %v %v", st, err)
+	}
+}
+
+// A mode without x on directories must not hide their files from the loop
+// (as an ordinary user), also when they are in different batches.
+func TestArchiveRestrictiveDirectoryMode(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "top", "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 100 {
+		if err := os.WriteFile(filepath.Join(root, "top", "sub", fmt.Sprintf("f%d", i)), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := filepath.Join(root, "a.tar")
+	if err := exec.Command("tar", "-cf", archive, "-C", root, "top").Run(); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	r, err := NewUnarchiveModule().Execute(t.Context(), types.Host{Address: "localhost"}, map[string]any{"src": archive, "dest": dest, "mode": "0600"})
+	if err != nil || !r.Success {
+		t.Fatalf("%v %s", err, r.Error)
+	}
+	for _, dir := range []string{"top", "top/sub"} {
+		p := filepath.Join(dest, dir)
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0600 {
+			t.Errorf("%s: %v %v", dir, st, err)
+		}
+		if err := os.Chmod(p, 0700); err != nil { // #nosec G302 -- to look inside
+			t.Fatal(err)
+		}
+	}
+	for i := range 100 {
+		if st, err := os.Stat(filepath.Join(dest, "top", "sub", fmt.Sprintf("f%d", i))); err != nil || st.Mode().Perm() != 0600 {
+			t.Fatalf("f%d: %v %v", i, st, err)
+		}
 	}
 }
 

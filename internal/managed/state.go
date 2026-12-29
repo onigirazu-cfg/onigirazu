@@ -104,8 +104,9 @@ type State struct {
 }
 
 func recordKey(host, typ, id string) string {
-	// A parent component may follow a symlink. Cleaning it can change the target.
-	if typ == "file" && !strings.Contains("/"+id+"/", "/../") {
+	// A parent component may follow a symlink, and "link/." is the target of
+	// "link". Cleaning such a path can change what it names.
+	if typ == "file" && !strings.Contains("/"+id+"/", "/../") && !strings.HasSuffix(id, "/.") {
 		id = filepath.Clean(id)
 	}
 	return host + "\x00" + typ + "\x00" + id

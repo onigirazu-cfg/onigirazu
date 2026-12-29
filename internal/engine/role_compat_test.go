@@ -85,6 +85,18 @@ func TestClearGatheredFacts(t *testing.T) {
 	require.Empty(t, got["ansible_facts"])
 }
 
+func TestCacheableWords(t *testing.T) {
+	for word, want := range map[string]bool{"off": false, "'no'": false, "'off'": false, "0": false, "on": true, "'yes'": true, "1": true} {
+		e, hosts := roleTestEngine(t)
+		var task types.Task
+		require.NoError(t, yaml.Unmarshal([]byte("set_fact: {f: value, cacheable: "+word+"}"), &task))
+		require.NoError(t, e.executeTask(t.Context(), &task, hosts[:1], nil, &types.PlayResult{}))
+		facts, _ := e.hostVariables(&hosts[0], nil)["ansible_facts"].(map[string]any)
+		_, cached := facts["f"]
+		require.Equal(t, want, cached, word)
+	}
+}
+
 type gatherProbe struct{ *facts.Gatherer }
 
 func (g gatherProbe) Regather(_ context.Context, h types.Host, _ string) (*cache.SystemFacts, error) {

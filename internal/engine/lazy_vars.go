@@ -74,7 +74,7 @@ func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars
 		_, local := task[name]
 		if extra {
 			// Only connection resolution treats controller overrides as definitions.
-			if connection && !e.jobData[name] && hasTemplate(value) {
+			if connection && !e.jobData[name] && connectionTemplate(name, value) {
 				pending[name] = value
 				delete(vars, name)
 			}
@@ -125,7 +125,7 @@ func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars
 			}
 		}
 		sources[name] = value
-		if hasTemplate(value) {
+		if hasTemplate(value) && (!connection || connectionTemplate(name, value)) {
 			pending[name] = value
 			delete(vars, name)
 		}

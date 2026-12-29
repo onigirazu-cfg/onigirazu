@@ -181,7 +181,11 @@ func (m *UnarchiveModule) Execute(ctx context.Context, host types.Host, args map
 	// as in ansible-core. Do not recurse into unrelated files in dest.
 	if attrs != "" {
 		// Bound command size and avoid one SSH command per member.
+		// Deepest first: a mode that closes a directory comes after its files.
 		paths := slices.Concat(members, topLevel(members))
+		slices.SortStableFunc(paths, func(a, b string) int {
+			return strings.Count(filepath.Clean(b), "/") - strings.Count(filepath.Clean(a), "/")
+		})
 		for batch := range slices.Chunk(paths, 64) {
 			var targets []string
 			for _, name := range batch {

@@ -1864,7 +1864,7 @@ func (e *ExecutionEngine) finishTask(ctx context.Context, task *types.Task, host
 		owner := factOwner(task, host.Name)
 		if task.Module == "set_fact" || task.Module == "include_vars" || task.Module == "getent" {
 			values, _ := real.Output["onigirazu_facts"].(map[string]any)
-			cacheable := task.Module == "set_fact" && expression.Truthy(task.Args["cacheable"])
+			cacheable := task.Module == "set_fact" && cacheableFact(task.Args["cacheable"])
 			if cacheable {
 				e.mergeFacts(ctx, owner, values)
 			}
