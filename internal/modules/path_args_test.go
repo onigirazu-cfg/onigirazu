@@ -189,3 +189,11 @@ func TestPrefetchLoopLeavesRefusedPaths(t *testing.T) {
 	_, ok = loopProbe(ctx, dir+"/secret")
 	assert.False(t, ok)
 }
+
+// An ad hoc run validates the arguments before they are expanded.
+func TestAptKeyAcceptsPathToExpand(t *testing.T) {
+	for keyring, ok := range map[string]bool{"~/k.gpg": true, "$DIR/k.gpg": true, "/k.gpg": true, "k.gpg": false} {
+		err := (&AptKeyModule{}).Validate(map[string]any{"url": "https://example.com/k", "keyring": keyring})
+		assert.Equal(t, ok, err == nil, "%s: %v", keyring, err)
+	}
+}
