@@ -281,7 +281,14 @@ func expandPaths(ctx context.Context, h types.Host, paths []string) error {
 
 // Keep printenv's final newline inside the substitution, then remove just
 // that newline. Positional parameters leave the environment untouched.
+// The task's PATH may lack the tools, so they have a fallback.
 const pathLookupScript = `
+command -v printenv >/dev/null || printenv() {
+ if [ -x /usr/bin/printenv ]; then /usr/bin/printenv "$@"; else /bin/printenv "$@"; fi
+}
+command -v id >/dev/null || id() {
+ if [ -x /usr/bin/id ]; then /usr/bin/id "$@"; else /bin/id "$@"; fi
+}
 variable() {
  set -- "$(printenv "$1"; printf '.%s' "$?")"
  case ${1##*.} in

@@ -51,7 +51,9 @@ func (m *CommandModuleFixed) Execute(ctx context.Context, host types.Host, args 
 		return result, nil
 	}
 
-	return runCommand(ctx, host, args, getBoolArg(args, "shell", false), result, startTime)
+	shell := getBoolArg(args, "shell", false)
+	expand := !shell && getBoolArg(args, "expand_argument_vars", true)
+	return runCommand(ctx, host, args, shell, expand, result, startTime)
 }
 
 func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
@@ -89,6 +91,11 @@ func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
 			return fmt.Errorf("argument 'shell' must be a boolean")
 		}
 	}
+	if expand, exists := args["expand_argument_vars"]; exists {
+		if _, ok := parseBool(expand); !ok {
+			return fmt.Errorf("argument 'expand_argument_vars' must be a boolean")
+		}
+	}
 
 	return nil
 }
@@ -97,7 +104,7 @@ func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
 // the module's environment argument and executable (shell only), and the
 // result carries stdout, stderr and rc as in Ansible. A non-zero exit code
 // fails the task; failed_when can still accept it.
-func runCommand(ctx context.Context, host types.Host, args map[string]interface{}, shell bool, result types.TaskResult, startTime time.Time) (types.TaskResult, error) {
+func runCommand(ctx context.Context, host types.Host, args map[string]interface{}, shell, expand bool, result types.TaskResult, startTime time.Time) (types.TaskResult, error) {
 	command := getStringArg(args, "command", getStringArg(args, "cmd", ""))
 	line := command
 	var words []string
@@ -137,7 +144,7 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 	}
 
 	if !shell {
-		if getBoolArg(args, "expand_argument_vars", true) {
+		if expand {
 			if err := expandCommandWords(ctx, host, env, words); err != nil {
 				result.Success, result.Failed = false, true
 				result.Error = fmt.Sprintf("command could not run: %v", err)
@@ -230,92 +237,10 @@ func lastLines(text string, n int) string {
 	return strings.Join(lines, " | ")
 }
 
-// ShellModuleFixed executes shell commands with advanced features using remote executor
-type ShellModuleFixed struct {
-	BaseModule
-}
-
-func NewShellModuleFixed() *ShellModuleFixed {
-	return &ShellModuleFixed{
-		BaseModule: BaseModule{
-			name:        "shell",
-			description: "Executes shell commands with shell interpretation",
-		},
-	}
-}
-
-// NewShellModule creates a new shell module (compatibility wrapper)
-func NewShellModule() *ShellModuleFixed {
-	return NewShellModuleFixed()
-}
-
-func (m *ShellModuleFixed) GetDescription() string {
-	return "Executes shell commands with shell interpretation"
-}
-
-func (m *ShellModuleFixed) Validate(args map[string]interface{}) error {
-	// Support both 'command' and 'cmd' (Ansible compatibility)
-	command, hasCommand := args["command"]
-	cmd, hasCmd := args["cmd"]
-
-	if !hasCommand && !hasCmd {
-		return fmt.Errorf("command or cmd is required")
-	}
-
-	// Use cmd if command is not provided
-	if !hasCommand && hasCmd {
-		args["command"] = cmd
-		command = cmd
-	}
-
-	if _, ok := command.(string); !ok {
-		return fmt.Errorf("command must be a string")
-	}
-
-	// Validate chdir if provided
-	if chdir, ok := args["chdir"]; ok {
-		if _, ok := chdir.(string); !ok {
-			return fmt.Errorf("chdir must be a string")
-		}
-	}
-
-	// Validate environment if provided
-	if env, ok := args["environment"]; ok {
-		switch envVal := env.(type) {
-		case map[string]interface{}:
-			// Validate that all values are strings
-			for key, value := range envVal {
-				if _, ok := value.(string); !ok {
-					return fmt.Errorf("environment variable %s must be a string", key)
-				}
-			}
-		default:
-			return fmt.Errorf("environment must be a map of string to string")
-		}
-	}
-
-	return nil
-}
-
-func (m *ShellModuleFixed) Execute(ctx context.Context, host types.Host, args map[string]interface{}) (types.TaskResult, error) {
-	startTime := time.Now()
-	result := types.TaskResult{
-		Success: false,
-		Changed: false,
-		Output:  make(map[string]interface{}),
-	}
-
-	return runCommand(ctx, host, args, true, result, startTime)
-}
-
-func (m *ShellModuleFixed) IsIdempotent() bool {
-	// Shell commands are generally not idempotent
-	return false
-}
-
-// splitCommandLine splits a command line into words the way a POSIX shell
-// does for quoting: single quotes are literal, double quotes allow backslash
-// escapes of " \ $ `, and a backslash outside quotes escapes the next char.
+// splitCommandLine splits a command line into words as Python's shlex.split
+// does, which Ansible uses: single quotes are literal, a backslash in double
+// quotes escapes only " and itself (a shell would also take $ and `), and
+// outside quotes it escapes the next char.
 // Operators such as > or | stay ordinary words (use shell: true for those).
 func splitCommandLine(line string) ([]string, error) {
 	var words []string
@@ -341,7 +266,7 @@ func splitCommandLine(line string) ([]string, error) {
 			switch {
 			case c == '"':
 				quote = none
-			case c == '\\' && i+1 < len(runes) && strings.ContainsRune("\"\\$`", runes[i+1]):
+			case c == '\\' && i+1 < len(runes) && strings.ContainsRune("\"\\", runes[i+1]):
 				i++
 				cur.WriteRune(runes[i])
 			default:

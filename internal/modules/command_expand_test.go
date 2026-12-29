@@ -1,6 +1,8 @@
 package modules
 
 import (
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -27,6 +29,29 @@ func TestCommandExpandsWords(t *testing.T) {
 	assert.Equal(t, "~ $HOME", r.Output["stdout"])
 	r = run(map[string]any{"command": "echo '~' '$HOME'", "shell": true})
 	assert.Equal(t, "~ $HOME", r.Output["stdout"])
+
+	r, err := NewCommandModule().Execute(t.Context(), pathTestHost(), map[string]any{"command": "true", "expand_argument_vars": "flase"})
+	require.NoError(t, err)
+	assert.Contains(t, r.Error, "must be a boolean")
+	assert.NotContains(t, ModuleArgs["shell"], "expand_argument_vars")
+}
+
+// The task's own PATH does not decide whether variables can be read.
+func TestCommandExpandsWithBarePath(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	require.NoError(t, err)
+	echo, err := exec.LookPath("echo")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	require.NoError(t, os.Symlink(sh, bin+"/sh"))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	host := pathTestHost()
+	host.Environment = map[string]string{"PATH": bin}
+	r, err := NewCommandModule().Execute(t.Context(), host, map[string]any{"command": echo + " $HOME ~root"})
+	require.NoError(t, err)
+	require.Empty(t, r.Error)
+	assert.True(t, strings.HasPrefix(r.Output["stdout"].(string), home+" /"), r.Output["stdout"])
 }
 
 func TestCommandPolicySeesExpandedWords(t *testing.T) {

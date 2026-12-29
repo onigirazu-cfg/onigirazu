@@ -70,7 +70,7 @@ var ModuleArgs = map[string][]string{
 	"service_facts":          {},
 	"set_fact":               {},
 	"set_stats":              {"aggregate", "argument_spec", "data", "mode", "per_host", "provided_arguments"},
-	"shell":                  {"chdir", "cmd", "command", "creates", "environment", "executable", "expand_argument_vars", "removes", "shell"},
+	"shell":                  {"chdir", "cmd", "command", "creates", "environment", "executable", "removes"},
 	"slurp":                  {"armor", "path", "src"},
 	"stat":                   {"checksum_algorithm", "get_checksum", "path"},
 	"subversion":             {"checkout", "dest", "executable", "export", "force", "in_place", "password", "repo", "revision", "switch", "update", "username"},

@@ -16,7 +16,7 @@ func TestSplitCommandLine(t *testing.T) {
 		{"  ls   -la  /tmp ", []string{"ls", "-la", "/tmp"}},
 		{"sh -c 'id -u > /root/x'", []string{"sh", "-c", "id -u > /root/x"}},
 		{`echo "a b" c`, []string{"echo", "a b", "c"}},
-		{`echo "say \"hi\" \$HOME"`, []string{"echo", `say "hi" $HOME`}},
+		{`echo "say \"hi\" \\ \$HOME"`, []string{"echo", `say "hi" \ \$HOME`}},
 		{`echo a\ b`, []string{"echo", "a b"}},
 		{`echo ''`, []string{"echo", ""}},
 		{`printf '%s\n' x`, []string{"printf", `%s\n`, "x"}},
