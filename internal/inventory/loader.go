@@ -484,34 +484,6 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 	}
 }
 
-// parentsFirst orders the groups of both maps so that each comes after its parents.
-func parentsFirst(earlier, later map[string]*types.Group) []string {
-	children := make(map[string][]string)
-	for _, groups := range []map[string]*types.Group{earlier, later} {
-		for name, group := range groups {
-			children[name] = append(children[name], group.Children...)
-		}
-	}
-	var order []string
-	seen := make(map[string]bool)
-	var visit func(string)
-	visit = func(name string) {
-		if seen[name] {
-			return
-		}
-		seen[name] = true
-		for _, child := range children[name] {
-			visit(child)
-		}
-		order = append(order, name)
-	}
-	for _, name := range slices.Backward(slices.Sorted(maps.Keys(children))) {
-		visit(name)
-	}
-	slices.Reverse(order)
-	return order
-}
-
 // replaceHostVars puts the variables of a later source into the entries that
 // earlier sources gave the host in their groups, where they have another value.
 // With onlyINI it leaves out the entries that do not come from an INI file.
@@ -525,7 +497,8 @@ func (msl *MultiSourceLoader) replaceHostVars(name string, host *types.Host, onl
 			continue
 		}
 		// native formats may give the entry a name of its own: another machine
-		if entry.Name != "" && entry.Name != name || host.Name != "" && host.Name != name {
+		named := entry.Name != "" && entry.Name != name || host.Name != "" && host.Name != name
+		if named && entry.Address != host.Address {
 			continue
 		}
 		for k, v := range host.Vars {
@@ -603,12 +576,18 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 
 	// Native formats may define a host only inside its groups. Such definitions
 	// stay apart from each other, but an INI host has one for all its groups.
-	for _, groupName := range parentsFirst(msl.groupMap, inv.Groups) {
-		group := inv.Groups[groupName]
-		if group == nil {
-			continue
+	parents := make(map[string][]string)
+	for _, groups := range []map[string]*types.Group{msl.groupMap, inv.Groups} {
+		for name, group := range groups {
+			for _, child := range group.Children {
+				parents[child] = append(parents[child], name)
+			}
 		}
-		for name, host := range group.Hosts {
+	}
+	names := slices.Collect(maps.Keys(inv.Groups))
+	sortByDepth(names, parents)
+	for _, groupName := range names {
+		for name, host := range inv.Groups[groupName].Hosts {
 			if host != nil {
 				msl.replaceHostVars(name, host, true)
 			}

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -904,8 +903,8 @@ func splitIniHostPort(spec string) (host, port string, hasPort bool) {
 	}
 	if inner, rest, ok := strings.Cut(strings.TrimPrefix(spec, "["), "]"); ok && strings.HasPrefix(spec, "[") {
 		if _, err := netip.ParseAddr(inner); err == nil {
-			port, hasPort = strings.CutPrefix(rest, ":")
-			return inner, port, hasPort
+			// anything else after the bracket is a wrong port
+			return inner, strings.TrimPrefix(rest, ":"), rest != ""
 		}
 	}
 	return strings.Cut(spec, ":")
@@ -927,6 +926,17 @@ func laterIniHostWords(line string) (words [][]string) {
 		}
 	}
 	return append(words, parts[1:])
+}
+
+// quoteCloses tells whether the quote open before the word i ends in the line.
+// A lone apostrophe is not a quote.
+func quoteCloses(words []string, i int) bool {
+	for end := i + 1; end <= len(words); end++ {
+		if !openQuote(words[:end]) {
+			return true
+		}
+	}
+	return false
 }
 
 // openQuote tells whether a quote opened in the words is still open after them
@@ -1033,9 +1043,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 				key := strings.TrimSpace(varParts[0])
 				value := strings.TrimSpace(varParts[1])
 				// text in quotes is not a setting for the other groups of the host
-				if len(further) > 0 && quoted && slices.ContainsFunc(words[i:], func(word string) bool {
-					return strings.ContainsAny(word, `'"`)
-				}) {
+				if len(further) > 0 && quoted && quoteCloses(words, i) {
 					continue
 				}
 

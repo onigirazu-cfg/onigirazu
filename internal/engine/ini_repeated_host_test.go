@@ -154,6 +154,21 @@ func TestIniSourcesAndSingleLines(t *testing.T) {
 			{"a.ini", "[target]\napp tier=child\n[zulu:children]\nalpha\n[alpha]\n"},
 			{"b.yml", "groups:\n  alpha:\n    hosts:\n      app:\n        vars: {tier: child}\n  zulu:\n    hosts:\n      app:\n        vars: {tier: parent}\n"},
 		}, "child", ""},
+		{"own name, same machine", "web", [][2]string{
+			{"a.ini", "[web]\napp ansible_host=192.0.2.10 tier=canary\n"},
+			{"b.yml", "groups:\n  monitored:\n    hosts:\n      app:\n        name: app.example.com\n        address: 192.0.2.10\n        vars: {tier: stable}\n"},
+		}, "stable", ""},
+		{"apostrophe before a setting", "monitored", [][2]string{
+			{"a.ini", "[web]\napp note=worker's ansible_user=deploy label=\"production\"\n[monitored]\napp\n"},
+		}, nil, "deploy"},
+		{"siblings with a parent in the earlier file", "target", [][2]string{
+			{"a.ini", "[target]\napp tier=base\n[zulu:children]\nalpha\nbeta\n[alpha]\n[beta]\n"},
+			{"b.yml", "groups:\n  alpha:\n    hosts:\n      app:\n        vars: {tier: canary}\n  beta:\n    hosts:\n      app:\n        vars: {tier: stable}\n"},
+		}, "stable", ""},
+		{"deeper native group wins over a later name", "target", [][2]string{
+			{"a.ini", "[target]\napp tier=base\n"},
+			{"b.yml", "groups:\n  alpha:\n    children: [beta]\n  beta:\n    hosts:\n      app:\n        vars: {tier: deep}\n  zulu:\n    hosts:\n      app:\n        vars: {tier: top}\n"},
+		}, "deep", ""},
 		{"native YAML after INI", "zulu", [][2]string{
 			{"a.ini", "[alpha]\napp tier=production\n[zulu]\napp\n"},
 			{"b.yml", "groups:\n  middle:\n    hosts:\n      app:\n        vars: {tier: staging}\n"},

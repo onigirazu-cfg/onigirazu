@@ -895,6 +895,13 @@ func (m *Manager) orderedHostGroups(hostName string) []string {
 			groups = append(groups, name)
 		}
 	}
+	sortByDepth(groups, m.groupParents)
+	return groups
+}
+
+// sortByDepth orders groups as their variables are applied: by inheritance
+// depth, so that a child comes after its parents, then by name.
+func sortByDepth(groups []string, parents map[string][]string) {
 	depth := make(map[string]int)
 	var depthOf func(string, int) int
 	depthOf = func(g string, guard int) int {
@@ -903,7 +910,7 @@ func (m *Manager) orderedHostGroups(hostName string) []string {
 		}
 		d := 0
 		if guard < 64 { // cycles are reported elsewhere; do not loop here
-			for _, parent := range m.groupParents[g] {
+			for _, parent := range parents[g] {
 				if pd := depthOf(parent, guard+1) + 1; pd > d {
 					d = pd
 				}
@@ -919,8 +926,6 @@ func (m *Manager) orderedHostGroups(hostName string) []string {
 		}
 		return groups[i] < groups[j]
 	})
-
-	return groups
 }
 
 // visitHostVariables visits group variables and then the host definitions in
