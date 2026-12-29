@@ -69,3 +69,28 @@ func TestCommandPolicySeesExpandedWords(t *testing.T) {
 	require.ErrorAs(t, err, &PathCheckError{})
 	assert.NoFileExists(t, dir+"/forbidden")
 }
+
+func TestCommandExpandsExplicitPWD(t *testing.T) {
+	host := pathTestHost()
+	host.Environment = map[string]string{"PWD": "/explicit"}
+	r, err := NewCommandModule().Execute(t.Context(), host, map[string]any{"command": "echo $PWD"})
+	require.NoError(t, err)
+	assert.Equal(t, "/explicit", r.Output["stdout"])
+}
+
+func TestNeedsPathLookup(t *testing.T) {
+	for word, want := range map[string]bool{"end$": false, "a$.b": false, "a~": false, "$A": true, "${A}": true, "~": true} {
+		assert.Equal(t, want, needsPathLookup(word), word)
+	}
+}
+
+// A container is not removed for a command that cannot be used.
+func TestDockerContainerChecksCommandFirst(t *testing.T) {
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(bin+"/docker", []byte("#!/bin/sh\ntouch "+bin+"/called\n"), 0o700)) // #nosec G306 -- a program
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	_, err := NewDockerContainerModule().Execute(t.Context(), pathTestHost(), map[string]any{"name": "c", "image": "i", "recreate": true, "command": `secret\`})
+	require.ErrorContains(t, err, "invalid command")
+	assert.NotContains(t, err.Error(), "secret")
+	assert.NoFileExists(t, bin+"/called")
+}

@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -289,7 +290,7 @@ func splitCommandLine(line string) ([]string, error) {
 				cur.WriteRune(runes[i])
 				inWord = true
 			case c == '\\':
-				return nil, fmt.Errorf("nothing follows the last backslash in command: %s", line)
+				return nil, errors.New("nothing follows the last backslash of the command")
 			default:
 				cur.WriteRune(c)
 				inWord = true
@@ -297,7 +298,7 @@ func splitCommandLine(line string) ([]string, error) {
 		}
 	}
 	if quote != none {
-		return nil, fmt.Errorf("unterminated quote in command: %s", line)
+		return nil, errors.New("unterminated quote in the command")
 	}
 	if inWord {
 		words = append(words, cur.String())

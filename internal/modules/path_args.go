@@ -51,7 +51,7 @@ var pathArgs = map[string][]string{
 	"postgresql_db":  {"target"},
 }
 
-func needsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || strings.Contains(p, "$") }
+func needsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || pathVar.MatchString(p) }
 
 type pathCheckKey struct{}
 
@@ -229,6 +229,10 @@ func expandPaths(ctx context.Context, h types.Host, paths []string) error {
 			c.values[key] = values
 		}
 		values, lookup = c.values[key], c.lookup
+	}
+	// the task's own values are known, and a shell may reset some (PWD)
+	for k, v := range h.Environment {
+		values["$"+k] = &v
 	}
 	missing := map[string]bool{}
 	need := func(key string) {
