@@ -24,7 +24,7 @@ func TestIniHostLineBeatsGroupVars(t *testing.T) {
 		"node ansible_user=own":                          func(h *types.Host) { h.User = "own" },
 		"node onigirazu_user=own":                        func(h *types.Host) { h.User = "own" },
 		"node ansible_user={{login}}":                    func(*types.Host) {},
-		"node ansible_user='own'":                        func(*types.Host) {},
+		"node ansible_user='own'":                        func(h *types.Host) { h.User = "own" },
 		"node # ansible_user=own":                        func(*types.Host) {},
 		"node ansible_port=220{{slot}}":                  func(*types.Host) {},
 		"node label=\"No #1\" ansible_user=own":          func(h *types.Host) { h.User = "own" },
@@ -222,4 +222,23 @@ func TestIniConnectionAliases(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "cli", got.User)
 	}
+}
+
+func TestIniProxyCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	const args = `-o ProxyCommand="ssh -W %h:%p bastion.example.com"`
+	require.NoError(t, os.WriteFile(path, []byte("[web]\napp ansible_ssh_common_args='"+args+"'\n"), 0o600))
+	log := logger.New(false)
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := p.ParseInventory(t.Context(), path)
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+	e, _, _, _, _, _ := createTestEngine()
+	got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+	require.NoError(t, err)
+	require.Equal(t, args, got.SSHArgs)
 }

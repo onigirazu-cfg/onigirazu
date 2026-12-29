@@ -107,6 +107,11 @@ databases
 environment=production
 ```
 
+On a host line, single or double quotes keep spaces and `#` in a value. The quotes
+themselves are removed. An unquoted `#` starts a comment even in the middle of a word.
+Outside quotes, a backslash escapes the next character. Inside double quotes it escapes
+only `"` and `\`. Single quotes keep every backslash, as in `ansible_user='CORP\admin'`.
+
 Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
