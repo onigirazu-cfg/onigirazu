@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -447,9 +449,7 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 			if name != "" {
 				recordVarSources(msl.sources.Hosts, name, host.Vars, source)
 				msl.sources.recordHostVars(host, host.Vars, source)
-				if len(host.HostLine) > 0 {
-					msl.sources.hostLines[name] = source
-				}
+				recordVarSources(msl.sources.hostLines, name, host.HostLine, source)
 			}
 		}
 		for name, group := range inv.Groups {
@@ -463,17 +463,102 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 		}
 	}
 	msl.mergeInventory(inv)
-	if msl.trackSources && inv != nil {
-		for _, host := range inv.Hosts {
-			name := host.Name
-			if name == "" {
-				name = host.Address
-			}
-			if merged := msl.hostMap[name]; merged != nil {
-				msl.sources.recordHostVars(merged, host.Vars, source)
+}
+
+// mergeHost keeps the two definitions independent, including their source labels.
+func (msl *MultiSourceLoader) mergeHost(name string, old, next *types.Host) *types.Host {
+	if old == nil {
+		return next
+	}
+	if next == nil {
+		return old
+	}
+	h := *old
+	h.Name = cmp.Or(next.Name, old.Name)
+	h.SSHArgs = cmp.Or(next.SSHArgs, old.SSHArgs)
+	clone := func(vars map[string]interface{}) map[string]interface{} {
+		out := make(map[string]interface{}, len(vars))
+		maps.Copy(out, vars)
+		return out
+	}
+	h.Vars = clone(old.Vars)
+	h.HostLine = clone(old.HostLine)
+	h.ConnectionSecrets = clone(old.ConnectionSecrets)
+	var labels map[string]string
+	if msl.trackSources {
+		labels = msl.sources.hostLabels(&h)
+		maps.Copy(labels, msl.sources.hostDefinitions[old])
+	}
+
+	// Remove earlier aliases before copying any of the new values.
+	replace := func(setting string, set bool) bool {
+		for _, key := range connectionNames[setting] {
+			_, variable := next.Vars[key]
+			_, line := next.HostLine[key]
+			_, secret := next.ConnectionSecrets[key]
+			if variable || line || secret {
+				set = true
+				break
 			}
 		}
+		if !set {
+			return false
+		}
+		for _, key := range connectionNames[setting] {
+			delete(h.Vars, key)
+			delete(h.HostLine, key)
+			delete(h.ConnectionSecrets, key)
+			delete(labels, key)
+			if msl.trackSources {
+				if _, ok := next.Vars[key]; !ok {
+					delete(msl.sources.Hosts[name], key)
+				}
+				if _, ok := next.HostLine[key]; !ok {
+					delete(msl.sources.hostLines[name], key)
+				}
+			}
+		}
+		return true
 	}
+	if replace("ansible_host", next.Address != "" && next.Address != name) {
+		h.Address = next.Address
+	}
+	if replace("ansible_user", next.User != "") {
+		h.User = next.User
+	}
+	if replace("ansible_password", next.Password != "") {
+		h.Password = next.Password
+	}
+	if replace("ansible_ssh_private_key_file", next.KeyFile != "") {
+		h.KeyFile = next.KeyFile
+	}
+	if replace("ansible_become_password", next.BecomePassword != "") {
+		h.BecomePassword = next.BecomePassword
+	}
+	if replace("ansible_ssh_host_key_checking", next.HostKeyCheckSet || next.InsecureIgnoreHostKey) {
+		h.InsecureIgnoreHostKey = next.InsecureIgnoreHostKey
+		h.HostKeyCheckSet = next.HostKeyCheckSet
+	}
+	// INI and TOML may already have defaulted the port to 22.
+	explicitPort := func(host *types.Host) bool {
+		original, _ := host.Vars["_original_port"].(int)
+		return host.PortSet || host.Port != 0 && (host.Port != 22 || original != 0)
+	}
+	portSet := replace("ansible_port", explicitPort(next))
+	maps.Copy(h.Vars, next.Vars)
+	maps.Copy(h.HostLine, next.HostLine)
+	maps.Copy(h.ConnectionSecrets, next.ConnectionSecrets)
+	h.Vars["_original_port"] = 0
+	if portSet {
+		h.Port, h.PortSet = next.Port, next.PortSet
+		h.Vars["_original_port"] = next.Port
+	} else if explicitPort(old) || old.HostLine["ansible_port"] != nil || old.Vars["ansible_port"] != nil {
+		h.Vars["_original_port"] = old.Port
+	}
+	if msl.trackSources {
+		maps.Copy(labels, msl.sources.hostDefinitions[next])
+	}
+	return &h
 }
 
 // mergeInventory merges an inventory into the current state using last-occurrence-wins strategy
@@ -482,7 +567,8 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		return
 	}
 
-	// Merge hosts (last-occurrence-wins)
+	// Collect this source before changing any earlier definition.
+	incoming := make(map[string]*types.Host, len(inv.Hosts))
 	for i := range inv.Hosts {
 		host := inv.Hosts[i]
 		hostname := host.Name
@@ -496,12 +582,15 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 
 		// Track insertion order for building the final list
-		if _, exists := msl.hostMap[hostname]; !exists {
+		if incoming[hostname] == nil && msl.hostMap[hostname] == nil {
 			msl.hostOrder = append(msl.hostOrder, hostname)
 		}
 
-		// Merge host: for each host, merge variables (last-occurrence wins for individual vars)
-		if existingHost, exists := msl.hostMap[hostname]; exists {
+		// Keep the existing behavior for repeated lines within one file.
+		if existingHost := incoming[hostname]; existingHost != nil && msl.hostMap[hostname] != nil {
+			incoming[hostname] = msl.mergeHost(hostname, existingHost, &inv.Hosts[i])
+			continue
+		} else if existingHost != nil {
 			// Update connection parameters if provided
 			if host.Address != "" && host.Address != existingHost.Address {
 				existingHost.Address = host.Address
@@ -531,35 +620,56 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 				}
 			}
 		} else {
-			// New host
-			msl.hostMap[hostname] = &host
+			incoming[hostname] = &host
+		}
+		if msl.trackSources && incoming[hostname].Vars != nil {
+			maps.Copy(msl.sources.hostLabels(incoming[hostname]), msl.sources.hostDefinitions[&inv.Hosts[i]])
 		}
 	}
 
-	// Merge groups
-	for groupName, group := range inv.Groups {
-		if _, exists := msl.groupMap[groupName]; exists {
-			// Merge group hosts (last-occurrence-wins for hosts in groups too)
-			existingGroup := msl.groupMap[groupName]
-			if group.Hosts != nil {
-				existingGroup.Hosts = group.Hosts
+	for groupName, group := range msl.groupMap {
+		for name, entry := range group.Hosts {
+			if next := inv.Groups[groupName]; next != nil && next.Hosts[name] != nil {
+				continue // Merge the two group entries below.
 			}
-			if group.Vars != nil {
-				if existingGroup.Vars == nil {
-					existingGroup.Vars = make(map[string]interface{})
-				}
-				// Last-occurrence-wins for group variables
-				for k, v := range group.Vars {
-					existingGroup.Vars[k] = v
-				}
+			if host := incoming[name]; host != nil {
+				group.Hosts[name] = msl.mergeHost(name, entry, host)
 			}
-			if group.Children != nil {
-				existingGroup.Children = group.Children
-			}
-		} else {
-			// New group
-			msl.groupMap[groupName] = group
 		}
+	}
+	for groupName, group := range inv.Groups {
+		dst := msl.groupMap[groupName]
+		if dst == nil {
+			copy := *group
+			copy.Hosts = nil
+			copy.Vars = maps.Clone(group.Vars)
+			copy.Children = slices.Clone(group.Children)
+			dst = &copy
+			msl.groupMap[groupName] = dst
+		} else {
+			if dst.Vars == nil {
+				dst.Vars = make(map[string]interface{})
+			}
+			maps.Copy(dst.Vars, group.Vars)
+			for _, child := range group.Children {
+				if !slices.Contains(dst.Children, child) {
+					dst.Children = append(dst.Children, child)
+				}
+			}
+		}
+		if dst.Hosts == nil && group.Hosts != nil {
+			dst.Hosts = make(map[string]*types.Host, len(group.Hosts))
+		}
+		for name, entry := range group.Hosts {
+			base := dst.Hosts[name]
+			if base == nil {
+				base = msl.hostMap[name]
+			}
+			dst.Hosts[name] = msl.mergeHost(name, base, entry)
+		}
+	}
+	for name, host := range incoming {
+		msl.hostMap[name] = msl.mergeHost(name, msl.hostMap[name], host)
 	}
 }
 

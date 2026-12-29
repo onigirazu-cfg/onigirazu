@@ -362,7 +362,10 @@ so they win). They override variables written in the inventory itself.
 ## Several sources and directories
 
 - `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): sources are merged; for the same host or
-  group the later source wins.
+  group the later source wins setting by setting; a group has the hosts and children
+  of all sources.
+  For example, a later `ansible_ssh_pass` replaces an earlier `ansible_password`
+  and leaves the port unchanged.
 - `-i inventory/`: every `.yml`, `.yaml`, `.json`, `.ini` and `.toml` file (alphabetically)
   and then every executable in the directory tree is loaded. Other files, hidden
   directories and `group_vars/`/`host_vars/` are skipped.

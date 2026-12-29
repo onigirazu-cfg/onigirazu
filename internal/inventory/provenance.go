@@ -17,12 +17,12 @@ type InventorySources struct {
 	hostDefinitions map[*types.Host]map[string]string
 	// Values of the same variable map share labels even when hosts are copied.
 	hostVariables map[reflect.Value]map[string]string
-	// hostLines has the last source with settings on the host's INI line.
-	hostLines map[string]string
+	// hostLines tracks each INI connection setting separately.
+	hostLines map[string]map[string]string
 }
 
 func newInventorySources() InventorySources {
-	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string), hostLines: make(map[string]string)}
+	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string), hostLines: make(map[string]map[string]string)}
 }
 
 func (sources InventorySources) hostLabels(host *types.Host) map[string]string {
@@ -161,7 +161,7 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 				for setting := range entry.HostLine {
 					for _, name := range connectionNames[setting] {
 						if labels[name] == "" {
-							labels[name] = sources.hostLines[hostName]
+							labels[name] = sources.hostLines[hostName][setting]
 						}
 					}
 				}

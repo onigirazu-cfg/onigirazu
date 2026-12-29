@@ -18,6 +18,8 @@ type InventoryNameOnly struct{}
 
 // Host represents a target host
 type Host struct {
+	PortSet               bool   `yaml:"-" json:"-"`
+	HostKeyCheckSet       bool   `yaml:"-" json:"-"`
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
@@ -81,6 +83,7 @@ func (h *Host) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	}
 	if port, ok := hostMap["port"].(int); ok {
 		h.Port = port
+		h.PortSet = true
 	}
 	if user, ok := hostMap["user"].(string); ok {
 		h.User = user
@@ -93,6 +96,7 @@ func (h *Host) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	}
 	if insecure, ok := hostMap["insecure_ignore_host_key"].(bool); ok {
 		h.InsecureIgnoreHostKey = insecure
+		h.HostKeyCheckSet = true
 	}
 
 	// Handle vars field if it exists (nested vars)
@@ -145,6 +149,7 @@ func (h *Host) UnmarshalJSON(data []byte) error {
 	// JSON numbers are float64 by default
 	if port, ok := hostMap["port"].(float64); ok {
 		h.Port = int(port)
+		h.PortSet = true
 	}
 	if user, ok := hostMap["user"].(string); ok {
 		h.User = user
@@ -157,6 +162,7 @@ func (h *Host) UnmarshalJSON(data []byte) error {
 	}
 	if insecure, ok := hostMap["insecure_ignore_host_key"].(bool); ok {
 		h.InsecureIgnoreHostKey = insecure
+		h.HostKeyCheckSet = true
 	}
 
 	// Handle vars field if it exists (nested vars)

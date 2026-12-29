@@ -782,12 +782,13 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 
 // connectionNames are the names a connection setting has in group variables.
 var connectionNames = map[string][]string{
-	"ansible_host":                 {"onigirazu_host", "ansible_host"},
-	"ansible_user":                 {"onigirazu_user", "ansible_user", "ansible_ssh_user"},
-	"ansible_port":                 {"onigirazu_port", "ansible_port", "ansible_ssh_port"},
-	"ansible_password":             {"onigirazu_password", "ansible_password", "ansible_ssh_pass"},
-	"ansible_ssh_private_key_file": {"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"},
-	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
+	"ansible_ssh_host_key_checking": {"insecure_ignore_host_key", "onigirazu_insecure_ignore_host_key", "ansible_ssh_host_key_checking"},
+	"ansible_host":                  {"onigirazu_host", "ansible_host"},
+	"ansible_user":                  {"onigirazu_user", "ansible_user", "ansible_ssh_user"},
+	"ansible_port":                  {"onigirazu_port", "ansible_port", "ansible_ssh_port"},
+	"ansible_password":              {"onigirazu_password", "ansible_password", "ansible_ssh_pass"},
+	"ansible_ssh_private_key_file":  {"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"},
+	"ansible_become_password":       {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
 }
 
 // hostLineSecret takes the place of a group's password that an INI host line
