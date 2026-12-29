@@ -306,6 +306,7 @@ func linkGroupHosts(inv *types.Inventory) {
 	}
 	for groupName, g := range inv.Groups {
 		if g == nil {
+			inv.Groups[groupName] = &types.Group{Name: groupName}
 			continue
 		}
 		// "vars:" of a group is read into Variables; everything else reads Vars

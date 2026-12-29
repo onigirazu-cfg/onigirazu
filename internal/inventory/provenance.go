@@ -124,9 +124,8 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if entry := view.Groups[name].Hosts[hostName]; entry != nil {
+		if entry := view.Groups[name].Hosts[hostName]; entry != nil && (host == nil || (host.Kept && !entry.Kept)) {
 			host = entry
-			break
 		}
 	}
 	if host == nil {
@@ -189,7 +188,7 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 	// inventories may keep different definitions; report only unambiguous origins.
 	for _, name := range names {
 		candidate := view.Groups[name].Hosts[hostName]
-		if candidate == nil || candidate == host {
+		if candidate == nil || candidate == host || (candidate.Kept && !host.Kept) {
 			continue
 		}
 		effective = make(map[string]VariableProvenance)

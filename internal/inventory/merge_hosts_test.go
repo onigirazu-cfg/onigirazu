@@ -1,0 +1,245 @@
+package inventory
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func loadMergedHosts(t *testing.T, ext, first, second string) (*types.Inventory, *Manager, map[string]string) {
+	t.Helper()
+	dir := t.TempDir()
+	a, b := "first."+ext, "second."+ext
+	writeFiles(t, dir, map[string]string{a: first, b: second})
+	p := parser.NewEnhancedParser(nil, &mockLogger{})
+	loader := NewMultiSourceLoader(p, &mockLogger{}, newMockCache(), 0).TrackSources()
+	inv, err := loader.LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, a), filepath.Join(dir, b)})
+	require.NoError(t, err)
+	entries, err := EffectiveProvenance(inv, "app", loader.Sources())
+	require.NoError(t, err)
+	files := map[string]string{}
+	for _, entry := range entries {
+		files[entry.Name] = filepath.Base(entry.Source)
+	}
+	m := setupTestManager(t)
+	require.NoError(t, m.SetInventory(inv))
+	return inv, m, files
+}
+
+func TestMergeGroupMembership(t *testing.T) {
+	for _, tc := range []struct {
+		name, ext, first, second, group string
+		varsOnly, children              bool
+	}{
+		{"hosts", "ini", "[web]\napp", "[web]\nother", "web", false, false},
+		{"ungrouped", "yml", "all: {hosts: {app: {}}}", "all: {hosts: {other: {}}}", "ungrouped", false, false},
+		{"all", "ini", "[all]\napp", "[all]\nother", "all", false, false},
+		{"vars", "ini", "[web]\napp", "[web:vars]\ntier=edge", "web", true, false},
+		{"native vars", "yml", "groups: {web: {hosts: {app: {}}}}", "groups: {web: {vars: {tier: edge}}}", "web", true, false},
+		{"children", "ini", "[web:children]\na\nb\n[a]\napp\n[b]", "[web:children]\nb\nc\n[b]\n[c]\nother", "web", false, true},
+		{"parent of a later host", "ini", "[web:children]\na\n[a]\napp", "[a]\nother", "web", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv, m, files := loadMergedHosts(t, tc.ext, tc.first, tc.second)
+			hosts, err := m.GetHosts(tc.group)
+			require.NoError(t, err)
+			if tc.varsOnly {
+				require.Len(t, hosts, 1)
+				assert.Equal(t, "app", hosts[0].Name)
+				assert.Equal(t, "edge", hosts[0].Vars["tier"])
+				assert.Equal(t, "second."+tc.ext, files["tier"])
+				return
+			}
+			if tc.children {
+				assert.Equal(t, []string{"b", "c", "a"}, inv.Groups[tc.group].Children)
+			}
+			require.Len(t, hosts, 2)
+			assert.ElementsMatch(t, []string{"app", "other"}, []string{hosts[0].Name, hosts[1].Name})
+		})
+	}
+}
+
+func TestInventoryGroupGraph(t *testing.T) {
+	const web = "web: {hosts: {app: {}}}"
+	const alpha = "alpha: {children: [beta]}"
+	const beta = "beta: {children: [alpha], hosts: {app: {}}}"
+	for _, tc := range []struct {
+		name, first, second string
+		cycle               bool
+	}{
+		{"empty", web + ", pending: ", "", false},
+		{"merged empty", web, "pending: ", false},
+		{"unknown child replaced", web + ", pending: {children: [missing]}", "pending: {children: []}", false},
+		{"cycle", alpha + ", " + beta, "", true},
+		{"merged cycle", alpha + ", beta: {}", "alpha: {}, " + beta, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			paths := []string{filepath.Join(dir, "a.yml")}
+			writeFiles(t, dir, map[string]string{"a.yml": "groups: {" + tc.first + "}"})
+			if tc.second != "" {
+				writeFiles(t, dir, map[string]string{"b.yml": "groups: {" + tc.second + "}"})
+				paths = append(paths, filepath.Join(dir, "b.yml"))
+			}
+			log := &mockLogger{}
+			p := parser.NewEnhancedParser(nil, log)
+			inv, err := NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), paths)
+			require.NoError(t, err)
+			m := NewManager(p, log, nil)
+			err = m.SetInventory(inv)
+			if !tc.cycle {
+				require.NoError(t, err)
+				require.NotNil(t, inv.Groups["pending"])
+				assert.Empty(t, inv.Groups["pending"].Hosts)
+				assert.True(t, m.IsHostInGroup("app", "web"))
+				return
+			}
+			require.ErrorContains(t, err, "cycle")
+			assert.ErrorContains(t, err, "alpha")
+			assert.ErrorContains(t, err, "beta")
+			m.SetLenient(true)
+			before := log.warnCalls
+			require.NoError(t, m.SetInventory(inv))
+			assert.Greater(t, log.warnCalls, before)
+			hosts, err := m.GetAllHostsInGroup("beta")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"app"}, hosts)
+		})
+	}
+}
+
+func TestMergeUngrouped(t *testing.T) {
+	_, m, _ := loadMergedHosts(t, "yml", "all: {hosts: {app: {}}}",
+		"all: {hosts: {other: {}}, children: {web: {hosts: {app: {}}}}}")
+	assert.True(t, m.IsHostInGroup("app", "web"))
+	assert.False(t, m.IsHostInGroup("app", "ungrouped"))
+	assert.True(t, m.IsHostInGroup("other", "ungrouped"))
+}
+
+// A host kept from the earlier source must not bring back an old address or login.
+func TestMergeKeptHostConnection(t *testing.T) {
+	const first = "groups: {blue: {hosts: {app: {address: 192.0.2.1, user: first}}}}"
+	for _, tc := range []struct{ name, second, address, user string }{
+		{"not mentioned", "groups: {blue: {hosts: {other: {}}}}", "192.0.2.1", "first"},
+		{"listed again", "groups: {blue: {hosts: {app: {address: 192.0.2.3}}}}", "192.0.2.3", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, m, _ := loadMergedHosts(t, "yml", first, tc.second)
+			for _, group := range []string{"blue", "all"} {
+				hosts, err := m.GetHosts(group)
+				require.NoError(t, err)
+				found := false
+				for _, h := range hosts {
+					if h.Name == "app" {
+						found = true
+						assert.Equal(t, tc.address, h.Address, group)
+						assert.Equal(t, tc.user, h.User, group)
+					}
+				}
+				assert.True(t, found, group)
+			}
+		})
+	}
+}
+
+// The same key in different groups may stand for different machines.
+func TestMergeKeepsKeysOfOtherGroups(t *testing.T) {
+	_, m, _ := loadMergedHosts(t, "yml",
+		"groups: {blue: {hosts: {app: {name: blue.example.com, address: 192.0.2.1}}}}",
+		"groups: {blue: {hosts: {}}, green: {hosts: {app: {name: green.example.com, address: 192.0.2.2}}}}")
+	for group, address := range map[string]string{"blue": "192.0.2.1", "green": "192.0.2.2"} {
+		hosts, err := m.GetHosts(group)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		assert.Equal(t, group+".example.com", hosts[0].Name)
+		assert.Equal(t, address, hosts[0].Address)
+	}
+}
+
+// Where the later source or another group has an entry of the host, a kept one
+// changes nothing.
+func TestMergeKeptHostComesLast(t *testing.T) {
+	for _, tc := range []struct {
+		name, ext string
+		sources   []string
+		want      map[string]string // group: address
+	}{
+		{"moved", "yml", []string{"groups: {blue: {hosts: {app: {address: 192.0.2.1}}}}", "groups: {blue: {hosts: {other: {}}}, green: {hosts: {app: {address: 192.0.2.2}}}}"},
+			map[string]string{"blue": "192.0.2.1", "green": "192.0.2.2", "all": "192.0.2.2", "app": "192.0.2.2"}},
+		{"later update", "yml", []string{"groups: {alpha: {hosts: {app: {address: 192.0.2.1}}}, beta: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {alpha: {hosts: {other: {}}}}", "groups: {beta: {hosts: {app: {address: 192.0.2.3}}}}"},
+			map[string]string{"alpha": "192.0.2.1", "beta": "192.0.2.3", "all": "192.0.2.3"}},
+		{"variables", "yml", []string{"groups: {beta: {hosts: {app: {vars: {ansible_host: 192.0.2.1}}}}, gamma: {hosts: {app: {port: 2222}}}, zeta: {hosts: {app: {vars: {ansible_host: 192.0.2.2}}}}, zz: {hosts: {app: {vars: {ansible_host: 192.0.2.3}}}}}", "groups: {zz: {hosts: {}}}"},
+			map[string]string{"gamma": "192.0.2.2", "zz": "192.0.2.3"}},
+		{"children", "ini", []string{"[parent:children]\nalpha\n[alpha]\napp ansible_host=192.0.2.1\n", "[parent:children]\nbeta\n[beta]\napp ansible_host=192.0.2.2\n"},
+			map[string]string{"parent": "192.0.2.2"}},
+		{"parent", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: {address: 192.0.2.2}}}}"},
+			map[string]string{"parent": "192.0.2.2"}},
+		{"kept child", "ini", []string{"[alpha:children]\nzeta\n[zeta]\napp ansible_host=192.0.2.1\n", "[alpha:children]\nempty\n[empty]\n[beta]\napp ansible_host=192.0.2.2\n"},
+			map[string]string{"all": "192.0.2.2", "alpha": "192.0.2.1"}},
+		{"bare in a kept child", "yml", []string{"groups: {root: {children: [middle, zeta]}, middle: {children: [bare]}, bare: {hosts: {app: }}, alpha: {hosts: {app: {address: 192.0.2.1}}}, zeta: {}}", "groups: {zeta: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {middle: {children: []}}"},
+			map[string]string{"root": "192.0.2.2", "middle": "192.0.2.1"}},
+		{"listed again", "yml", []string{"groups: {parent: {hosts: {app: }}, alpha: {hosts: {app: {address: 192.0.2.1}}}}", "groups: {parent: {hosts: {}}}", "groups: {parent: {hosts: {app: }, children: [zeta]}, zeta: {hosts: {app: {address: 192.0.2.2}}}}"},
+			map[string]string{"parent": "192.0.2.1"}},
+		{"bare in a child", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: }}}"},
+			map[string]string{"parent": "192.0.2.1", "kid": "192.0.2.1"}},
+		{"ungrouped", "ini", []string{"app ansible_host=192.0.2.1\n", "[zeta]\napp ansible_host=192.0.2.2\n"},
+			map[string]string{"all": "192.0.2.1", "zeta": "192.0.2.2"}},
+		{"without settings", "yml", []string{"groups: {blue: {hosts: {app: }}, green: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {blue: {hosts: {other: {}}}}"},
+			map[string]string{"blue": "192.0.2.2", "all": "192.0.2.2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var paths []string
+			for i, source := range tc.sources {
+				name := string(rune('a'+i)) + "." + tc.ext
+				writeFiles(t, dir, map[string]string{name: source})
+				paths = append(paths, filepath.Join(dir, name))
+			}
+			log := &mockLogger{}
+			p := parser.NewEnhancedParser(nil, log)
+			loader := NewMultiSourceLoader(p, log, nil, 0)
+			inv, err := loader.LoadFromMultipleSources(t.Context(), paths)
+			require.NoError(t, err)
+			m := NewManager(p, log, nil)
+			require.NoError(t, m.SetInventory(inv))
+			for pattern, address := range tc.want {
+				hosts, err := m.GetHosts(pattern)
+				require.NoError(t, err)
+				found := false
+				for _, h := range hosts {
+					if h.Name == "app" {
+						found = true
+						assert.Equal(t, address, h.Address, pattern)
+					}
+				}
+				assert.True(t, found, pattern)
+			}
+		})
+	}
+}
+
+// add_host copies the entry in use, and a kept host does not take the address
+// that another group's variables give it.
+func TestMergeKeptHostAtRuntime(t *testing.T) {
+	for range 20 {
+		_, m, _ := loadMergedHosts(t, "yml",
+			"groups: {blue: {hosts: {app: {address: 192.0.2.1, user: first}}}}",
+			"groups: {blue: {hosts: {}}, green: {hosts: {app: {user: second, vars: {onigirazu_host: 192.0.2.2}}}}}")
+		hosts, err := m.GetHosts("blue")
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		assert.Equal(t, "first", hosts[0].User)
+		assert.NotContains(t, hosts[0].Vars, "onigirazu_host")
+		require.NoError(t, m.AddHost("app", nil, []string{"stage", "blue"}))
+		for group, user := range map[string]string{"stage": "second", "blue": "second"} {
+			hosts, err := m.GetHosts(group)
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			assert.Equal(t, user, hosts[0].User, group)
+		}
+	}
+}

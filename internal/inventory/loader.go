@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,9 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
+
+// groupMember is a host in a group.
+type groupMember struct{ group, host string }
 
 // MultiSourceLoader handles loading and merging inventory from multiple sources
 // (files, directories, and dynamic scripts)
@@ -26,7 +30,8 @@ type MultiSourceLoader struct {
 	dynamicTTL   time.Duration // Time-to-live for dynamic inventory cache
 	hostMap      map[string]*types.Host
 	groupMap     map[string]*types.Group
-	hostOrder    []string // Track insertion order for last-occurrence-wins
+	bareKept     map[groupMember]bool // hosts kept without settings
+	hostOrder    []string             // Track insertion order for last-occurrence-wins
 	loadingMutex sync.Mutex
 	trackSources bool
 	sources      InventorySources
@@ -97,6 +102,7 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	msl.hostMap = make(map[string]*types.Host)
 	msl.groupMap = make(map[string]*types.Group)
 	msl.hostOrder = make([]string, 0)
+	msl.bareKept = make(map[groupMember]bool)
 	msl.groupVarsFiles = make(map[string]map[string]interface{})
 	msl.hostVarsFiles = make(map[string]map[string]interface{})
 
@@ -118,6 +124,8 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 			return nil, fmt.Errorf("failed to load inventory from %s: %w", path, err)
 		}
 	}
+
+	msl.finishKept()
 
 	for _, dir := range msl.extraVarsDirs {
 		abs, err := filepath.Abs(dir)
@@ -536,29 +544,112 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 	}
 
-	// Merge groups
+	// Merge groups: the hosts and children of every source, the later entry of
+	// a host and the later value of a variable.
 	for groupName, group := range inv.Groups {
-		if _, exists := msl.groupMap[groupName]; exists {
-			// Merge group hosts (last-occurrence-wins for hosts in groups too)
-			existingGroup := msl.groupMap[groupName]
-			if group.Hosts != nil {
-				existingGroup.Hosts = group.Hosts
+		existing := msl.groupMap[groupName]
+		if existing == nil {
+			// a copy: a cached dynamic inventory keeps its own maps
+			added := *group
+			added.Hosts = maps.Clone(group.Hosts)
+			added.Children = slices.Clone(group.Children)
+			msl.groupMap[groupName] = &added
+			continue
+		}
+		if group.Hosts != nil {
+			hosts := maps.Clone(group.Hosts)
+			for name := range hosts {
+				delete(msl.bareKept, groupMember{groupName, name})
 			}
-			if group.Vars != nil {
-				if existingGroup.Vars == nil {
-					existingGroup.Vars = make(map[string]interface{})
+			for name, host := range existing.Hosts {
+				if _, listed := hosts[name]; !listed {
+					hosts[name] = msl.keepHost(host)
+					if host == nil {
+						msl.bareKept[groupMember{groupName, name}] = true
+					}
 				}
-				// Last-occurrence-wins for group variables
-				for k, v := range group.Vars {
-					existingGroup.Vars[k] = v
+			}
+			existing.Hosts = hosts
+		}
+		if group.Vars != nil {
+			if existing.Vars == nil {
+				existing.Vars = make(map[string]interface{})
+			}
+			maps.Copy(existing.Vars, group.Vars)
+		}
+		// the later children first: a parent takes a host from the first of them
+		children := slices.Clone(group.Children)
+		kept := maps.Clone(existing.KeptChildren)
+		if kept == nil {
+			kept = make(map[string]bool)
+		}
+		for _, child := range children {
+			delete(kept, child)
+		}
+		for _, child := range existing.Children {
+			if !slices.Contains(children, child) {
+				children = append(children, child)
+				if group.Children != nil {
+					kept[child] = true
 				}
 			}
-			if group.Children != nil {
-				existingGroup.Children = group.Children
+		}
+		existing.Children, existing.KeptChildren = children, kept
+	}
+}
+
+// keepHost marks the entry of a host that the group has from an earlier source.
+func (msl *MultiSourceLoader) keepHost(host *types.Host) *types.Host {
+	if host == nil || host.Kept {
+		return host
+	}
+	kept := *host // other groups may share the entry
+	kept.Kept = true
+	if msl.trackSources {
+		msl.sources.hostDefinitions[&kept] = msl.sources.hostDefinitions[host]
+	}
+	return &kept
+}
+
+// finishKept gives kept hosts without an entry the one of their other groups,
+// takes kept hosts that have a group out of "ungrouped" and drops kept children
+// that no source defines.
+func (msl *MultiSourceLoader) finishKept() {
+	filled := make(map[groupMember]*types.Host)
+	for m := range msl.bareKept {
+		if host, listed := msl.groupMap[m.group].Hosts[m.host]; !listed || host != nil {
+			continue
+		}
+		entry := &types.Host{Kept: true}
+		for host := range hostEntries(msl.groupMap, m.host) {
+			entry = msl.keepHost(host)
+			entry.Vars = maps.Clone(entry.Vars)
+			break
+		}
+		filled[m] = entry
+	}
+	for m, entry := range filled {
+		msl.groupMap[m.group].Hosts[m.host] = entry
+	}
+
+	// The later source may have replaced a list that names an unknown group.
+	for _, group := range msl.groupMap {
+		group.Children = slices.DeleteFunc(group.Children, func(child string) bool {
+			return group.KeptChildren[child] && msl.groupMap[child] == nil
+		})
+	}
+
+	if ungrouped := msl.groupMap["ungrouped"]; ungrouped != nil {
+		for name, host := range ungrouped.Hosts {
+			if host == nil || !host.Kept {
+				continue
 			}
-		} else {
-			// New group
-			msl.groupMap[groupName] = group
+			for group, g := range msl.groupMap {
+				if _, member := g.Hosts[name]; member && group != "all" && group != "ungrouped" {
+					delete(ungrouped.Hosts, name)
+					break
+				}
+			}
 		}
 	}
 }

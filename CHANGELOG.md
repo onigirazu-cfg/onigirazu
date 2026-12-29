@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check inventories made of several files:** a group described in more than one source keeps the hosts and children of all of them, as in Ansible. The later source used to replace the whole list, so hosts of the earlier one were left out without a message; they are now included in runs. Inventories of a single file work as before.
+- A cycle of groups is reported as an error that names the groups, and an empty group (`pending:`) is accepted. Both could crash the process.
 - **Security:** `onigirazu inventory --json` leaves out passwords under all their names. It printed `ansible_ssh_pass`, `ansible_become_pass`, `ansible_sudo_pass`, `onigirazu_password`, `onigirazu_become_password`, `password` and `routeros_api_password`, whether set for the host or for its group. Verbose logs of `apply` mask these passwords too, and the warning about a wrong port no longer repeats the whole INI line.
 - **Check INI inventories:** the address, user, port, key file and passwords on a host line win over the variables of the host's groups, as in Ansible and as in YAML inventories; `host_vars` files still win over the line. What follows ` #` on a host line is a comment. A group's `ansible_user` or `ansible_port` was used instead.
 - A host with different entries in several groups gives the same result on every run for `hosts: all`, for name patterns and in inventory listings.

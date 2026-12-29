@@ -69,17 +69,15 @@ func (m *Manager) AnsibleList() map[string]interface{} {
 	}
 	var ungrouped []string
 	seen := map[string]bool{}
-	for _, group := range groupOrder(m.inventory.Groups) {
-		for name, host := range m.inventory.Groups[group].Hosts {
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			if !grouped[name] {
-				ungrouped = append(ungrouped, name)
-			}
-			hostvars[name] = ansibleHostVars(m.hostView(host))
+	for name, host := range allEntries(m.inventory.Groups) {
+		if seen[name] {
+			continue
 		}
+		seen[name] = true
+		if !grouped[name] {
+			ungrouped = append(ungrouped, name)
+		}
+		hostvars[name] = ansibleHostVars(m.hostView(host))
 	}
 	sort.Strings(ungrouped)
 	if len(ungrouped) > 0 {

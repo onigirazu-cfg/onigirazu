@@ -18,6 +18,9 @@ type InventoryNameOnly struct{}
 
 // Host represents a target host
 type Host struct {
+	// Kept: the group has this entry from an earlier inventory source and the
+	// later one does not list the host. Entries of the host in other groups win.
+	Kept                  bool   `yaml:"-" json:"-"`
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
@@ -1347,11 +1350,13 @@ var WithLookups = map[string]bool{
 
 // Group represents a host group
 type Group struct {
-	Name      string                 `yaml:"name" json:"name"`
-	Hosts     map[string]*Host       `yaml:"hosts,omitempty" json:"hosts,omitempty"`
-	Children  []string               `yaml:"children,omitempty" json:"children,omitempty"`
-	Variables map[string]interface{} `yaml:"vars,omitempty" json:"vars,omitempty"`
-	Vars      map[string]interface{} `yaml:"-" json:"-"` // Alias for Variables
+	// KeptChildren are the children only an earlier inventory source lists.
+	KeptChildren map[string]bool        `yaml:"-" json:"-"`
+	Name         string                 `yaml:"name" json:"name"`
+	Hosts        map[string]*Host       `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	Children     []string               `yaml:"children,omitempty" json:"children,omitempty"`
+	Variables    map[string]interface{} `yaml:"vars,omitempty" json:"vars,omitempty"`
+	Vars         map[string]interface{} `yaml:"-" json:"-"` // Alias for Variables
 }
 
 // Role represents a reusable role
