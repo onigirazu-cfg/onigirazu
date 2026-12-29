@@ -59,9 +59,8 @@ func (m *CommandModuleFixed) Execute(ctx context.Context, host types.Host, args 
 		return result, nil
 	}
 
-	if skip, msg := skipByCreatesRemoves(exec, args); skip {
-		result.Success = true
-		result.Output = map[string]interface{}{"msg": msg}
+	if output, changed, done := guardedCommand(exec, args); done {
+		result.Success, result.Changed, result.Output = true, changed, output
 		result.Duration = time.Since(startTime)
 		return result, nil
 	}
@@ -275,9 +274,8 @@ func (m *ShellModuleFixed) Execute(ctx context.Context, host types.Host, args ma
 	}
 	defer exec.Close()
 
-	if skip, msg := skipByCreatesRemoves(exec, args); skip {
-		result.Success = true
-		result.Output = map[string]interface{}{"msg": msg}
+	if output, changed, done := guardedCommand(exec, args); done {
+		result.Success, result.Changed, result.Output = true, changed, output
 		result.Duration = time.Since(startTime)
 		return result, nil
 	}
@@ -352,6 +350,24 @@ func splitCommandLine(line string) ([]string, error) {
 		words = append(words, cur.String())
 	}
 	return words, nil
+}
+
+// hasCommandGuard tells whether creates or removes says when the command runs
+func hasCommandGuard(args map[string]interface{}) bool {
+	return getStringArg(args, "creates", "") != "" || getStringArg(args, "removes", "") != ""
+}
+
+// guardedCommand is the result of a command that does not run: creates or
+// removes holds, or this is check mode, where the guard predicts the change.
+// The keys are the ones Ansible returns.
+func guardedCommand(exec *executor.CommandExecutor, args map[string]interface{}) (output map[string]interface{}, changed, done bool) {
+	if skip, msg := skipByCreatesRemoves(exec, args); skip {
+		return map[string]interface{}{"msg": msg, "stdout": msg, "stderr": "", "rc": 0}, false, true
+	}
+	if inCheckMode(args) {
+		return map[string]interface{}{"msg": "command would have run if not in check mode", "stdout": "", "stderr": "", "rc": 0}, true, true
+	}
+	return nil, false, false
 }
 
 // skipByCreatesRemoves applies creates/removes: the command is skipped when

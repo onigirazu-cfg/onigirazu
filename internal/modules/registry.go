@@ -297,9 +297,11 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	}
 
 	// Check mode: modules that support it report what they would change;
-	// the others are skipped rather than run
+	// the others are skipped rather than run. A command with creates or
+	// removes looks at that path and says whether it would run.
 	if task.CheckMode != nil && *task.CheckMode {
-		if !checkModeModules[task.Module] {
+		guarded := (task.Module == "command" || task.Module == "shell") && hasCommandGuard(args)
+		if !checkModeModules[task.Module] && !guarded {
 			return types.TaskResult{
 				TaskName: task.Name, Host: host.Name, Module: task.Module,
 				Success: true, Skipped: true, Timestamp: time.Now(),
