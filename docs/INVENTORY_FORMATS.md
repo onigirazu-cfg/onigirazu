@@ -201,7 +201,7 @@ For BMC/iLO controllers, use the device OOB IP field available in NetBox 4.0+:
 plugin: netbox
 url: https://netbox.example.com
 token: ${NETBOX_TOKEN}
-filters: {manufacturer: hpe, site: espanix, status: [active, staged]}
+filters: {manufacturer: hpe, site: dc1, status: [active, staged]}
 virtual_machines: false
 ansible_host: oob_ip
 ```
@@ -314,7 +314,7 @@ inventory sets nothing.
 | `onigirazu_ssh_private_key_file` / `ansible_ssh_private_key_file` (`key_file`) | private key | — |
 | `onigirazu_password` / `ansible_password` (`password`) | SSH password | — |
 | `onigirazu_become_password` / `ansible_become_password` (`ansible_become_pass`) | sudo password for `become` (passed on stdin, never on a command line) | — (`sudo -n`) |
-| `ansible_ssh_common_args`, `ansible_ssh_extra_args` | `-o ConnectTimeout=N`; `-J`/`-o ProxyJump=[user@]host[:port][,...]` (aliases from `~/.ssh/config` give HostName, User, Port, IdentityFile); `-o ProxyCommand=...` (`%h`, `%p`, `%r`); `-o StrictHostKeyChecking=no` skips the host key check; other options are ignored | — |
+| `ansible_ssh_common_args`, `ansible_ssh_extra_args` | `-o ConnectTimeout=N`; `-J`/`-o ProxyJump=[user@]host[:port][,...]` (aliases from `~/.ssh/config` give HostName, User, Port, IdentityFile); `-o ProxyCommand=...` (`%h`, `%p`, `%r`); `-o StrictHostKeyChecking=no` skips the host key check (inside `ProxyCommand` it is for the bastion only); other options are ignored | — |
 | `onigirazu_connection` / `ansible_connection` | `ssh`; `local` (this machine); `docker` or `podman` (also `community.docker.docker`, `containers.podman.podman`): commands run with `docker exec` in the container named by `ansible_host`, else the host name, as `ansible_user` if set; no SSH in the container; `winrm`: a Windows host (win_* modules); `ssh` with `ansible_shell_type: powershell` (or `cmd`) is a Windows host over OpenSSH | ssh |
 | `ansible_winrm_transport`, `ansible_winrm_scheme`, `ansible_winrm_message_encryption`, `ansible_winrm_server_cert_validation`, `ansible_winrm_ca_trust_path`, `ansible_winrm_read_timeout_sec` | WinRM: `ntlm` (default) or `basic`; `https` unless the port is 5985 (default port 5986); encryption `auto` (NTLM over http), `always`, `never`; `ignore` skips the certificate check | — |
 | any other key | host variable for templates | — |
@@ -370,6 +370,10 @@ so they win). They override variables written in the inventory itself.
 For a host's effective variables, the engine applies `all` first, then its groups in
 ascending inheritance depth and name order, then the host's own variables. Later
 assignments win, so child groups override parents and host variables override groups.
+
+When a host is written in several groups with different connection settings, `hosts: all`,
+name patterns and inventory listings use its entry in the first of these groups by name,
+and the entry in `all` only when there is no other.
 The loader can record each variable's last source path with the opt-in
 `MultiSourceLoader.TrackSources()`. After loading, `Sources()` returns host and group
 variable source maps, including `group_vars`/`host_vars` file paths and dynamic script

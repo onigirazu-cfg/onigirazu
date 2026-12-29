@@ -19,7 +19,7 @@ import (
 
 func TestSplitUser(t *testing.T) {
 	for in, want := range map[string][2]string{
-		`OFFICE\bob`: {"bob", "OFFICE"}, "bob@office.red": {"bob", "office.red"}, "e2e": {"e2e", ""},
+		`OFFICE\bob`: {"bob", "OFFICE"}, "bob@example.com": {"bob", "example.com"}, "e2e": {"e2e", ""},
 	} {
 		if u, d := splitUser(in); u != want[0] || d != want[1] {
 			t.Errorf("splitUser(%q) = %q, %q", in, u, d)

@@ -226,7 +226,7 @@ docker ps
 docker pull alpine:latest
 
 # 3. Run the playbook
-cd /Users/denys.rastiegaiev/work/onigirazu_project/onigirazu
+cd onigirazu
 onigirazu run examples/file-operations-docker-test.yml
 
 # 4. Check results

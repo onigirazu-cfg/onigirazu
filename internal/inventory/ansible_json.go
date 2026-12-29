@@ -69,8 +69,8 @@ func (m *Manager) AnsibleList() map[string]interface{} {
 	}
 	var ungrouped []string
 	seen := map[string]bool{}
-	for _, g := range m.inventory.Groups {
-		for name, host := range g.Hosts {
+	for _, group := range groupOrder(m.inventory.Groups) {
+		for name, host := range m.inventory.Groups[group].Hosts {
 			if seen[name] {
 				continue
 			}
@@ -99,10 +99,8 @@ func (m *Manager) AnsibleHostVars(name string) (map[string]interface{}, bool) {
 	if m.inventory == nil {
 		return nil, false
 	}
-	for _, g := range m.inventory.Groups {
-		if host, ok := g.Hosts[name]; ok {
-			return ansibleHostVars(m.hostView(host)), true
-		}
+	if host := m.findHostInOtherGroups(m.inventory, name, "\x00"); host != nil {
+		return ansibleHostVars(m.hostView(host)), true
 	}
 	return nil, false
 }
@@ -127,7 +125,8 @@ func ansibleHostVars(h types.Host) map[string]interface{} {
 	if h.KeyFile != "" {
 		vars["ansible_ssh_private_key_file"] = h.KeyFile
 	}
-	delete(vars, "ansible_password")
-	delete(vars, "ansible_become_password") // secrets stay out of listings
+	for _, name := range passwordNames() {
+		delete(vars, name) // secrets stay out of listings
+	}
 	return vars
 }

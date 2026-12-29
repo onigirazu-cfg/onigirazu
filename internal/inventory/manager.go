@@ -17,6 +17,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/internal/template"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -519,15 +520,27 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 
 // findHostInOtherGroups searches for a host with the given name in other groups
 func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, excludeGroup string) *types.Host {
-	for groupName, group := range inventory.Groups {
-		if groupName == excludeGroup {
+	var found *types.Host
+	var from string
+	for name, group := range inventory.Groups {
+		if name == excludeGroup || (found != nil && (name == "all" || (from != "all" && name > from))) {
 			continue
 		}
-		if host, exists := group.Hosts[hostName]; exists && host != nil {
-			return host
+		if host := group.Hosts[hostName]; host != nil {
+			found, from = host, name
 		}
 	}
-	return nil
+	return found
+}
+
+// groupOrder lists the group names sorted, "all" last: its entry of a host is
+// often the bare one.
+func groupOrder(groups map[string]*types.Group) []string {
+	names := slices.Sorted(maps.Keys(groups))
+	if i := slices.Index(names, "all"); i >= 0 {
+		names = append(slices.Delete(names, i, i+1), "all")
+	}
+	return names
 }
 
 // validateHosts validates host configuration
@@ -565,6 +578,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 				host.Vars = make(map[string]interface{})
 			}
 
+			redactPasswords(host.Vars)
 			// Debug: log what we have in Vars
 			m.logger.Debug("Host '%s' in group '%s': Vars=%+v, User=%s, Address=%s",
 				hostName, groupName, host.Vars, host.User, host.Address)
@@ -642,6 +656,8 @@ func (m *Manager) processGroupVariables(inventory *types.Inventory) {
 			group.Vars = make(map[string]interface{})
 		}
 
+		redactPasswords(group.Vars)
+
 		// Add group metadata
 		group.Vars["group_name"] = group.Name
 		group.Vars["group_hosts"] = len(group.Hosts)
@@ -660,8 +676,8 @@ func (m *Manager) getAllHosts() []types.Host {
 	hosts := make([]types.Host, 0, n)
 	seen := make(map[string]bool, n)
 
-	for _, group := range m.inventory.Groups {
-		for _, host := range group.Hosts {
+	for _, name := range groupOrder(m.inventory.Groups) {
+		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] {
 				hosts = append(hosts, m.hostView(host))
 				seen[host.Name] = true
@@ -700,8 +716,14 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	groups := m.orderedHostGroups(host.Name)
 
 	merged := make(map[string]interface{})
+	lineSecrets := make(map[string]interface{})
 	m.visitHostVariables(host, groups, func(_ string, _ *types.Host, vars map[string]interface{}) {
 		for k, v := range vars {
+			if secret, ok := v.(hostLineSecret); ok {
+				delete(merged, k)
+				lineSecrets[k] = secret.value
+				continue
+			}
 			merged[k] = v
 		}
 	})
@@ -713,6 +735,16 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	}
 	for k, v := range host.Vars {
 		hostCopy.Vars[k] = v
+	}
+	// host_vars and other definitions of the host win over its line
+	for name := range lineSecrets {
+		if _, ok := hostCopy.Vars[name]; ok {
+			delete(lineSecrets, name)
+		}
+	}
+	if len(lineSecrets) > 0 {
+		maps.Copy(lineSecrets, host.ConnectionSecrets)
+		hostCopy.ConnectionSecrets = lineSecrets
 	}
 
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
@@ -728,6 +760,8 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			overrides[name] = value
 		}
 	}
+	renderVars := maps.Clone(hostCopy.Vars)
+	maps.Copy(renderVars, lineSecrets)
 	data := m.runtimeVars[host.Name].Latest
 	if len(m.literalOverrides) > 0 {
 		data = make(map[string]interface{})
@@ -738,16 +772,74 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			}
 		}
 	}
-	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, hostCopy.Vars, data, m.extraVars))
+	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, renderVars, data, m.extraVars))
 	if len(overrides) > 0 {
 		empty := types.Host{Name: host.Name, Vars: map[string]interface{}{}}
-		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, hostCopy.Vars, data, m.extraVars))
+		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, renderVars, data, m.extraVars))
 	}
 
 	names := append([]string(nil), groups...)
 	sort.Strings(names)
 	hostCopy.Vars["group_names"] = names
 	return hostCopy
+}
+
+// connectionNames are the names a connection setting has in group variables.
+var connectionNames = map[string][]string{
+	"ansible_host":                 {"onigirazu_host", "ansible_host"},
+	"ansible_user":                 {"onigirazu_user", "ansible_user", "ansible_ssh_user"},
+	"ansible_port":                 {"onigirazu_port", "ansible_port", "ansible_ssh_port"},
+	"ansible_password":             {"onigirazu_password", "ansible_password", "ansible_ssh_pass"},
+	"ansible_ssh_private_key_file": {"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"},
+	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
+}
+
+// passwordNames are the variables whose values stay out of listings and logs.
+func passwordNames() []string {
+	return slices.Concat(connectionNames["ansible_password"], connectionNames["ansible_become_password"], []string{"password", "routeros_api_password", "onigirazu_ssh_pass", "onigirazu_become_pass"})
+}
+
+// redactPasswords hides the literal passwords among the variables in all logs.
+func redactPasswords(vars map[string]interface{}) {
+	for _, name := range passwordNames() {
+		if v := fmt.Sprint(vars[name]); vars[name] != nil && !strings.Contains(v, "{{") && !strings.Contains(v, "{%") {
+			logger.Redact(v)
+		}
+	}
+}
+
+// hostLineSecret takes the place of a group's password that an INI host line
+// replaces: the value is for the connection only, out of the variables.
+type hostLineSecret struct{ value interface{} }
+
+// hostLineVars has the group variables that the settings of the host's INI line
+// replace. Without such a variable the host's own fields already decide.
+func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]interface{} {
+	vars := make(map[string]interface{})
+	for setting, value := range host.HostLine {
+		for _, name := range connectionNames[setting] {
+			var old interface{}
+			found := false
+			for _, g := range append([]string{"all"}, groups...) {
+				if v, ok := m.groupVars[g][name]; ok {
+					old, found = v, true
+				}
+			}
+			if !found {
+				continue
+			}
+			switch setting {
+			case "ansible_password", "ansible_become_password":
+				vars[name] = hostLineSecret{value}
+			default:
+				vars[name] = value
+				if _, text := old.(string); text {
+					vars[name] = fmt.Sprint(value) // tasks keep the type they had
+				}
+			}
+		}
+	}
+	return vars
 }
 
 // orderedHostGroups is shared by the engine's host view and provenance.
@@ -793,6 +885,9 @@ func (m *Manager) visitHostVariables(host *types.Host, groups []string, visit fu
 	for _, g := range groups {
 		visit(g, nil, m.groupVars[g])
 	}
+	if line := m.hostLineVars(host, groups); len(line) > 0 {
+		visit("", host, line)
+	}
 	for _, g := range groups {
 		if entry := m.inventory.Groups[g].Hosts[host.Name]; entry != nil {
 			visit("", entry, entry.Vars)
@@ -837,9 +932,6 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 	if v, ok := groupVar(vars, "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"); ok && host.BecomePassword == "" {
 		hostCopy.BecomePassword = fmt.Sprint(v)
 	}
-	if v, ok := groupVar(vars, "ansible_ssh_common_args", "ansible_ssh_extra_args"); ok && strings.Contains(fmt.Sprint(v), "StrictHostKeyChecking=no") {
-		hostCopy.InsecureIgnoreHostKey = true
-	}
 	// both kinds of arguments, as ssh gets them
 	var sshArgs []string
 	hasSSHArgs := false
@@ -850,6 +942,9 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 				sshArgs = append(sshArgs, arg)
 			}
 		}
+	}
+	if ssh.DisablesHostKeyCheck(strings.Join(sshArgs, " ")) {
+		hostCopy.InsecureIgnoreHostKey = true
 	}
 	if hasSSHArgs && host.SSHArgs == "" {
 		hostCopy.SSHArgs = strings.Join(sshArgs, " ")
@@ -868,8 +963,8 @@ func (m *Manager) getHostsByPattern(pattern string) []types.Host {
 	hosts := make([]types.Host, 0)
 	seen := make(map[string]bool)
 
-	for _, group := range m.inventory.Groups {
-		for _, host := range group.Hosts {
+	for _, name := range groupOrder(m.inventory.Groups) {
+		for _, host := range m.inventory.Groups[name].Hosts {
 			if !seen[host.Name] && m.matchPattern(host.Name, pattern) {
 				hosts = append(hosts, m.hostView(host))
 				seen[host.Name] = true

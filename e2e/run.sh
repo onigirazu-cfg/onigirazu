@@ -6,9 +6,11 @@
 #
 # Required environment:
 #   TF_VAR_vsphere_server TF_VAR_vsphere_user TF_VAR_vsphere_password
-#   TF_VAR_datacenter TF_VAR_cluster TF_VAR_host TF_VAR_datastore
+#   TF_VAR_datacenter TF_VAR_cluster TF_VAR_datastore
 #   TF_VAR_network TF_VAR_folder TF_VAR_library
-# Optional: E2E_IMAGES (default "u2404=ubuntu-24.04 u2604=ubuntu-26.04"),
+# Optional: TF_VAR_resource_pool (default the cluster's root pool),
+#   TF_VAR_host (default: DRS places the VMs),
+#   E2E_IMAGES (default "u2404=ubuntu-24.04 u2604=ubuntu-26.04"),
 #   E2E_BASE=1 (clone the e2e base templates of image/build.sh when current),
 #   E2E_CASES (case directory names, default all), RUN_ID, RUN_URL, KEEP_VMS=1,
 #   E2E_SHARD=i/n (the i-th of n shards balanced by case-seconds.tsv, on own VMs)
@@ -123,7 +125,7 @@ trap cleanup EXIT
 [ -n "${cases//[[:space:]]/}" ] || { echo "no cases for shard ${E2E_SHARD:-}"; exit 0; }
 echo "cases: ${cases//$'\n'/ }"
 
-for v in vsphere_server vsphere_user vsphere_password datacenter cluster host datastore network folder library; do
+for v in vsphere_server vsphere_user vsphere_password datacenter cluster datastore network folder library; do
   n="TF_VAR_$v"
   [ -n "${!n:-}" ] || die "$n is not set"
 done
@@ -152,7 +154,7 @@ diagnose_permissions() {
   done
   name="tmp-e2e-onigirazu-$RUN_ID-diag"
   govc vm.clone -vm "$tpl" -on=false -folder "/$TF_VAR_datacenter/vm/$TF_VAR_folder" \
-    -pool "/$TF_VAR_datacenter/host/$TF_VAR_cluster/Resources" -host "$TF_VAR_host" \
+    -pool "/$TF_VAR_datacenter/host/$TF_VAR_cluster/Resources${TF_VAR_resource_pool:+/$TF_VAR_resource_pool}" ${TF_VAR_host:+-host "$TF_VAR_host"} \
     -ds "$TF_VAR_datastore" "$name" 2>&1 | tail -5 || true
   govc vm.destroy "/$TF_VAR_datacenter/vm/$TF_VAR_folder/$name" >/dev/null 2>&1 || true
 }
@@ -236,12 +238,32 @@ while IFS= read -r vm; do
   govc events -n 30 "$vm" 2>/dev/null | cat |
     sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g' | tail -12 || true
 done < <(govc find "/$TF_VAR_datacenter/vm/$TF_VAR_folder" -type m -name "tmp-e2e-onigirazu-$RUN_ID-*" 2>/dev/null)
+# Does the VM of this run answer at its address? DHCP can hand out the address
+# of a running server, and a login there fails like a missing key. The runner
+# is on the same network, so its neighbour table has the MAC that answers.
+address_owner() {  # host key -> one line; no address, the log is public
+  local ip want got
+  ip="$(host_ip "$1")"
+  want="$("$HERE/dhcp-leases.sh" macs "/$TF_VAR_datacenter/vm/$TF_VAR_folder/tmp-e2e-onigirazu-$RUN_ID-$1" 2>/dev/null || true)"
+  # REACHABLE only: a stale entry may name the previous owner. A ping makes the
+  # kernel check the entry within seconds, whether or not ping is answered.
+  got=""
+  for _ in 1 2 3 4 5; do
+    ping -c 1 -W 2 "$ip" >/dev/null 2>&1 || true
+    got="$(ip neigh show "$ip" nud reachable 2>/dev/null | sed -n '1s/.*lladdr \([^ ]*\).*/\1/p' | tr 'a-f' 'A-F' || true)"
+    [ -z "$got" ] || break
+    sleep 2
+  done
+  if [ -z "$want" ] || [ -z "$got" ]; then echo "address owner unknown (VM MAC: ${want:-none}, answering MAC: ${got:-none})"
+  elif grep -qxF "$got" <<<"$want"; then echo "the VM itself answers at its address"
+  else echo "ANOTHER MACHINE answers at the address of this VM (MAC $got, the VM has $(paste -sd' ' - <<<"$want"))"; fi
+}
 log "Waiting for SSH"
 for h in $(jq -r 'keys[]' <<<"$hosts_json"); do
   for _ in $(seq 60); do on_host "$h" true 2>/dev/null && break; sleep 5; done
   # say how the host refuses, not just that it does (key not applied, sshd down, no route)
   on_host "$h" true 2>/dev/null || echo "$h: $(timeout 20 ssh "${SSH_OPTS[@]}" -v "e2e@$(host_ip "$h")" true 2>&1 | grep -E 'Permission denied|Connection refused|timed out|No route|Authentications that can continue|Offering|Server accepts' | tail -3 | paste -sd' | ' -)"
-  on_host "$h" 'sudo -n true' || die "$h: no ssh/sudo access as e2e"
+  on_host "$h" 'sudo -n true' || die "$h: no ssh/sudo access as e2e; $(address_owner "$h")"
   echo "$h ready: $(on_host "$h" '. /etc/os-release; echo $PRETTY_NAME')"
   # apt without package lists cannot install anything (seen on VMs of a
   # freshly built template): fetch them once, quietly, before any case

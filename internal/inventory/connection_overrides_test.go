@@ -16,7 +16,7 @@ func TestConnectionVars(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"hosts.yml": `all:
   vars:
-    ansible_user: usx
+    ansible_user: deploy
     ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o PreferredAuthentications=publickey"
   children:
     fleet:
@@ -40,7 +40,7 @@ func TestConnectionVars(t *testing.T) {
 		return h[0].User, h[0].Password, h[0].BecomePassword, h[0].InsecureIgnoreHostKey, h[0].Port
 	}
 	user, _, become, insecure, _ := host("h1")
-	assert.Equal(t, "usx", user)
+	assert.Equal(t, "deploy", user)
 	assert.Equal(t, "from-group", become)
 	assert.True(t, insecure, "StrictHostKeyChecking=no in ansible_ssh_common_args")
 	_, _, become, _, _ = host("h2")
@@ -62,7 +62,7 @@ func TestTemplatedConnectionVars(t *testing.T) {
   vars:
     ssh_port: 22582
     ansible_port: "{{ ssh_port }}"
-    admin: usx
+    admin: deploy
     ansible_user: "{{ admin }}"
   hosts:
     h1: {ansible_host: 10.0.0.1}
@@ -78,7 +78,7 @@ func TestTemplatedConnectionVars(t *testing.T) {
 		h, err := m.GetHosts(name)
 		require.NoError(t, err)
 		assert.Equal(t, port, h[0].Port, name)
-		assert.Equal(t, "usx", h[0].User, name)
+		assert.Equal(t, "deploy", h[0].User, name)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -90,10 +91,10 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 	}
 	var args []string
 	argsPresent := false
-	rawInsecure := strings.Contains(host.SSHArgs, "StrictHostKeyChecking=no")
+	rawInsecure := ssh.DisablesHostKeyCheck(host.SSHArgs)
 	for _, name := range []string{"ansible_ssh_common_args", "ansible_ssh_extra_args"} {
 		if raw, ok := vars[name]; ok {
-			rawInsecure = rawInsecure || strings.Contains(fmt.Sprint(raw), "StrictHostKeyChecking=no")
+			rawInsecure = rawInsecure || ssh.DisablesHostKeyCheck(fmt.Sprint(raw))
 		}
 		value, _, present, err := resolve(false, name)
 		if err != nil {
@@ -121,7 +122,7 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 				}
 			}
 		}
-		if strings.Contains(host.SSHArgs, "StrictHostKeyChecking=no") || explicitInsecure {
+		if ssh.DisablesHostKeyCheck(host.SSHArgs) || explicitInsecure {
 			host.InsecureIgnoreHostKey = true
 		} else if rawInsecure {
 			host.InsecureIgnoreHostKey = false

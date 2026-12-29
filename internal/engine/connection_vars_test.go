@@ -52,6 +52,7 @@ func TestResolveConnection(t *testing.T) {
 		{name: "bad port", vars: map[string]interface{}{"ansible_port": "x"}, err: `ansible_port "x" is not a port`},
 		{name: "zero port", vars: map[string]interface{}{"ansible_port": 0}, err: `ansible_port "0" is not a port`},
 		{name: "strict checking disabled", vars: map[string]interface{}{"ansible_ssh_common_args": "-o StrictHostKeyChecking=no"}, want: types.Host{SSHArgs: "-o StrictHostKeyChecking=no", InsecureIgnoreHostKey: true}},
+		{name: "strict checking disabled for the bastion only", vars: map[string]interface{}{"ansible_ssh_common_args": `-o ProxyCommand="ssh -o StrictHostKeyChecking=no -W %h:%p bastion"`}, want: types.Host{SSHArgs: `-o ProxyCommand="ssh -o StrictHostKeyChecking=no -W %h:%p bastion"`}},
 		{name: "raw args reset", host: types.Host{SSHArgs: "-o StrictHostKeyChecking=no", InsecureIgnoreHostKey: true}, vars: map[string]interface{}{"ansible_ssh_common_args": "{{ '' }}"}},
 		{name: "explicit insecure kept", host: types.Host{SSHArgs: "-o StrictHostKeyChecking=no", InsecureIgnoreHostKey: true}, vars: map[string]interface{}{"ansible_ssh_common_args": "{{ '' }}", "ansible_ssh_host_key_checking": false}, want: types.Host{InsecureIgnoreHostKey: true}},
 		{name: "insecure var kept", host: types.Host{SSHArgs: "-o StrictHostKeyChecking=no", InsecureIgnoreHostKey: true}, vars: map[string]interface{}{"ansible_ssh_common_args": "{{ '' }}", "insecure_ignore_host_key": true}, want: types.Host{InsecureIgnoreHostKey: true}},

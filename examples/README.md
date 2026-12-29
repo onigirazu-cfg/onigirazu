@@ -44,7 +44,7 @@ All examples use the modern nested module syntax:
 onigirazu -inventory inventory.yml -config onigirazu.yml -playbook quick-test.yml
 ```
 
-### Remote Server (cs.rastiegaiev.com)
+### Remote Server (server.example.com)
 
 ```bash
 # Basic package management
@@ -59,14 +59,14 @@ onigirazu -inventory inventory-remote.yml -config onigirazu.yml -playbook comple
 
 ### Setup Steps
 
-1. Navigate to examples directory: `cd /Users/denys.rastiegaiev/work/go_teransible/examples`
+1. Navigate to examples directory: `cd examples/`
 2. Configure SSH access to your server
 3. Modify `inventory-remote.yml` for your hosts
 4. Run the desired playbook
 
 ### File Locations
 
-All files are in `/Users/denys.rastiegaiev/work/go_teransible/examples/`:
+All files are in `examples/`:
 
 - `onigirazu.yml` - Configuration file with nested syntax enabled
 - `inventory.yml` - Local inventory

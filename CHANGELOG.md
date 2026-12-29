@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Security:** `onigirazu inventory --json` leaves out passwords under all their names. It printed `ansible_ssh_pass`, `ansible_become_pass`, `ansible_sudo_pass`, `onigirazu_password`, `onigirazu_become_password`, `password` and `routeros_api_password`, whether set for the host or for its group. Verbose logs of `apply` mask these passwords too, and the warning about a wrong port no longer repeats the whole INI line.
+- **Check INI inventories:** the address, user, port, key file and passwords on a host line win over the variables of the host's groups, as in Ansible and as in YAML inventories; `host_vars` files still win over the line. What follows ` #` on a host line is a comment. A group's `ansible_user` or `ansible_port` was used instead.
+- A host with different entries in several groups gives the same result on every run for `hosts: all`, for name patterns and in inventory listings.
+- The execution summary marks a task whose failure was handled by `ignore_errors` or a `rescue` section with `!` and shows how many of its results failed (loop items count one by one, as in `[success/total]`), for example `(100% success, 1 failure caught)`; a rescue that fails in turn shows on its own task lines. Before, such a task looked like a clean success. The verbose view adds a `Caught` count, and the cached task result an `ignored` field. Runs cached by older versions show the marker only when a host's last result for the task was such a failure.
+
 ### Security
 
+- **Check hosts behind a bastion:** `StrictHostKeyChecking=no` inside a `ProxyCommand` no longer turns off the host key check of the target host, only of the bastion. Such targets are now checked like any other host. To skip their check too, add `-o StrictHostKeyChecking=no` outside the `ProxyCommand`. Ad hoc commands and health checks now also honor that option in `ansible_ssh_extra_args` when `ansible_ssh_common_args` is set, as playbooks do.
 - Registered secrets are also masked as Python's repr writes them, for example a value with a quote and a backslash inside a dict that `debug` prints, and in quoted YAML (`to_yaml`, `to_nice_yaml`). A DEL character written as `\u007f` by `to_json` no longer defeats the mask.
 - A registered secret that starts with a byte order mark (U+FEFF), and any secret inside a text that starts with one, is masked in `to_yaml` and `to_nice_yaml` too.
 
@@ -115,7 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `regex_replace` reads its replacement as Python's `re.sub` does: `\\` is one backslash, `$` is plain text (it was a group reference), `\g<name>` and `\g<1>` are groups, and a missing group or an unknown letter escape such as `\q` fails instead of giving empty text.
 - `to_json` keeps the written order of dicts built in an expression. Use `to_json(sort_keys=true)` for the previous sorted output. `to_nice_json`, `to_nice_yaml` and `to_yaml` accept `sort_keys=false` and `indent=`. You can also indent `to_json` output.
 
-- Releases require full tests or a verified Release Gate run for the tag commit; Release Gate, manual releases and Coverage Gate share a 45% overall coverage threshold
+- CI runs race tests once per pull request and checks the same 45% overall coverage threshold as release tests. Releases still require full tests or a verified Release Gate run for the tag commit.
 
 - `serve` and `listen` now keep managed resources that left the playbook by default. To restore removal or restoration in serve, set `destroy_orphans: true` with `kind: apply` and `approval: required` on the job. Listen has no opt-in; CLI `apply` defaults are unchanged.
 

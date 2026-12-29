@@ -5,7 +5,7 @@ Runs every case in `cases/` on disposable vSphere VMs cloned from the current
 
 - Workflow `E2E`: on pull requests from branches of this repository (not forks,
   not Dependabot), by hand (optionally a subset of cases, or keep the VMs) and
-  nightly at 05:00 UTC (all cases); only on self-hosted runners labelled `vsphere-e2e`.
+  nightly at 05:00 UTC (all cases); only on self-hosted runners labelled `vsphere-e2e-new`.
   A new push to a pull request cancels its running e2e.
 - A pull request runs only the cases its changes need (`select-cases.sh`): docs,
   packaging and unit tests need none; `internal/modules/<name>.go` needs the cases
@@ -39,6 +39,9 @@ Runs every case in `cases/` on disposable vSphere VMs cloned from the current
   customization). The base images bring their own DHCP netplan (`seal.sh`: client id = MAC) and
   a networkd drop-in `SendRelease=no` on every netplan-generated `.network` file, so a reboot keeps
   the address; `dhcp-release.sh` turns the release back on at the end of a run.
+- When a login fails, the error says whether the VM itself answers at its address: the MAC in the
+  runner's neighbour table is compared with the VM's. "ANOTHER MACHINE" means that DHCP gave the
+  VM an address that is in use, not that the key is missing.
 - Cleanup powers the run's VMs off hard before `terraform destroy` (no clean guest
   shutdown to wait for).
 
@@ -64,9 +67,13 @@ The playbook runs from a copy of its case directory, so relative paths work.
 ## Configuration
 
 Repository secrets: `VSPHERE_SERVER`, `VSPHERE_USER`, `VSPHERE_PASSWORD`,
-`E2E_DATACENTER`, `E2E_CLUSTER`, `E2E_HOST`, `E2E_DATASTORE`, `E2E_NETWORK`,
+`E2E_DATACENTER`, `E2E_CLUSTER`, `E2E_DATASTORE`, `E2E_NETWORK`,
 `E2E_FOLDER`, `E2E_LIBRARY`. Secrets rather than variables: Actions logs of a
-public repository are public.
+public repository are public. Optional: `E2E_RESOURCE_POOL`, a pool directly
+below the cluster's root pool, for an account that may read the root pool but not place VMs in it
+(a cluster inside a folder is then named with its folder in `E2E_CLUSTER`). After changing it, remove
+the pre-warmed VMs, they stay in the pool they were created in. `E2E_HOST` (optional) pins the VMs to
+one host, for a cluster without DRS; leave it unset with DRS.
 
 When a run fails, the log shows the failed tasks' own messages first, then the log's errors, then each
 VM's power state, guest state, tools status, guest IP, boot time and last vCenter events; the console

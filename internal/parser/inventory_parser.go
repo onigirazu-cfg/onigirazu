@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
@@ -851,6 +852,25 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	return inventory, nil
 }
 
+// openQuote tells whether a quote opened in the words is still open after them
+func openQuote(words []string) bool {
+	var quote rune
+	escaped := false
+	for _, c := range strings.Join(words, " ") {
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case c == quote:
+			quote = 0
+		}
+	}
+	return quote != 0
+}
+
 // parseIniHostLine parses a single host line from INI format
 func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host {
 	parts := strings.Fields(line)
@@ -861,10 +881,20 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	hostSpec := parts[0]
 	var user, address, name string
 	port := 22
+	own := map[string]interface{}{}
+	quoted := false // the word is inside a quoted value
+	// quotes and templates are not read here: such a value does not replace the
+	// one of a group
+	setOwn := func(name, value string) {
+		if !quoted && value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+			own[name] = value
+		}
+	}
 
 	if strings.Contains(hostSpec, "@") {
 		userParts := strings.SplitN(hostSpec, "@", 2)
 		user = userParts[0]
+		setOwn("ansible_user", user)
 		hostSpec = userParts[1]
 	}
 
@@ -872,8 +902,10 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 		portParts := strings.SplitN(hostSpec, ":", 2)
 		address = portParts[0]
 		if _, err := fmt.Sscanf(portParts[1], "%d", &port); err != nil {
-			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
+			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, hostSpec) // the line may have passwords
 			port = 22
+		} else if port > 0 {
+			own["ansible_port"] = port
 		}
 	} else {
 		address = hostSpec
@@ -882,14 +914,19 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	name = address
 
 	host := &types.Host{
-		Name:    name,
-		Address: address,
-		Port:    port,
-		User:    user,
-		Vars:    make(map[string]interface{}),
+		Name:     name,
+		Address:  address,
+		Port:     port,
+		User:     user,
+		Vars:     make(map[string]interface{}),
+		HostLine: own,
 	}
 
 	for i := 1; i < len(parts); i++ {
+		quoted = openQuote(parts[1:i])
+		if strings.HasPrefix(parts[i], "#") && !quoted {
+			break // the rest is a comment
+		}
 		if strings.Contains(parts[i], "=") {
 			varParts := strings.SplitN(parts[i], "=", 2)
 			key := strings.TrimSpace(varParts[0])
@@ -898,19 +935,30 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 			switch key {
 			case "ansible_host", "onigirazu_host":
 				host.Address = value
+				setOwn("ansible_host", value)
 			case "ansible_port", "onigirazu_port":
 				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 					host.Port = port
+					if _, err := strconv.Atoi(value); err == nil && port > 0 && !quoted {
+						own["ansible_port"] = port
+					}
 				}
 			case "ansible_user", "onigirazu_user":
 				host.User = value
+				setOwn("ansible_user", value)
 			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
 				host.KeyFile = value
+				if home, err := os.UserHomeDir(); err == nil && key == "onigirazu_ssh_private_key_file" && strings.HasPrefix(value, "~/") {
+					value = filepath.Join(home, value[2:])
+				}
+				setOwn("ansible_ssh_private_key_file", value)
 			case "ansible_password", "onigirazu_password":
 				host.Password = value
+				setOwn("ansible_password", value)
 				logger.Redact(value)
 			case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
 				host.BecomePassword = value
+				setOwn("ansible_become_password", value)
 				logger.Redact(value)
 			default:
 				host.Vars[key] = value
