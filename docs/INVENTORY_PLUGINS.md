@@ -22,7 +22,7 @@ Use NetBox device OOB addresses to target management controllers:
 plugin: netbox
 url: https://netbox.example.com
 token: ${NETBOX_TOKEN}
-filters: {manufacturer: hpe, site: espanix, status: [active, staged]}
+filters: {manufacturer: hpe, site: dc1, status: [active, staged]}
 virtual_machines: false
 ansible_host: oob_ip
 ```

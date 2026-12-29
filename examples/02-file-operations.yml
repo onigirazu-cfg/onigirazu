@@ -31,7 +31,7 @@ plays:
       # Copy files
       - name: "Copy README file"
         copy:
-          src: "/Users/denys.rastiegaiev/work/go_teransible/README.md"
+          src: "{{ playbook_dir }}/README.md"
           dest: "{{ config_dir }}/README.md"
           mode: "0644"
           backup: true

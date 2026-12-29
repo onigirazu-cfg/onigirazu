@@ -114,8 +114,8 @@ Removed use of `rm -rf /` which is blocked by security validator.
 
 ## Files Modified
 
-- `/Users/denys.rastiegaiev/work/onigirazu_project/onigirazu/docker/test-playbooks/00-master.yml`
-- `/Users/denys.rastiegaiev/work/onigirazu_project/onigirazu/docker/test-playbooks/01-concurrent-execution.yml`
+- `docker/test-playbooks/00-master.yml`
+- `docker/test-playbooks/01-concurrent-execution.yml`
 
 ## Next Steps
 

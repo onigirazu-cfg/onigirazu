@@ -98,8 +98,8 @@ Gathered with the other facts; `setup` reads them again after a task wrote one.
 ### User & Environment
 
 ```yaml
-{{ ansible_user_id }}                 # usx (also onigirazu_user_id)
-{{ ansible_env.HOME }}                # /home/usx (also onigirazu_env.HOME)
+{{ ansible_user_id }}                 # deploy (also onigirazu_user_id)
+{{ ansible_env.HOME }}                # /home/deploy (also onigirazu_env.HOME)
 {{ ansible_env.PATH }}                # /usr/local/bin:/usr/bin
 ```
 

@@ -4,7 +4,7 @@
 
 ### 1. Test Playbooks Directory
 
-**Location**: `/Users/denys.rastiegaiev/work/onigirazu_project/onigirazu/docker/test-playbooks/`
+**Location**: `docker/test-playbooks/`
 
 Created new organized directory structure for Docker testing, separate from root directory.
 

@@ -505,7 +505,7 @@ The Docker testing suite is fully functional and ready for:
 ### Test Results Location
 
 ```
-/Users/denys.rastiegaiev/work/onigirazu_project/onigirazu/docker/test-playbooks/
+docker/test-playbooks/
 ├── 00-master.yml                          # Basic operations
 ├── 01-concurrent-execution.yml            # Concurrent testing
 ├── 02-extended-modules.yml                # Extended modules

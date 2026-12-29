@@ -58,7 +58,7 @@
 ### Execute Individual Playbooks
 
 ```bash
-cd /Users/denys.rastiegaiev/work/onigirazu_project/onigirazu
+cd onigirazu
 
 # Basic operations
 ./bin/onigirazu apply docker/test-playbooks/00-master.yml -i /tmp/test_inventory.ini
