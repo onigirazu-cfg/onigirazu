@@ -17,7 +17,7 @@
           - v.result.dw == 4294967295
           - v.result.qw == 42
           - v.result.s == 'plain text'
-          - v.result.ex == '%SystemRoot%\x'
+          - v.result.ex == '%SystemRoot%\\x'
           - v.result.exkind == 'ExpandString'
           - v.result.m == ['a', 'b', 'c']
           - v.result.b == [0, 255, 16]
