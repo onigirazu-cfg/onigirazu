@@ -70,6 +70,10 @@ jobs:
           set -e
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install -q "ansible-core==$ANSIBLE_CORE" "ansible==$ANSIBLE_PACKAGE"
+          # these copies win over collections installed on the runner itself
+          site="$("$RUNNER_TEMP/ansible/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          test -d "$site/ansible_collections/community/general"
+          echo "ANSIBLE_COLLECTIONS_PATH=$site" >> "$GITHUB_ENV"
           echo "ANSIBLE_PLAYBOOK=$RUNNER_TEMP/ansible/bin/ansible-playbook" >> "$GITHUB_ENV"
 
       - name: Run the benchmark
