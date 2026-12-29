@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 func TestIniWords(t *testing.T) {
@@ -28,14 +30,14 @@ func TestIniWords(t *testing.T) {
 		{`app#note x=1`, []string{"app"}},
 		{"app\tx=東京\u00a0été\ry=1\nz=2", []string{"app", "x=東京\u00a0été", "y=1", "z=2"}},
 		{`'' x="a\\b" y=\#`, []string{"", `x=a\b`, "y=#"}},
+		// Ansible refuses these lines
+		{`x=it's y="a b"`, []string{"x=it's", "y=a b"}},
+		{`x=it's#1 y=2 #3`, []string{"x=it's#1", "y=2"}},
+		{`x="a \" y=1`, []string{`x="a`, `"`, "y=1"}},
+		{`x="rack #2" y=a\`, []string{"x=rack #2", `y=a\`}},
 	} {
-		got, ok := iniWords(tc.line)
-		require.True(t, ok, tc.line)
+		got, _ := iniWords(tc.line)
 		require.Equal(t, tc.want, got, tc.line)
-	}
-	for _, line := range []string{`x='a`, `x="a`, `x=a\`} {
-		_, ok := iniWords(line)
-		require.False(t, ok, line)
 	}
 }
 
@@ -54,7 +56,7 @@ func TestIniQuotedHostLines(t *testing.T) {
 	inv, err := p.parseIniInventory([]byte(`[web]
 "app" ansible_host="192.0.2.1" ansible_password='a#b' label=" a b " n=2
 [db]
-"deploy@app:2201" ansible_port="2222"#note ansible_user=ignored
+"deploy@app:2201" ansible_port="2222" zone=b#note ansible_user=ignored
 `))
 	require.NoError(t, err)
 	for _, group := range []string{"web", "db"} {
@@ -69,7 +71,7 @@ func TestIniQuotedHostLines(t *testing.T) {
 	}
 	require.Len(t, log.warnings, 1)
 	require.Contains(t, log.warnings[0], "line 4")
-	require.NotContains(t, log.warnings[0], "2222")
+	require.NotContains(t, log.warnings[0], "zone")
 }
 
 func TestIniHostEscapesAndFallback(t *testing.T) {
@@ -88,8 +90,18 @@ func TestIniHostEscapesAndFallback(t *testing.T) {
 	h = p.parseIniHostLine(`app note=it's ansible_user=deploy # ansible_user=ignored`, 8)
 	require.Equal(t, "deploy", h.HostLine["ansible_user"])
 	require.Equal(t, "it's", h.Vars["note"])
-	h = p.parseIniHostLine(`app ansible_user='own' x=a\`, 9)
-	require.Equal(t, "'own'", h.User)
-	require.NotContains(t, h.HostLine, "ansible_user")
+	h = p.parseIniHostLine(`app label="rack #2" note="use ansible_host=192.0.2.99" ansible_user='own' x=a\`, 9)
+	require.Equal(t, "own", h.HostLine["ansible_user"])
+	require.Equal(t, "app", h.Address)
+	p.parseIniHostLine(`app label='rack #2'#note`, 10)
 	require.Len(t, log.warnings, 1)
+
+	// an empty value does not bring the one of an earlier line back
+	for _, empty := range []string{"ansible_user=''", "ansible_user="} {
+		h = p.parseIniHostLine("app ansible_user=deploy", 11, "app "+empty)
+		require.Empty(t, h.User)
+		require.NotContains(t, h.HostLine, "ansible_user")
+		h = p.parseIniHostLine("deploy@app", 12, "app "+empty)
+		require.NotContains(t, h.HostLine, types.LoginInName)
+	}
 }

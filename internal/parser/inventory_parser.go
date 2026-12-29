@@ -944,7 +944,7 @@ func laterIniHostWords(parts []string) (words []string) {
 // parseIniHostLine parses a host from INI format: its line and any further
 // lines of the same host
 func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...string) *types.Host {
-	parts, valid, warning := splitIniWords(line)
+	parts, warning := iniWords(line)
 	if len(parts) == 0 {
 		return nil
 	}
@@ -962,13 +962,10 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 		}
 		setOn[name] = lineOf
 	}
-	// Templates and undecoded quotes on malformed lines do not override a group.
+	// an empty value and a template do not replace the value of a group
 	setOwn := func(name, value string) bool {
-		if value == "" {
-			return false
-		}
 		replaceEarlier(name)
-		if (valid || !strings.ContainsAny(value[:1], `'"`)) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+		if value != "" && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
 			own[name] = value
 			return true
 		}
@@ -1017,7 +1014,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 	words := parts[1:]
 	for lineOf = 0; lineOf <= len(further); lineOf++ {
 		if lineOf > 0 {
-			parts, valid = iniWords(further[lineOf-1])
+			parts, _ = iniWords(further[lineOf-1])
 			words = laterIniHostWords(parts)
 		}
 		for _, word := range words {
@@ -1064,7 +1061,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 					}
 				case "ansible_user":
 					host.User = value
-					if usable := setOwn(key, value); usable || value != "" && setOn[types.LoginInName] < lineOf {
+					if usable := setOwn(key, value); usable || setOn[types.LoginInName] < lineOf {
 						delete(own, types.LoginInName)
 					}
 				case "ansible_ssh_private_key_file":
