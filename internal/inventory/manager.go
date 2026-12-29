@@ -577,6 +577,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 				host.Vars = make(map[string]interface{})
 			}
 
+			redactPasswords(host.Vars)
 			// Debug: log what we have in Vars
 			m.logger.Debug("Host '%s' in group '%s': Vars=%+v, User=%s, Address=%s",
 				hostName, groupName, host.Vars, host.User, host.Address)
@@ -653,6 +654,8 @@ func (m *Manager) processGroupVariables(inventory *types.Inventory) {
 		if group.Vars == nil {
 			group.Vars = make(map[string]interface{})
 		}
+
+		redactPasswords(group.Vars)
 
 		// Add group metadata
 		group.Vars["group_name"] = group.Name
@@ -788,6 +791,20 @@ var connectionNames = map[string][]string{
 	"ansible_password":             {"onigirazu_password", "ansible_password", "ansible_ssh_pass"},
 	"ansible_ssh_private_key_file": {"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"},
 	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
+}
+
+// passwordNames are the variables whose values stay out of listings and logs.
+func passwordNames() []string {
+	return slices.Concat(connectionNames["ansible_password"], connectionNames["ansible_become_password"], []string{"password", "routeros_api_password", "onigirazu_ssh_pass", "onigirazu_become_pass"})
+}
+
+// redactPasswords hides the literal passwords among the variables in all logs.
+func redactPasswords(vars map[string]interface{}) {
+	for _, name := range passwordNames() {
+		if v := fmt.Sprint(vars[name]); vars[name] != nil && !strings.Contains(v, "{{") && !strings.Contains(v, "{%") {
+			logger.Redact(v)
+		}
+	}
 }
 
 // hostLineSecret takes the place of a group's password that an INI host line
