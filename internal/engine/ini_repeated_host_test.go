@@ -79,3 +79,36 @@ func TestIniIPv6HostsStayApart(t *testing.T) {
 		}
 	}
 }
+
+// A value of a later file wins in every group of the host.
+func TestIniRepeatedHostLaterFile(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for name, text := range map[string]string{
+		"a.ini": "[alpha]\napp tier=one ansible_ssh_user=deploy\n[zulu]\napp\n",
+		"b.ini": "[middle]\napp tier=two ansible_ssh_user=ops\n",
+		"c.ini": "[target]\napp tier=three\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600))
+	}
+	for _, name := range []string{"a.ini", "b.ini", "c.ini"} {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	log := logger.New(false)
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), paths)
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	e, _, _, _, _, _ := createTestEngine()
+	e.templateEngine = template.NewEngine()
+	for _, pattern := range []string{"all", "alpha", "zulu", "middle", "target"} {
+		hosts, err := m.GetHosts(pattern)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		require.Equal(t, "three", hosts[0].Vars["tier"], pattern)
+		got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err)
+		require.Equal(t, "ops", got.User, pattern)
+	}
+}

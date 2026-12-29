@@ -537,6 +537,23 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 				for k, v := range host.Vars {
 					existingHost.Vars[k] = v
 				}
+				// the later value also replaces the one an earlier source
+				// gave the host in any of its groups
+				for _, group := range msl.groupMap {
+					entry := group.Hosts[hostname]
+					if entry == nil {
+						continue
+					}
+					for k, v := range host.Vars {
+						if _, set := entry.Vars[k]; !set {
+							continue
+						}
+						entry.Vars[k] = v
+						if source := msl.sources.Hosts[hostname][k]; msl.trackSources && source != "" {
+							msl.sources.hostLabels(entry)[k] = source
+						}
+					}
+				}
 			}
 		} else {
 			// New host

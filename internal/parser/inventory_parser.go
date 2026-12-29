@@ -879,14 +879,18 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 		}) {
 			continue
 		}
+		// The entries share one map of variables: the loader puts the values of
+		// later files into it, and they have to reach every group.
+		joined := p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
 		for _, group := range inventory.Groups {
 			if group.Hosts[name] != nil {
-				group.Hosts[name] = p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
+				entry := *joined
+				group.Hosts[name] = &entry
 			}
 		}
 		for i := range inventory.Hosts {
 			if inventory.Hosts[i].Name == name {
-				inventory.Hosts[i] = *p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
+				inventory.Hosts[i] = *joined
 			}
 		}
 	}
