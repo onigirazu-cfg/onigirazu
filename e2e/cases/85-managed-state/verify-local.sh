@@ -10,12 +10,16 @@ trap 'cp v1.yml playbook.yml' EXIT
 # a file task that did not run (when: false) could manage any file on the
 # host: plan keeps them and says why
 cp v2.yml playbook.yml
-"$BIN" plan playbook.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
+"$BIN" plan playbook.yml -i "$INVENTORY" > out 2>&1
 grep -F "kept: file /tmp/e2e-ms/created on $HOST, a task that could manage it did not complete" out
-! grep -F -- "- file /tmp/e2e-ms/created on $HOST: remove" out
-# without it, the tasks that left the playbook are cleaned up
+if grep -F -- "- file /tmp/e2e-ms/created on $HOST: remove" out; then exit 1; fi
+# a run with --limit does not see every host: it lists and removes nothing
 cp v3.yml playbook.yml
-"$BIN" plan playbook.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
+"$BIN" apply playbook.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
+if grep -E "/tmp/e2e-ms/(created|existing) on|e2ems on" out; then exit 1; fi
+"$BIN" state resources playbook.yml | grep -E "^$HOST +file +/tmp/e2e-ms/created +created +created file"
+# a full run cleans up what left the playbook
+"$BIN" plan playbook.yml -i "$INVENTORY" > out 2>&1
 grep -F -- "- file /tmp/e2e-ms/created on $HOST: remove" out
 grep -F -- "< file /tmp/e2e-ms/existing on $HOST: put back" out
 grep -F -- "- user e2ems on $HOST: remove" out
@@ -29,10 +33,10 @@ printf '{"id":"deadbeef","who":"e2e@ci","pid":1,"operation":"apply","created":"2
 grep -F "lock ID deadbeef" out
 "$BIN" state unlock playbook.yml deadbeef
 
-"$BIN" apply playbook.yml -i "$INVENTORY" --limit "$HOST" --no-destroy > out 2>&1
+"$BIN" apply playbook.yml -i "$INVENTORY" --no-destroy > out 2>&1
 "$BIN" state resources playbook.yml | grep -E "^$HOST +file +/tmp/e2e-ms/created .*orphan: destroy"
 
-"$BIN" apply playbook.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
+"$BIN" apply playbook.yml -i "$INVENTORY" > out 2>&1
 grep -F "removed file /tmp/e2e-ms/created on $HOST" out
 grep -F "put back file /tmp/e2e-ms/existing on $HOST" out
 grep -F "removed user e2ems on $HOST" out
@@ -40,5 +44,6 @@ grep -F "removed user e2ems on $HOST" out
 "$BIN" apply check.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
 
 # back to the first playbook for the idempotency run
+# (every host: the cleanup above ran on all of them)
 cp v1.yml playbook.yml
-"$BIN" apply playbook.yml -i "$INVENTORY" --limit "$HOST" > out 2>&1
+"$BIN" apply playbook.yml -i "$INVENTORY" > out 2>&1

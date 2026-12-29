@@ -27,13 +27,19 @@ func createParents(ctx context.Context, host types.Host, args map[string]any, di
 }
 
 func directoryScript(path string, args map[string]any, mode string) (string, error) {
-	// Walk components on the host. Only a successful mkdir authorizes
-	// changing attributes, even if another process creates a parent.
+	attrs, err := pathAttributes(args, mode)
+	if err != nil {
+		return "", err
+	}
 	dir := "."
 	if strings.HasPrefix(path, "/") {
 		dir = ""
 	}
-	createCmd := "set --; d=" + shellQuote(dir) + "; for part in " + shellJoin(strings.Split(path, "/")...) + `; do
+	// Walk components on the host. Only a successful mkdir authorizes
+	// changing attributes, even if another process creates a parent.
+	// Apply restrictive modes only after all children exist, deepest first.
+	return "set_attributes() {\n:\n" + attrs + "}\n" +
+		"set --; d=" + shellQuote(dir) + "; for part in " + shellJoin(strings.Split(path, "/")...) + `; do
 		[ -n "$part" ] || continue
 		d="$d/$part"
 		status=exists
@@ -41,16 +47,10 @@ func directoryScript(path string, args map[string]any, mode string) (string, err
 		mkdir "$d" || { [ -d "$d" ] && continue; exit 1; }
 		set -- "$d" "$@"
 		status=created
-`
-	attrs, err := pathAttributes(args, mode)
-	if err != nil {
-		return "", err
-	}
-	// Apply restrictive modes only after all children exist, deepest first.
-	return createCmd + `done
+	done
 	for d in "$@"; do
-		:
-	` + attrs + `done; echo "$status"`, nil
+		set_attributes
+	done; echo "$status"`, nil
 }
 
 // pathAttributes operates on the current path ($d) in a host-side loop.
