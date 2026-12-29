@@ -27,6 +27,10 @@ func TestSecurityPolicySeesExpandedPaths(t *testing.T) {
     - file: {path: "~/open", state: directory}
     - file: {path: "~/blocked", state: directory}
       ignore_errors: true
+    - file: {path: "~/blocked", state: directory}
+      failed_when: false
+      retries: 3
+      ignore_errors: true
     - copy: {dest: "$HOME/{{ item }}/x", content: x}
       loop: [blocked, open]
       ignore_errors: true
@@ -36,7 +40,10 @@ func TestSecurityPolicySeesExpandedPaths(t *testing.T) {
 	host := types.Host{Name: "h", Address: "localhost", Vars: map[string]interface{}{"onigirazu_connection": "local"}}
 	result, err := e.executePlayOn(context.Background(), &playbook.Plays[0], []types.Host{host})
 	require.NoError(t, err)
-	require.Contains(t, result.Hosts[0].Tasks[1].Error, "blocked directory")
+	for _, task := range result.Hosts[0].Tasks[1:3] {
+		require.True(t, task.Failed)
+		require.Contains(t, task.Error, "blocked directory")
+	}
 	require.NoDirExists(t, home+"/blocked")
 	require.FileExists(t, home+"/open/x")
 }

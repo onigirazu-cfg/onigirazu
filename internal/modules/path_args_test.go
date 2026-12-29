@@ -162,12 +162,30 @@ func TestPathLookupEnvironment(t *testing.T) {
 	h := pathTestHost()
 	for _, home := range []string{"/one", "/two", "/one"} {
 		h.Environment = map[string]string{"HOME": home}
-		args := map[string]any{"dest": "~/a,b", "path": "~/a, $HOME/b", "exclude_path": []string{"$HOME/c"}}
+		args := map[string]any{"dest": "~/a,b", "path": "~/a,$HOME/b ", "exclude_path": []string{"$HOME/c"}}
 		expanded, err := expandPathArgs(ctx, h, "archive", args)
 		require.NoError(t, err)
 		assert.True(t, expanded)
 		assert.Equal(t, home+"/a,b", args["dest"])
-		assert.Equal(t, []any{home + "/a", home + "/b"}, args["path"])
+		assert.Equal(t, []any{home + "/a", home + "/b "}, args["path"])
 		assert.Equal(t, []any{home + "/c"}, args["exclude_path"])
 	}
+}
+
+func TestPrefetchLoopLeavesRefusedPaths(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	ctx := WithPathCheck(WithPathLookups(t.Context()), func(task types.Task) error {
+		if task.Args["dest"] == dir+"/secret" {
+			return assert.AnError
+		}
+		return nil
+	})
+	lp := PrefetchLoop(ctx, pathTestHost(), &types.Task{Module: "copy"}, []string{"~/one", "~/secret", "~/two"}, false)
+	require.NotNil(t, lp)
+	ctx = WithLoopProbes(ctx, lp)
+	_, ok := loopProbe(ctx, dir+"/one")
+	assert.True(t, ok)
+	_, ok = loopProbe(ctx, dir+"/secret")
+	assert.False(t, ok)
 }

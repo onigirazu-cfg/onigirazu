@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 
@@ -93,6 +94,13 @@ func PrefetchLoop(ctx context.Context, host types.Host, task *types.Task, paths 
 	host.Become, host.BecomeUser, host.BecomeMethod = task.Become, task.BecomeUser, task.BecomeMethod
 	if len(targets) < 2 || expandPaths(ctx, host, targets) != nil {
 		return nil
+	}
+	// a path the security policy refuses is not read here either
+	if keys := captureModules[task.Module]; len(keys) > 0 {
+		targets = slices.DeleteFunc(targets, func(p string) bool {
+			t := &types.Task{Module: task.Module, Args: map[string]interface{}{keys[0]: p}}
+			return checkExpanded(ctx, t, t.Args) != nil
+		})
 	}
 	seen := map[string]bool{}
 	var unique []string

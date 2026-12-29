@@ -55,6 +55,10 @@ func needsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || string
 
 type pathCheckKey struct{}
 
+// PathCheckError: the check of WithPathCheck refused the expanded task, and
+// its module did not run.
+type PathCheckError struct{ error }
+
 // WithPathCheck has check look at a task again once its paths are expanded:
 // a security policy must see where the task really goes, not "$DIR/x".
 func WithPathCheck(ctx context.Context, check func(types.Task) error) context.Context {
@@ -71,7 +75,10 @@ func checkExpanded(ctx context.Context, task *types.Task, args map[string]any) e
 	for k := range task.Args {
 		own[k] = args[k]
 	}
-	return check(types.Task{Name: task.Name, Module: task.Module, Args: own})
+	if err := check(types.Task{Name: task.Name, Module: task.Module, Args: own}); err != nil {
+		return PathCheckError{err}
+	}
+	return nil
 }
 
 // expandPathArgs expands the module's path arguments in args; expanded is
@@ -96,9 +103,13 @@ func expandPathArgs(ctx context.Context, host types.Host, module string, args ma
 		switch v := args[k].(type) {
 		case string:
 			// Split before expansion: a variable value may contain commas.
-			commaList := module == "find" || module == "archive" && k != "dest" || module == "docker_compose" && (k == "file" || k == "files" || k == "env_files")
+			commaList := module == "find" || module == "docker_compose" && (k == "file" || k == "files" || k == "env_files")
 			if commaList && v != "" {
 				for _, p := range listArg(args, k) {
+					list = append(list, p)
+				}
+			} else if module == "archive" && k != "dest" && v != "" {
+				for p := range strings.SplitSeq(v, ",") {
 					list = append(list, p)
 				}
 			} else {
