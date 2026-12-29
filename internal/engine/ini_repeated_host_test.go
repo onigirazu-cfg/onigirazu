@@ -26,6 +26,8 @@ func TestIniRepeatedHost(t *testing.T) {
 		{"in all", "[all]\n" + full + "\n[web]\napp\n[db]\napp\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
 		{"later wins", "[web]\n" + full + "\n[db]\napp ansible_user=ops tier=core\n", "192.0.2.1", "ops", "secret", 2201, "core"},
 		{"user and port before the name", "[web]\n" + full + "\n[db]\nops@app:22\n", "192.0.2.1", "ops", "secret", 22, "edge"},
+		{"open quote", "[web]\n" + full + " note=bob's\n[db]\napp ansible_user=ops # its owner\n", "192.0.2.1", "ops", "secret", 2201, "edge"},
+		{"quote in the user", "[web]\n" + full + "\n[db]\no'connor@app ansible_host=192.0.2.2\n[db:vars]\nansible_host=192.0.2.9\n", "192.0.2.2", "o'connor", "secret", 2201, "edge"},
 		{"first line has them", "[web]\nops@app:2202 ansible_host=192.0.2.1\n[db]\napp ansible_password=secret\n", "192.0.2.1", "ops", "secret", 2202, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,5 +64,18 @@ func TestIniRepeatedHostTemplate(t *testing.T) {
 		app := inv.Groups[group].Hosts["app"]
 		require.Equal(t, "{{login}}", app.User)
 		require.NotContains(t, app.HostLine, "ansible_user", "the replaced login must not come back")
+	}
+}
+
+func TestIniIPv6HostsStayApart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	require.NoError(t, os.WriteFile(path, []byte("[east]\n2001:db8::1 ansible_host=2001:db8::1\n[west]\n2001:db8::2 ansible_host=2001:db8::2\n"), 0o600))
+	inv, err := parser.NewEnhancedParser(nil, logger.New(false)).ParseInventory(t.Context(), path)
+	require.NoError(t, err)
+	for group, address := range map[string]string{"east": "2001:db8::1", "west": "2001:db8::2"} {
+		require.Len(t, inv.Groups[group].Hosts, 1)
+		for _, host := range inv.Groups[group].Hosts {
+			require.Equal(t, address, host.Address)
+		}
 	}
 }

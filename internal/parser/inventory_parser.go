@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -838,7 +839,8 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 					if hostLines[host.Name] == nil {
 						hostLines[host.Name] = &iniHostLines{}
 					}
-					hostLines[host.Name].add(line, lineNum)
+					hostLines[host.Name].lines = append(hostLines[host.Name].lines, line)
+					hostLines[host.Name].lineNum = lineNum
 				}
 			}
 		} else {
@@ -859,65 +861,53 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 	return inventory, nil
 }
 
-// iniHostLines has the words of all lines of one host in a file.
+// iniHostLines are all lines of one host in a file, the number is of the last.
 type iniHostLines struct {
-	words   []string
-	count   int
+	lines   []string
 	lineNum int
-	open    bool // a quote is not closed: the lines cannot be joined
-}
-
-func (l *iniHostLines) add(line string, lineNum int) {
-	parts := strings.Fields(line)
-	words := parts[1:]
-	for i, word := range words {
-		if strings.HasPrefix(word, "#") && !openQuote(words[:i]) {
-			words = words[:i] // the rest is a comment
-			break
-		}
-	}
-	l.open = l.open || openQuote(words)
-	l.lineNum = lineNum
-	l.count++
-	if l.count == 1 {
-		l.words = append([]string{parts[0]}, words...)
-		return
-	}
-	// user@host:port of a later line replaces the settings of the earlier ones
-	spec := parts[0]
-	if user, rest, ok := strings.Cut(spec, "@"); ok {
-		l.words = append(l.words, "ansible_user="+user)
-		spec = rest
-	}
-	if _, value, ok := strings.Cut(spec, ":"); ok && !strings.Contains(spec, "://") {
-		var port int
-		if _, err := fmt.Sscanf(value, "%d", &port); err == nil && port > 0 {
-			l.words = append(l.words, "ansible_port="+strconv.Itoa(port))
-		}
-	}
-	l.words = append(l.words, words...)
 }
 
 // joinIniHostLines gives a host that has several lines, usually one in each of
 // its groups, the settings of all of them as if they were on one line. A later
 // line wins, as in Ansible.
 func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines map[string]*iniHostLines) {
-	for name, lines := range hostLines {
-		if lines.count < 2 || lines.open {
+	for name, host := range hostLines {
+		// the name of an IPv6 address is cut at its first colon: other machines
+		// may have the same one
+		if len(host.lines) < 2 || slices.ContainsFunc(host.lines, func(line string) bool {
+			return strings.Count(strings.Fields(line)[0], ":") > 1
+		}) {
 			continue
 		}
-		joined := strings.Join(lines.words, " ")
 		for _, group := range inventory.Groups {
 			if group.Hosts[name] != nil {
-				group.Hosts[name] = p.parseIniHostLine(joined, lines.lineNum)
+				group.Hosts[name] = p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
 			}
 		}
 		for i := range inventory.Hosts {
 			if inventory.Hosts[i].Name == name {
-				inventory.Hosts[i] = *p.parseIniHostLine(joined, lines.lineNum)
+				inventory.Hosts[i] = *p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
 			}
 		}
 	}
+}
+
+// laterIniHostWords are the words of a further line of a host. First come those
+// of user@host:port at its start, as settings that replace the earlier ones.
+func laterIniHostWords(line string) (words [][]string) {
+	parts := strings.Fields(line)
+	spec := parts[0]
+	if user, rest, ok := strings.Cut(spec, "@"); ok {
+		words = append(words, []string{"ansible_user=" + user})
+		spec = rest
+	}
+	if _, value, ok := strings.Cut(spec, ":"); ok && !strings.Contains(spec, "://") {
+		var port int
+		if _, err := fmt.Sscanf(value, "%d", &port); err == nil && port > 0 {
+			words = append(words, []string{"ansible_port=" + strconv.Itoa(port)})
+		}
+	}
+	return append(words, parts[1:])
 }
 
 // openQuote tells whether a quote opened in the words is still open after them
@@ -939,8 +929,9 @@ func openQuote(words []string) bool {
 	return quote != 0
 }
 
-// parseIniHostLine parses a single host line from INI format
-func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host {
+// parseIniHostLine parses a host from INI format: its line and any further
+// lines of the same host
+func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...string) *types.Host {
 	parts := strings.Fields(line)
 	if len(parts) == 0 {
 		return nil
@@ -954,8 +945,11 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 	// quotes and templates are not read here: such a value does not replace the
 	// one of a group
 	setOwn := func(name, value string) {
+		if quoted || value == "" {
+			return
+		}
 		delete(own, name) // an earlier value of the host does not come back
-		if !quoted && value != "" && !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+		if !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
 			own[name] = value
 		}
 	}
@@ -991,47 +985,55 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 		HostLine: own,
 	}
 
-	for i := 1; i < len(parts); i++ {
-		quoted = openQuote(parts[1:i])
-		if strings.HasPrefix(parts[i], "#") && !quoted {
-			break // the rest is a comment
-		}
-		if strings.Contains(parts[i], "=") {
-			varParts := strings.SplitN(parts[i], "=", 2)
-			key := strings.TrimSpace(varParts[0])
-			value := strings.TrimSpace(varParts[1])
+	all := [][]string{parts[1:]}
+	for _, more := range further {
+		all = append(all, laterIniHostWords(more)...)
+	}
+	for _, words := range all { // quotes and comments end with their line
+		for i := range words {
+			quoted = openQuote(words[:i])
+			if strings.HasPrefix(words[i], "#") && !quoted {
+				break // the rest is a comment
+			}
+			if strings.Contains(words[i], "=") {
+				varParts := strings.SplitN(words[i], "=", 2)
+				key := strings.TrimSpace(varParts[0])
+				value := strings.TrimSpace(varParts[1])
 
-			switch key {
-			case "ansible_host", "onigirazu_host":
-				host.Address = value
-				setOwn("ansible_host", value)
-			case "ansible_port", "onigirazu_port":
-				if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
-					host.Port = port
-					delete(own, "ansible_port")
-					if _, err := strconv.Atoi(value); err == nil && port > 0 && !quoted {
-						own["ansible_port"] = port
+				switch key {
+				case "ansible_host", "onigirazu_host":
+					host.Address = value
+					setOwn("ansible_host", value)
+				case "ansible_port", "onigirazu_port":
+					if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
+						host.Port = port
+						if !quoted {
+							delete(own, "ansible_port")
+						}
+						if _, err := strconv.Atoi(value); err == nil && port > 0 && !quoted {
+							own["ansible_port"] = port
+						}
 					}
+				case "ansible_user", "onigirazu_user":
+					host.User = value
+					setOwn("ansible_user", value)
+				case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
+					host.KeyFile = value
+					if home, err := os.UserHomeDir(); err == nil && key == "onigirazu_ssh_private_key_file" && strings.HasPrefix(value, "~/") {
+						value = filepath.Join(home, value[2:])
+					}
+					setOwn("ansible_ssh_private_key_file", value)
+				case "ansible_password", "onigirazu_password":
+					host.Password = value
+					setOwn("ansible_password", value)
+					logger.Redact(value)
+				case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
+					host.BecomePassword = value
+					setOwn("ansible_become_password", value)
+					logger.Redact(value)
+				default:
+					host.Vars[key] = value
 				}
-			case "ansible_user", "onigirazu_user":
-				host.User = value
-				setOwn("ansible_user", value)
-			case "ansible_ssh_private_key_file", "onigirazu_ssh_private_key_file":
-				host.KeyFile = value
-				if home, err := os.UserHomeDir(); err == nil && key == "onigirazu_ssh_private_key_file" && strings.HasPrefix(value, "~/") {
-					value = filepath.Join(home, value[2:])
-				}
-				setOwn("ansible_ssh_private_key_file", value)
-			case "ansible_password", "onigirazu_password":
-				host.Password = value
-				setOwn("ansible_password", value)
-				logger.Redact(value)
-			case "ansible_become_password", "ansible_become_pass", "onigirazu_become_password":
-				host.BecomePassword = value
-				setOwn("ansible_become_password", value)
-				logger.Redact(value)
-			default:
-				host.Vars[key] = value
 			}
 		}
 	}
