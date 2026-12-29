@@ -22,6 +22,16 @@ plays:
 
 Every fact exists under two names: `onigirazu_*` and the Ansible name `ansible_*`. The Ansible names are also collected in the `ansible_facts` dictionary without the prefix (`ansible_facts.os_family`).
 
+`ansible_facts` is an empty mapping before gathering, including in `hostvars`.
+Explicit `setup` calls refresh matching keys and preserve other facts.
+
+Variables that reference other variables use the value in scope when the task runs.
+For example, with `lab: "{{ color }}"`, a play value of `blue` overrides inventory.
+A task can supply `color: green` for that task alone. A prior `set_fact` for
+`color` takes precedence over both. An include parameter, role argument or
+loop variable named `color` takes priority over that fact for its scope.
+Reading through `hostvars` excludes task variables. Text returned by hosts and lookups stays literal.
+
 ### Always Defined
 
 ```yaml
