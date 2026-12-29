@@ -31,7 +31,10 @@ data "vsphere_resource_pool" "pool" {
   datacenter_id = data.vsphere_datacenter.dc.id
 }
 
+# only for a cluster without DRS: DRS may start a VM on another host, and the
+# provider then moves it back, which needs Resource.ColdMigrate
 data "vsphere_host" "host" {
+  count         = var.host == "" ? 0 : 1
   name          = var.host
   datacenter_id = data.vsphere_datacenter.dc.id
 }
@@ -68,7 +71,7 @@ resource "vsphere_virtual_machine" "vm" {
   name             = "tmp-e2e-onigirazu-${var.run_id}-${each.key}"
   folder           = var.folder
   resource_pool_id = local.pool_id
-  host_system_id   = data.vsphere_host.host.id
+  host_system_id   = one(data.vsphere_host.host[*].id)
   datastore_id     = data.vsphere_datastore.ds.id
 
   num_cpus  = var.cpus

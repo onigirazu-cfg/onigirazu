@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: [self-hosted, vsphere-e2e]
+    runs-on: vsphere-e2e-new
     timeout-minutes: 90
     env:
       GOVC_VERSION: v0.56.0

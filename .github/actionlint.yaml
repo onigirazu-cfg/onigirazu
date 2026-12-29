@@ -1,4 +1,4 @@
 self-hosted-runner:
   labels:
-    - vsphere-e2e
+    - vsphere-e2e-new
     - compat
