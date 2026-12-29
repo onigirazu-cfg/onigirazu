@@ -66,7 +66,8 @@ The playbook runs from a copy of its case directory, so relative paths work.
 Repository secrets: `VSPHERE_SERVER`, `VSPHERE_USER`, `VSPHERE_PASSWORD`,
 `E2E_DATACENTER`, `E2E_CLUSTER`, `E2E_HOST`, `E2E_DATASTORE`, `E2E_NETWORK`,
 `E2E_FOLDER`, `E2E_LIBRARY`. Secrets rather than variables: Actions logs of a
-public repository are public.
+public repository are public. Optional: `E2E_RESOURCE_POOL`, a pool directly
+below the cluster's root pool, for an account that has no rights on the root one.
 
 When a run fails, the log shows the failed tasks' own messages first, then the log's errors, then each
 VM's power state, guest state, tools status, guest IP, boot time and last vCenter events; the console
