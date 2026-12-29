@@ -85,3 +85,64 @@ func TestCheckMode_UnsupportedModuleIsSkipped(t *testing.T) {
 func TestCheckMode_AuthorizedKeySupported(t *testing.T) {
 	assert.True(t, checkModeModules["authorized_key"])
 }
+
+// a skipped command has the result keys Ansible gives it, so later tasks can
+// read them
+func TestCheckMode_SkippedCommandHasEmptyResult(t *testing.T) {
+	check := true
+	host := types.Host{Name: "local", Address: "localhost", Vars: map[string]interface{}{"onigirazu_connection": "local"}}
+	for _, module := range []string{"command", "shell"} {
+		res, err := NewRegistry().ExecuteTask(context.Background(), &types.Task{
+			Name: "run", Module: module, Args: map[string]interface{}{"cmd": "echo ran"}, CheckMode: &check,
+		}, host, nil)
+		require.NoError(t, err, module)
+		assert.True(t, res.Skipped, module)
+		assert.Equal(t, "", res.Output["stdout"], module)
+		assert.Equal(t, "", res.Output["stderr"], module)
+		assert.Equal(t, 0, res.Output["rc"], module)
+	}
+}
+
+// with creates or removes the guard tells whether the command would run
+func TestCheckMode_GuardedCommandPredictsTheChange(t *testing.T) {
+	host := types.Host{Name: "local", Address: "localhost", Vars: map[string]interface{}{"onigirazu_connection": "local"}}
+	dir := t.TempDir()
+	there, missing, marker := filepath.Join(dir, "there"), filepath.Join(dir, "missing"), filepath.Join(dir, "ran")
+	require.NoError(t, os.WriteFile(there, nil, 0o600))
+	for _, module := range []string{"command", "shell"} {
+		for _, c := range []struct {
+			name, guard, path string
+			check, changed    bool
+		}{
+			{"creates missing", "creates", missing, true, true},
+			{"creates there", "creates", there, true, false},
+			{"removes missing", "removes", missing, true, false},
+			{"removes there", "removes", there, true, true},
+			{"real run, creates there", "creates", there, false, false},
+		} {
+			res, err := NewRegistry().ExecuteTask(context.Background(), &types.Task{
+				Name: "run", Module: module, CheckMode: &c.check,
+				Args: map[string]interface{}{"cmd": "touch " + marker, c.guard: c.path},
+			}, host, nil)
+			require.NoError(t, err, "%s %s", module, c.name)
+			assert.True(t, res.Success, "%s %s: %s", module, c.name, res.Error)
+			assert.False(t, res.Skipped, "%s %s", module, c.name)
+			assert.Equal(t, c.changed, res.Changed, "%s %s", module, c.name)
+			assert.Contains(t, res.Output, "stdout", "%s %s", module, c.name)
+			assert.Equal(t, 0, res.Output["rc"], "%s %s", module, c.name)
+			assert.Equal(t, "touch "+marker, res.Output["cmd"], "%s %s", module, c.name)
+			assert.NoFileExists(t, marker, "%s %s", module, c.name)
+		}
+	}
+}
+
+// a host that cannot be asked is a failure, not a missing path
+func TestCheckMode_GuardedCommandFailsWhenTheHostCannotBeAsked(t *testing.T) {
+	check := true
+	host := types.Host{Name: "gone", Address: "127.0.0.1", Port: 1, User: "nobody", Vars: map[string]interface{}{"ansible_ssh_timeout": 2}}
+	res, err := NewRegistry().ExecuteTask(context.Background(), &types.Task{
+		Name: "run", Module: "shell", CheckMode: &check, Args: map[string]interface{}{"cmd": "true", "creates": "/nonexistent"},
+	}, host, nil)
+	assert.True(t, err != nil || res.Failed, "%+v", res)
+	assert.False(t, res.Changed)
+}

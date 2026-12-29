@@ -59,9 +59,7 @@ func (m *CommandModuleFixed) Execute(ctx context.Context, host types.Host, args 
 		return result, nil
 	}
 
-	if skip, msg := skipByCreatesRemoves(exec, args); skip {
-		result.Success = true
-		result.Output = map[string]interface{}{"msg": msg}
+	if done := guardedCommand(ctx, exec, args, &result); done {
 		result.Duration = time.Since(startTime)
 		return result, nil
 	}
@@ -275,9 +273,7 @@ func (m *ShellModuleFixed) Execute(ctx context.Context, host types.Host, args ma
 	}
 	defer exec.Close()
 
-	if skip, msg := skipByCreatesRemoves(exec, args); skip {
-		result.Success = true
-		result.Output = map[string]interface{}{"msg": msg}
+	if done := guardedCommand(ctx, exec, args, &result); done {
 		result.Duration = time.Since(startTime)
 		return result, nil
 	}
@@ -354,18 +350,56 @@ func splitCommandLine(line string) ([]string, error) {
 	return words, nil
 }
 
-// skipByCreatesRemoves applies creates/removes: the command is skipped when
-// the creates path already exists or the removes path does not
-func skipByCreatesRemoves(exec *executor.CommandExecutor, args map[string]interface{}) (bool, string) {
-	exists := func(path string) bool {
-		_, err := exec.Execute("test -e " + shellQuote(path))
-		return err == nil
+// hasCommandGuard tells whether creates or removes says when the command runs
+func hasCommandGuard(args map[string]interface{}) bool {
+	return getStringArg(args, "creates", "") != "" || getStringArg(args, "removes", "") != ""
+}
+
+// guardedCommand fills in the result of a command that does not run: creates
+// or removes holds, the path could not be looked at, or this is check mode,
+// where the guard predicts the change. The keys and the text in stdout are the
+// ones Ansible returns.
+func guardedCommand(ctx context.Context, exec *executor.CommandExecutor, args map[string]interface{}, result *types.TaskResult) bool {
+	reason, err := commandGuardHolds(ctx, exec, args)
+	if err != nil {
+		result.Success, result.Failed = false, true
+		result.Error = fmt.Sprintf("command could not run: %v", err)
+		return true
 	}
-	if path := getStringArg(args, "creates", ""); path != "" && exists(path) {
-		return true, fmt.Sprintf("skipped: %s exists", path)
+	if reason == "" && !inCheckMode(args) {
+		return false
 	}
-	if path := getStringArg(args, "removes", ""); path != "" && !exists(path) {
-		return true, fmt.Sprintf("skipped: %s does not exist", path)
+	output := map[string]interface{}{
+		"cmd": getStringArg(args, "command", getStringArg(args, "cmd", "")), "stdout": "", "stderr": "", "rc": 0,
+		"msg": "command would have run if not in check mode",
 	}
-	return false, ""
+	if reason != "" {
+		output["msg"], output["stdout"] = "skipped: "+reason, "skipped, since "+reason
+	}
+	result.Success, result.Changed, result.Output = true, reason == "", output
+	return true
+}
+
+// commandGuardHolds applies creates/removes: the command does not run when
+// what it creates is there, or what it removes is not. It returns the reason.
+func commandGuardHolds(ctx context.Context, exec *executor.CommandExecutor, args map[string]interface{}) (string, error) {
+	exists := func(path string) (bool, error) {
+		run, err := exec.Run(ctx, "test -e "+shellQuote(path))
+		return err == nil && run.RC == 0, err
+	}
+	if path := getStringArg(args, "creates", ""); path != "" {
+		if there, err := exists(path); err != nil {
+			return "", err
+		} else if there {
+			return path + " exists", nil
+		}
+	}
+	if path := getStringArg(args, "removes", ""); path != "" {
+		if there, err := exists(path); err != nil {
+			return "", err
+		} else if !there {
+			return path + " does not exist", nil
+		}
+	}
+	return "", nil
 }
