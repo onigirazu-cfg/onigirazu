@@ -19,7 +19,7 @@ import (
 func TestPasswordsStayOutOfOutput(t *testing.T) {
 	ssh := []string{"ansible_password", "ansible_ssh_pass", "onigirazu_password", "password"}
 	sudo := []string{"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass", "onigirazu_become_password"}
-	for i, name := range slices.Concat(ssh, sudo, []string{"routeros_api_password"}) {
+	for i, name := range slices.Concat(ssh, sudo, []string{"routeros_api_password", "onigirazu_ssh_pass", "onigirazu_become_pass"}) {
 		for _, place := range []string{"line", "group", "host_vars", "group_vars"} {
 			t.Run(name+" "+place, func(t *testing.T) {
 				secret := "s3cret-" + name + "-" + place

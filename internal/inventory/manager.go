@@ -795,7 +795,7 @@ var connectionNames = map[string][]string{
 
 // passwordNames are the variables whose values stay out of listings and logs.
 func passwordNames() []string {
-	return slices.Concat(connectionNames["ansible_password"], connectionNames["ansible_become_password"], []string{"password", "routeros_api_password"})
+	return slices.Concat(connectionNames["ansible_password"], connectionNames["ansible_become_password"], []string{"password", "routeros_api_password", "onigirazu_ssh_pass", "onigirazu_become_pass"})
 }
 
 // redactPasswords hides the literal passwords among the variables in all logs.
