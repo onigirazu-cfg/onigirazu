@@ -484,6 +484,32 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 	}
 }
 
+// replaceHostVars puts the variables of a later source into the entries that
+// earlier sources gave the host in their groups, where they have another value.
+// With onlyINI it leaves out the entries that do not come from an INI file.
+func (msl *MultiSourceLoader) replaceHostVars(name string, host *types.Host, onlyINI bool) {
+	if len(host.Vars) == 0 {
+		return
+	}
+	for _, group := range msl.groupMap {
+		entry := group.Hosts[name]
+		// INI names of IPv6 hosts are cut at the first colon: this may be
+		// another machine
+		if entry == nil || onlyINI && entry.HostLine == nil || strings.Contains(host.Address, ":") && entry.Address != host.Address {
+			continue
+		}
+		for k, v := range host.Vars {
+			if _, set := entry.Vars[k]; !set {
+				continue
+			}
+			entry.Vars[k] = v
+			if source := msl.sources.Hosts[name][k]; msl.trackSources && source != "" {
+				msl.sources.hostLabels(entry)[k] = source
+			}
+		}
+	}
+}
+
 // mergeInventory merges an inventory into the current state using last-occurrence-wins strategy
 func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 	if inv == nil {
@@ -537,27 +563,21 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 				for k, v := range host.Vars {
 					existingHost.Vars[k] = v
 				}
-				// the later value also replaces the one an earlier source
-				// gave the host in any of its groups
-				for _, group := range msl.groupMap {
-					entry := group.Hosts[hostname]
-					if entry == nil {
-						continue
-					}
-					for k, v := range host.Vars {
-						if _, set := entry.Vars[k]; !set {
-							continue
-						}
-						entry.Vars[k] = v
-						if source := msl.sources.Hosts[hostname][k]; msl.trackSources && source != "" {
-							msl.sources.hostLabels(entry)[k] = source
-						}
-					}
-				}
+				msl.replaceHostVars(hostname, &host, false)
 			}
 		} else {
 			// New host
 			msl.hostMap[hostname] = &host
+		}
+	}
+
+	// Native formats may define a host only inside its groups. Such definitions
+	// stay apart from each other, but an INI host has one for all its groups.
+	for _, groupName := range slices.Sorted(maps.Keys(inv.Groups)) {
+		for name, host := range inv.Groups[groupName].Hosts {
+			if host != nil {
+				msl.replaceHostVars(name, host, true)
+			}
 		}
 	}
 

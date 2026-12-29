@@ -28,6 +28,7 @@ func TestIniRepeatedHost(t *testing.T) {
 		{"user and port before the name", "[web]\n" + full + "\n[db]\nops@app:22\n", "192.0.2.1", "ops", "secret", 22, "edge"},
 		{"open quote", "[web]\n" + full + " note=bob's\n[db]\napp ansible_user=ops # its owner\n", "192.0.2.1", "ops", "secret", 2201, "edge"},
 		{"quote in the user", "[web]\n" + full + "\n[db]\no'connor@app ansible_host=192.0.2.2\n[db:vars]\nansible_host=192.0.2.9\n", "192.0.2.2", "o'connor", "secret", 2201, "edge"},
+		{"setting inside a note", "[web]\n" + full + "\n[db]\napp note=\"check ansible_user=backup ansible_port=1 before\"\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
 		{"first line has them", "[web]\nops@app:2202 ansible_host=192.0.2.1\n[db]\napp ansible_password=secret\n", "192.0.2.1", "ops", "secret", 2202, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,5 +111,50 @@ func TestIniRepeatedHostLaterFile(t *testing.T) {
 		got, err := e.resolveConnection(t.Context(), hosts[0], nil)
 		require.NoError(t, err)
 		require.Equal(t, "ops", got.User, pattern)
+	}
+}
+
+func TestIniSourcesAndSingleLines(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern string
+		files         [][2]string
+		tier          any
+		user          string
+	}{
+		{"IPv6 names", "beta", [][2]string{
+			{"a.ini", "[alpha]\n2001:db8::1 ansible_host=2001:db8::1 tier=one\n[beta]\n2001:db8::2 ansible_host=2001:db8::2 tier=two\n"},
+			{"b.ini", "[alpha]\n2001:db8::1 ansible_host=2001:db8::1 tier=three\n"},
+		}, "two", ""},
+		{"native YAML after INI", "zulu", [][2]string{
+			{"a.ini", "[alpha]\napp tier=production\n[zulu]\napp\n"},
+			{"b.yml", "groups:\n  middle:\n    hosts:\n      app:\n        vars: {tier: staging}\n"},
+		}, "staging", ""},
+		{"quoted user on one line", "web", [][2]string{
+			{"a.ini", "[web]\ndeploy@app ansible_user=\"deploy\"\n[web:vars]\nansible_user=fallback\n"},
+		}, nil, "deploy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var paths []string
+			for _, file := range tc.files {
+				paths = append(paths, filepath.Join(dir, file[0]))
+				require.NoError(t, os.WriteFile(paths[len(paths)-1], []byte(file[1]), 0o600))
+			}
+			log := logger.New(false)
+			p := parser.NewEnhancedParser(nil, log)
+			inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), paths)
+			require.NoError(t, err)
+			m := inventory.NewManager(p, log, nil)
+			require.NoError(t, m.SetInventory(inv))
+			hosts, err := m.GetHosts(tc.pattern)
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			require.Equal(t, tc.tier, hosts[0].Vars["tier"])
+			e, _, _, _, _, _ := createTestEngine()
+			e.templateEngine = template.NewEngine()
+			got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.user, got.User)
+		})
 	}
 }
