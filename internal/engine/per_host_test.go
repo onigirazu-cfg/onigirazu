@@ -592,6 +592,25 @@ func TestAsync_TimesOutTheTask(t *testing.T) {
 	assert.True(t, asyncjob.Cleanup(host.Name, jid))
 }
 
+// Ansible evaluates changed_when and failed_when only for a task that ran
+func TestResultConditions_NotEvaluatedForSkippedTask(t *testing.T) {
+	engine, mockConfig, _, _, mockRegistry, mockTemplate := createTestEngine()
+	mockConfig.On("GetDryRun").Return(true)
+	mockTemplate.On("RenderTaskArgs", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+	mockRegistry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(types.TaskResult{Success: true, Skipped: true}, nil)
+	task := &types.Task{Name: "probe", Module: "shell", Register: "r", ChangedWhen: "'x' in r.stdout", FailedWhen: "true"}
+	host := twoHosts()[0]
+	play := &types.PlayResult{Success: true}
+	require.NoError(t, engine.executeTaskOnHost(context.Background(), task, &host, map[string]interface{}{}, play))
+	require.Len(t, play.Hosts, 1)
+	assert.False(t, play.Hosts[0].Failed)
+	stored, ok := engine.getHostVar(host.Name, "r").(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, false, stored["changed"])
+	assert.Equal(t, true, stored["skipped"])
+}
+
 // a task skipped in check mode is not retried: until has nothing to look at
 func TestUntil_SkippedTaskIsNotRetried(t *testing.T) {
 	engine, mockConfig, mockLogger, _, mockRegistry, mockTemplate := createTestEngine()

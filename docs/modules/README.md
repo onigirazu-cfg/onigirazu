@@ -64,6 +64,8 @@ Every task accepts these keywords next to its module:
 A templated `become` (for example, `become: "{{ use_sudo }}"`) is rendered per host with the task's variables and interpreted as a boolean.
 
 A registered result that has `stdout`/`stderr` also gets `stdout_lines`/`stderr_lines`.
+A `command` or `shell` task skipped in check mode registers empty `stdout` and `stderr` and `rc: 0`,
+although nothing ran; `changed_when` and `failed_when` are not evaluated for a skipped task.
 
 ### Task environment
 

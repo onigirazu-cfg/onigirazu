@@ -405,7 +405,7 @@ func unsupportedParameters(module string, args map[string]interface{}) string {
 
 // skippedCheckOutput is the result of a module skipped in check mode. A
 // skipped command has empty stdout and stderr and rc 0, as in Ansible, so
-// changed_when and later tasks can read them.
+// later tasks can read them.
 func skippedCheckOutput(module string) map[string]interface{} {
 	out := map[string]interface{}{"msg": fmt.Sprintf("skipped: check mode is not supported by %s", module)}
 	if module == "command" || module == "shell" {

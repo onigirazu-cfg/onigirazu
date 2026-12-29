@@ -86,8 +86,8 @@ func TestCheckMode_AuthorizedKeySupported(t *testing.T) {
 	assert.True(t, checkModeModules["authorized_key"])
 }
 
-// a skipped command has the result keys Ansible gives it, so changed_when and
-// later tasks can read them
+// a skipped command has the result keys Ansible gives it, so later tasks can
+// read them
 func TestCheckMode_SkippedCommandHasEmptyResult(t *testing.T) {
 	check := true
 	host := types.Host{Name: "local", Address: "localhost", Vars: map[string]interface{}{"onigirazu_connection": "local"}}
