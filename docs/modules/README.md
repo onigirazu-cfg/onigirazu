@@ -200,7 +200,7 @@ A non-zero exit code fails the task; use `failed_when` or `ignore_errors` to acc
 }
 ```
 
-A task skipped by `creates`/`removes` returns only `msg`.
+A task that `creates`/`removes` keeps from running returns `cmd`, `msg`, `stdout` (the reason), an empty `stderr` and `rc: 0`.
 
 ### shell
 

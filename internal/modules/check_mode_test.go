@@ -130,7 +130,19 @@ func TestCheckMode_GuardedCommandPredictsTheChange(t *testing.T) {
 			assert.Equal(t, c.changed, res.Changed, "%s %s", module, c.name)
 			assert.Contains(t, res.Output, "stdout", "%s %s", module, c.name)
 			assert.Equal(t, 0, res.Output["rc"], "%s %s", module, c.name)
+			assert.Equal(t, "touch "+marker, res.Output["cmd"], "%s %s", module, c.name)
 			assert.NoFileExists(t, marker, "%s %s", module, c.name)
 		}
 	}
+}
+
+// a host that cannot be asked is a failure, not a missing path
+func TestCheckMode_GuardedCommandFailsWhenTheHostCannotBeAsked(t *testing.T) {
+	check := true
+	host := types.Host{Name: "gone", Address: "127.0.0.1", Port: 1, User: "nobody", Vars: map[string]interface{}{"ansible_ssh_timeout": 2}}
+	res, err := NewRegistry().ExecuteTask(context.Background(), &types.Task{
+		Name: "run", Module: "shell", CheckMode: &check, Args: map[string]interface{}{"cmd": "true", "creates": "/nonexistent"},
+	}, host, nil)
+	assert.True(t, err != nil || res.Failed, "%+v", res)
+	assert.False(t, res.Changed)
 }
