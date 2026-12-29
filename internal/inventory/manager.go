@@ -930,6 +930,12 @@ func (m *Manager) visitHostVariables(host *types.Host, groups []string, visit fu
 	for _, g := range groups {
 		visit(g, nil, m.groupVars[g])
 	}
+	// group_vars files come after everything written in the inventory
+	for _, g := range append([]string{"all"}, groups...) {
+		if group := m.inventory.Groups[g]; group != nil && len(group.FileVars) > 0 {
+			visit(g, nil, group.FileVars)
+		}
+	}
 	if line := m.hostLineVars(host, groups); len(line) > 0 {
 		visit("", host, line)
 	}

@@ -484,22 +484,28 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 	}
 }
 
-// parentsFirst orders the groups so that each comes after its parents.
-func parentsFirst(groups map[string]*types.Group) []string {
+// parentsFirst orders the groups of both maps so that each comes after its parents.
+func parentsFirst(earlier, later map[string]*types.Group) []string {
+	children := make(map[string][]string)
+	for _, groups := range []map[string]*types.Group{earlier, later} {
+		for name, group := range groups {
+			children[name] = append(children[name], group.Children...)
+		}
+	}
 	var order []string
 	seen := make(map[string]bool)
 	var visit func(string)
 	visit = func(name string) {
-		if seen[name] || groups[name] == nil {
+		if seen[name] {
 			return
 		}
 		seen[name] = true
-		for _, child := range groups[name].Children {
+		for _, child := range children[name] {
 			visit(child)
 		}
 		order = append(order, name)
 	}
-	for _, name := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
+	for _, name := range slices.Backward(slices.Sorted(maps.Keys(children))) {
 		visit(name)
 	}
 	slices.Reverse(order)
@@ -518,9 +524,8 @@ func (msl *MultiSourceLoader) replaceHostVars(name string, host *types.Host, onl
 		if entry == nil || onlyINI && entry.HostLine == nil {
 			continue
 		}
-		// INI names of IPv6 hosts are cut at the first colon: this may be
-		// another machine
-		if entry.Address != host.Address && (strings.HasPrefix(host.Address, name+":") || strings.HasPrefix(entry.Address, name+":")) {
+		// native formats may give the entry a name of its own: another machine
+		if entry.Name != "" && entry.Name != name || host.Name != "" && host.Name != name {
 			continue
 		}
 		for k, v := range host.Vars {
@@ -598,8 +603,12 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 
 	// Native formats may define a host only inside its groups. Such definitions
 	// stay apart from each other, but an INI host has one for all its groups.
-	for _, groupName := range parentsFirst(inv.Groups) {
-		for name, host := range inv.Groups[groupName].Hosts {
+	for _, groupName := range parentsFirst(msl.groupMap, inv.Groups) {
+		group := inv.Groups[groupName]
+		if group == nil {
+			continue
+		}
+		for name, host := range group.Hosts {
 			if host != nil {
 				msl.replaceHostVars(name, host, true)
 			}

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check inventories with `group_vars`:** variables from `group_vars` files win over the variables that any group has in the inventory itself, as in Ansible. A value in `group_vars/all.yml` lost to the inline variables of a child group.
+- IPv6 addresses work as host names in INI inventories, with a port as `[2001:db8::1]:2222`. The name was cut at its first colon, so different hosts became one named `2001`.
 - **Check INI inventories:** a host written in several groups of a file is one host with the settings of all its lines, as in Ansible; a later line wins. A run for `[db]` with a bare `app` used the host name instead of the address, user, port and password that `[web]` or `[all]` gives for `app`. Different settings of one host in different groups no longer stay apart.
 - A host variable set in several inventory files has the value of the last file in every group of the host. Some groups kept the value of an earlier file.
 - `command` and `shell` now resolve `creates` and `removes` relative to `chdir` and accept glob patterns, including in check mode. A relative path or glob may now skip a command that used to run. Dangling symlinks count as existing paths. `chdir` follows symlinks before `..`, so `pwd` shows the real directory.

@@ -142,6 +142,7 @@ func (msl *MultiSourceLoader) applyVarsFiles() {
 		if group.Vars == nil {
 			group.Vars = make(map[string]interface{})
 		}
+		group.FileVars = vars
 		for k, v := range vars {
 			group.Vars[k] = v
 			if msl.trackSources {
