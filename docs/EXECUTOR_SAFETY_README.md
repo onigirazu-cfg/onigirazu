@@ -45,7 +45,8 @@ the full module guide: [MODULE_DEVELOPMENT_GUIDE.md](MODULE_DEVELOPMENT_GUIDE.md
   an error.
 - Separate `args` are shell-quoted; a single command string may use shell syntax.
 - The host's `become` settings and task environment are applied to every command
-  (`sudo -S` with the become password on stdin, `sudo -n` without one).
+  (`sudo -H -S` with the become password on stdin, `sudo -H -n` without one; `-H` makes
+  `HOME` the become user's home, as in Ansible).
 - Local hosts (`ansible_connection=local`, `localhost`) run commands with `sh -c` on the
   control machine.
 

@@ -56,6 +56,10 @@ hosts manage files at the same path independently.
 A record that ever had a delegated claim is only forgotten when its last claim goes,
 never removed or restored: its capture may describe the delegate, not the inventory host.
 
+A path is recorded as it is on the host, with `~` and `$VAR` expanded. Older versions took such a
+path literally and recorded a file named `~/x`: the next apply writes the real file, and the literal
+one becomes an orphan like any other.
+
 File names such as
 `/etc/./app.conf` and `/etc/app.conf` refer to one record. A path containing a `..` component
 keeps its original spelling because the preceding directory might be a symlink.

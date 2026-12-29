@@ -41,10 +41,11 @@ func (m *KnownHostsModule) Execute(ctx context.Context, host types.Host, args ma
 		return fail(err.Error())
 	}
 	name := getStringArg(args, "name", "")
-	path := getStringArg(args, "path", "~/.ssh/known_hosts")
-	if strings.HasPrefix(path, "~/") {
-		path = "$HOME/" + path[2:]
+	file := getStringArg(args, "path", "")
+	if file == "" {
+		return fail("known_hosts requires a path")
 	}
+	path, old := shellQuote(file), shellQuote(file+".old")
 	state := getStringArg(args, "state", "present")
 	key := strings.TrimSpace(getStringArg(args, "key", ""))
 	// the file's lines for the name (ssh-keygen -F knows hashed names too)
@@ -62,7 +63,7 @@ func (m *KnownHostsModule) Execute(ctx context.Context, host types.Host, args ma
 		}
 		result.Changed = true
 		if !inCheckMode(args) {
-			if _, err := runShellOnHost(ctx, host, args, "ssh-keygen -R "+shellQuote(name)+" -f "+path+" >/dev/null 2>&1 && rm -f "+path+".old"); err != nil {
+			if _, err := runShellOnHost(ctx, host, args, "ssh-keygen -R "+shellQuote(name)+" -f "+path+" >/dev/null 2>&1 && rm -f -- "+old); err != nil {
 				return fail("known_hosts: " + err.Error())
 			}
 		}
@@ -85,9 +86,9 @@ func (m *KnownHostsModule) Execute(ctx context.Context, host types.Host, args ma
 			// ssh-keygen -H hashes the whole file; hash only this line through a scratch file
 			line = ""
 		}
-		script := "d=$(dirname " + path + "); mkdir -p \"$d\"; touch " + path + "; chmod 600 " + path + "; "
+		script := "d=$(dirname -- " + path + "); mkdir -p -- \"$d\"; touch -- " + path + "; chmod 600 -- " + path + "; "
 		if existing != "" {
-			script += "ssh-keygen -R " + shellQuote(name) + " -f " + path + " >/dev/null 2>&1; rm -f " + path + ".old; "
+			script += "ssh-keygen -R " + shellQuote(name) + " -f " + path + " >/dev/null 2>&1; rm -f -- " + old + "; "
 		}
 		if line != "" {
 			script += "printf '%s\\n' " + shellQuote(line) + " >> " + path

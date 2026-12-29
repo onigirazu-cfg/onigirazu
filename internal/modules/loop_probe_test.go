@@ -21,7 +21,7 @@ func TestPrefetchLoop(t *testing.T) {
 	require.NoError(t, os.Mkdir(b, 0o755))
 	host := types.Host{Name: "localhost", Address: "127.0.0.1"}
 
-	lp := PrefetchLoop(context.Background(), host, &types.Task{Module: "copy"}, []string{a, b, gone, a})
+	lp := PrefetchLoop(context.Background(), host, &types.Task{Module: "copy"}, []string{a, b, gone, a}, false)
 	require.NotNil(t, lp)
 	ctx := WithLoopProbes(context.Background(), lp)
 
@@ -39,5 +39,17 @@ func TestPrefetchLoop(t *testing.T) {
 	assert.Equal(t, "absent", captureBefore(ctx, host, "copy", map[string]interface{}{"dest": a})["kind"])
 
 	// fewer than two distinct paths: nothing to batch
-	assert.Nil(t, PrefetchLoop(context.Background(), host, &types.Task{Module: "copy"}, []string{a, a}))
+	assert.Nil(t, PrefetchLoop(context.Background(), host, &types.Task{Module: "copy"}, []string{a, a}, false))
+}
+
+func TestLoopPathLookupFailure(t *testing.T) {
+	ctx := WithPathLookups(t.Context())
+	cache := ctx.Value(pathLookupsKey{}).(*pathLookups)
+	cache.lookup = func(context.Context, types.Host, []string) (pathValues, error) { return nil, context.DeadlineExceeded }
+	task := &types.Task{Module: "file", Args: map[string]any{"path": "~/one"}}
+	assert.Nil(t, PrefetchLoop(ctx, pathTestHost(), task, []string{"~/one", "~/two"}, false))
+	result, err := NewRegistry().ExecuteTask(ctx, task, pathTestHost(), nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.True(t, result.Failed)
+	assert.Equal(t, err.Error(), result.Error)
 }

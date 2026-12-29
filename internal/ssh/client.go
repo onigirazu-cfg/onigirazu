@@ -41,7 +41,7 @@ type Client struct {
 	// agentConn: the ssh-agent socket the auth signs through, closed with the client
 	agentConn net.Conn
 	shells    shellPool
-	// asShells: command servers started once with sudo -n -u <user>, so
+	// asShells: command servers started once with sudo -H -n -u <user>, so
 	// become commands skip a sudo each
 	asMu     sync.Mutex
 	asShells map[string]*shellPool

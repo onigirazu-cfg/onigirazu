@@ -151,7 +151,7 @@ func (c *Client) startShell(user string) (*remoteShell, error) {
 		// sudo once for the server instead of once per command; -n: a
 		// password prompt fails the start, and become falls back to sudo
 		// per command
-		command = "sudo -n -u " + quote(user) + " " + command
+		command = "sudo -H -n -u " + quote(user) + " " + command
 	}
 	if err := session.Start(command); err != nil {
 		_ = session.Close()

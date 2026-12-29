@@ -1970,6 +1970,7 @@ func (e *ExecutionEngine) runLoopOnHost(ctx context.Context, task *types.Task, h
 		indexVar = "item_index"
 	}
 
+	ctx = modules.WithPathLookups(ctx)
 	// Dynamic selectors can vary per item, so there is no batch to prefetch.
 	if task.Module != types.DynamicAction {
 		ctx = modules.WithLoopProbes(ctx, e.prefetchLoop(ctx, task, host, variables, items, itemVar, indexVar))
@@ -3510,6 +3511,7 @@ func (e *ExecutionEngine) prefetchLoop(ctx context.Context, task *types.Task, ho
 	}
 	e.mutex.RLock()
 	become := effectiveBecome(task, e.playBecome)
+	hasEnv := task.Environment != nil || e.playEnvironment != nil
 	e.mutex.RUnlock()
 	// A become expression can vary by item or use task vars; each item
 	// captures its own paths after resolving it.
@@ -3531,7 +3533,7 @@ func (e *ExecutionEngine) prefetchLoop(ctx context.Context, task *types.Task, ho
 		}
 	}
 	return modules.PrefetchLoop(ctx, *host, &types.Task{Module: task.Module, Become: become.Become,
-		BecomeUser: become.User, BecomeMethod: become.Method}, paths)
+		BecomeUser: become.User, BecomeMethod: become.Method}, paths, hasEnv)
 }
 
 // applyRegisterProjections sets the variables of a register: map, each the
