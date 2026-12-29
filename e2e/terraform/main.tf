@@ -24,7 +24,7 @@ data "vsphere_compute_cluster" "cluster" {
   datacenter_id = data.vsphere_datacenter.dc.id
 }
 
-# an account limited to its own resource pool has no rights on the root one
+# for an account that may read the root pool but not place VMs in it
 data "vsphere_resource_pool" "pool" {
   count         = var.resource_pool == "" ? 0 : 1
   name          = "${var.cluster}/Resources/${var.resource_pool}"
