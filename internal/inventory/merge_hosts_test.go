@@ -290,3 +290,28 @@ func TestPlainTextPortBeforeComment(t *testing.T) {
 		assert.Equal(t, tc.port, inv.Hosts[0].Port, "%s, %s", tc.first, tc.second)
 	}
 }
+
+func TestGroupOnlyAliasesKeepTheirSources(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"one.yml": `groups:
+  alpha: {hosts: {app: {vars: {ansible_ssh_user: deploy}}}}
+  zeta: {hosts: {app: {vars: {ansible_user: ops}}}}
+`})
+	loader := NewMultiSourceLoader(parser.NewEnhancedParser(nil, &mockLogger{}), &mockLogger{}, newMockCache(), 0).TrackSources()
+	_, err := loader.LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "one.yml")})
+	require.NoError(t, err)
+	assert.Contains(t, loader.Sources().Hosts["app"], "ansible_ssh_user")
+	assert.Contains(t, loader.Sources().Hosts["app"], "ansible_user")
+}
+
+func TestMergeInlinePort(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a.txt": "app.example.com:2222"})
+	p := parser.NewEnhancedParser(nil, &mockLogger{})
+	for inline, port := range map[string]int{"app.example.com:22,": 22, "app.example.com,": 2222} {
+		inv, err := NewMultiSourceLoader(p, &mockLogger{}, newMockCache(), 0).LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "a.txt"), inline})
+		require.NoError(t, err)
+		require.Len(t, inv.Hosts, 1)
+		assert.Equal(t, port, inv.Hosts[0].Port, inline)
+	}
+}

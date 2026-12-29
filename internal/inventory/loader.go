@@ -659,7 +659,11 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 	for _, groupName := range slices.Sorted(maps.Keys(inv.Groups)) {
 		for name, entry := range inv.Groups[groupName].Hosts {
 			if incoming[name] == nil && entry != nil {
+				labels := maps.Clone(msl.sources.Hosts[name]) // entries stay apart
 				groupOnly[name] = msl.mergeHost(name, groupOnly[name], entry)
+				if labels != nil {
+					msl.sources.Hosts[name] = labels
+				}
 			}
 		}
 	}
@@ -701,6 +705,9 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			base := dst.Hosts[name]
 			if base == nil {
 				base = cmp.Or(msl.hostMap[name], msl.groupHosts[name])
+			}
+			if base != nil { // what this source says about the host in other groups
+				base = msl.mergeHost(name, base, cmp.Or(incoming[name], groupOnly[name]))
 			}
 			dst.Hosts[name] = msl.mergeHost(name, base, entry)
 		}
