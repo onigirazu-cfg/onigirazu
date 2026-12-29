@@ -1676,7 +1676,8 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	if !resultBound && (resultConditions || templatedNotify || len(task.RegisterVars) > 0 || task.IgnoreErrorsExpr != "") {
 		ctx, taskVars = e.resultScope(ctx, host, task, variables, result)
 	}
-	if resultConditions {
+	// a skipped task keeps its result: Ansible evaluates neither condition for it
+	if resultConditions && !result.Skipped {
 		e.applyResultConditions(ctx, task, taskVars, &result)
 	}
 	// a templated ignore_errors outside a loop; ignore_unreachable for a

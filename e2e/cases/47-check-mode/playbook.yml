@@ -13,6 +13,12 @@ plays:
         command:
           cmd: "touch /root/onigirazu-e2e-check-command"
         check_mode: true
+      - name: Checked shell whose changed_when reads its output
+        shell: echo created
+        check_mode: true
+        register: checked_shell
+        changed_when: "'created' in checked_shell.stdout"
+        failed_when: "'created' not in checked_shell.stdout"
       - name: Checked user
         user: {name: onigirazu-e2e-check, state: present}
         check_mode: true

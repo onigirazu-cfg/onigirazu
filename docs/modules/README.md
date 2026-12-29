@@ -64,6 +64,8 @@ Every task accepts these keywords next to its module:
 A templated `become` (for example, `become: "{{ use_sudo }}"`) is rendered per host with the task's variables and interpreted as a boolean.
 
 A registered result that has `stdout`/`stderr` also gets `stdout_lines`/`stderr_lines`.
+A `command` or `shell` task without `creates` or `removes` is skipped in check mode and registers empty `stdout` and `stderr` and `rc: 0`,
+although nothing ran; `changed_when` and `failed_when` are not evaluated for a skipped task.
 
 ### Task environment
 
@@ -144,7 +146,8 @@ file, copy, template, lineinfile, blockinfile, replace, ini_file, config, apt, y
 service, systemd, user, group, cron, sysctl, mount, timezone, hostname, get_url, git, unarchive, ufw,
 docker_container, docker_image, podman.
 
-Every other module (command, shell, script, fetch, archive, reboot, uri, firewall, authorized_key, pause,
+`command` and `shell` with `creates` or `removes` look at that path and report whether the command would run.
+Every other module (`command` and `shell` without them, script, fetch, archive, reboot, uri, firewall, authorized_key, pause,
 docker_compose and the database modules) is skipped.
 
 ## System Modules
@@ -197,7 +200,7 @@ A non-zero exit code fails the task; use `failed_when` or `ignore_errors` to acc
 }
 ```
 
-A task skipped by `creates`/`removes` returns only `msg`.
+A task that `creates`/`removes` keeps from running returns `cmd`, `msg`, `stdout` (the reason), an empty `stderr` and `rc: 0`.
 
 ### shell
 
