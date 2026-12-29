@@ -348,7 +348,10 @@ func (m *Manager) ApplyHostOverrides(user, keyFile string) {
 		}
 		if user != "" {
 			host.User = user
-			for _, name := range []string{"onigirazu_user", "ansible_user", "ansible_ssh_user"} {
+			for _, name := range ConnectionNames["ansible_user"] {
+				if _, ok := host.HostLine[name]; ok {
+					host.HostLine[name] = user
+				}
 				if _, ok := vars[name]; ok {
 					host.Vars[name] = user
 				}
@@ -356,7 +359,10 @@ func (m *Manager) ApplyHostOverrides(user, keyFile string) {
 		}
 		if keyFile != "" {
 			host.KeyFile = keyFile
-			for _, name := range []string{"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"} {
+			for _, name := range ConnectionNames["ansible_ssh_private_key_file"] {
+				if _, ok := host.HostLine[name]; ok {
+					host.HostLine[name] = keyFile
+				}
 				if _, ok := vars[name]; ok {
 					host.Vars[name] = keyFile
 				}
@@ -625,10 +631,6 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 			}
 
 			redactPasswords(host.Vars)
-			// Debug: log what we have in Vars
-			m.logger.Debug("Host '%s' in group '%s': Vars=%+v, User=%s, Address=%s",
-				hostName, groupName, host.Vars, host.User, host.Address)
-
 			// Process Onigirazu-style variables from host.Vars
 			if onigirazuHost, ok := host.Vars["onigirazu_host"].(string); ok && onigirazuHost != "" && !strings.Contains(onigirazuHost, "{{") && !strings.Contains(onigirazuHost, "{%") {
 				m.logger.Debug("Setting host.Address from onigirazu_host: %s", onigirazuHost)
@@ -787,15 +789,16 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			delete(lineSecrets, name)
 		}
 	}
+	maps.Copy(lineSecrets, host.ConnectionSecrets)
 	if len(lineSecrets) > 0 {
-		maps.Copy(lineSecrets, host.ConnectionSecrets)
 		hostCopy.ConnectionSecrets = lineSecrets
 	}
 
+	hostCopy.HostLine = competingHostLine(host, hostCopy.Vars, lineSecrets)
 	connectionVars := make(map[string]interface{}, len(hostCopy.Vars))
-	for name, value := range hostCopy.Vars {
-		connectionVars[name] = value
-	}
+	maps.Copy(connectionVars, hostCopy.HostLine)
+	maps.Copy(connectionVars, hostCopy.Vars)
+	maps.Copy(connectionVars, lineSecrets)
 	overrides := make(map[string]interface{}, len(m.connOverrides))
 	for name, value := range m.connOverrides {
 		switch name {
@@ -805,8 +808,6 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			overrides[name] = value
 		}
 	}
-	renderVars := maps.Clone(hostCopy.Vars)
-	maps.Copy(renderVars, lineSecrets)
 	data := m.runtimeVars[host.Name].Latest
 	if len(m.literalOverrides) > 0 {
 		data = make(map[string]interface{})
@@ -817,10 +818,10 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 			}
 		}
 	}
-	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, renderVars, data, m.extraVars))
+	applyGroupConnectionVars(&hostCopy, host, renderInventoryConnections(connectionVars, connectionVars, data, m.extraVars))
 	if len(overrides) > 0 {
 		empty := types.Host{Name: host.Name, Vars: map[string]interface{}{}}
-		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, renderVars, data, m.extraVars))
+		applyGroupConnectionVars(&hostCopy, &empty, renderInventoryConnections(overrides, connectionVars, data, m.extraVars))
 	}
 
 	names := append([]string(nil), groups...)
@@ -829,19 +830,12 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	return hostCopy
 }
 
-// connectionNames are the names a connection setting has in group variables.
-var connectionNames = map[string][]string{
-	"ansible_host":                 {"onigirazu_host", "ansible_host"},
-	"ansible_user":                 {"onigirazu_user", "ansible_user", "ansible_ssh_user"},
-	"ansible_port":                 {"onigirazu_port", "ansible_port", "ansible_ssh_port"},
-	"ansible_password":             {"onigirazu_password", "ansible_password", "ansible_ssh_pass"},
-	"ansible_ssh_private_key_file": {"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"},
-	"ansible_become_password":      {"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"},
-}
+// ConnectionNames lists connection aliases in priority order.
+var ConnectionNames = types.ConnectionNames
 
 // passwordNames are the variables whose values stay out of listings and logs.
 func passwordNames() []string {
-	return slices.Concat(connectionNames["ansible_password"], connectionNames["ansible_become_password"], []string{"password", "routeros_api_password", "onigirazu_ssh_pass", "onigirazu_become_pass"})
+	return slices.Concat(ConnectionNames["ansible_password"], ConnectionNames["ansible_become_password"], []string{"password", "routeros_api_password", "onigirazu_ssh_pass", "onigirazu_become_pass"})
 }
 
 // redactPasswords hides the literal passwords among the variables in all logs.
@@ -857,12 +851,37 @@ func redactPasswords(vars map[string]interface{}) {
 // replaces: the value is for the connection only, out of the variables.
 type hostLineSecret struct{ value interface{} }
 
-// hostLineVars has the group variables that the settings of the host's INI line
-// replace. Without such a variable the host's own fields already decide.
+// competingHostLine is the part of the host line that has to be compared with
+// variables: without another definition the fields of the host decide.
+func competingHostLine(host *types.Host, vars, secrets map[string]interface{}) map[string]interface{} {
+	line := maps.Clone(host.HostLine)
+	for alias := range host.HostLine {
+		setting, _ := types.ConnectionSetting(alias)
+		if !slices.ContainsFunc(ConnectionNames[setting], func(name string) bool { return vars[name] != nil || secrets[name] != nil }) {
+			delete(line, alias)
+		}
+	}
+	return line
+}
+
+// hostLineVars replaces existing group names without adding fields to task variables.
 func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]interface{} {
 	vars := make(map[string]interface{})
-	for setting, value := range host.HostLine {
-		for _, name := range connectionNames[setting] {
+	for alias, value := range host.HostLine {
+		setting, rank := types.ConnectionSetting(alias)
+		names := ConnectionNames[setting]
+		if rank < 0 {
+			continue
+		}
+		// A name already in Vars wins directly. Keep other task variables intact.
+		if _, visible := host.Vars[alias]; visible {
+			continue
+		}
+		// Only the strongest name on this line replaces group values.
+		if _, stronger := groupVar(host.HostLine, names[:rank]...); stronger {
+			continue
+		}
+		for _, name := range names[rank:] {
 			var old interface{}
 			found := false
 			for _, g := range append([]string{"all"}, groups...) {
@@ -962,30 +981,41 @@ func groupVar(vars map[string]interface{}, names ...string) (interface{}, bool) 
 	return nil, false
 }
 
-// applyGroupConnectionVars fills connection fields the host leaves at their
-// defaults from group variables (ansible_user in group_vars/all, ...)
+// Native fields take precedence. Ansible and INI fields mirror variables.
 func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interface{}) {
-	if v, ok := groupVar(vars, "onigirazu_host", "ansible_host", "address"); ok && (host.Address == "" || host.Address == host.Name) {
+	fromVars := host.AnsibleHost || host.HostLine != nil
+	connectionVar := func(setting string, plain ...string) (any, bool) {
+		if value, ok := groupVar(vars, ConnectionNames[setting]...); ok {
+			return value, true
+		}
+		return groupVar(vars, plain...)
+	}
+	if v, ok := connectionVar("ansible_host", "address"); ok && (fromVars || host.Address == "" || host.Address == host.Name) {
 		hostCopy.Address = fmt.Sprint(v)
 	}
-	if v, ok := groupVar(vars, "onigirazu_user", "ansible_user", "ansible_ssh_user", "user"); ok && host.User == "" {
+	if v, ok := connectionVar("ansible_user", "user"); ok && (fromVars || host.User == "") {
 		hostCopy.User = fmt.Sprint(v)
 	}
-	if v, ok := groupVar(vars, "onigirazu_port", "ansible_port", "ansible_ssh_port", "port"); ok {
+	if v, ok := connectionVar("ansible_port", "port"); ok {
 		origPort, hasOrig := host.Vars["_original_port"].(int)
-		if (hasOrig && origPort == 0) || (!hasOrig && (host.Port == 0 || host.Port == 22)) {
+		if fromVars || (hasOrig && origPort == 0) || (!hasOrig && (host.Port == 0 || host.Port == 22)) {
 			if port, err := strconv.Atoi(fmt.Sprint(v)); err == nil && port > 0 {
 				hostCopy.Port = port
 			}
 		}
 	}
-	if v, ok := groupVar(vars, "onigirazu_password", "ansible_password", "ansible_ssh_pass", "password"); ok && host.Password == "" {
+	if v, ok := connectionVar("ansible_password", "password"); ok && (fromVars || host.Password == "") {
 		hostCopy.Password = fmt.Sprint(v)
 	}
-	if v, ok := groupVar(vars, "onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file", "key_file"); ok && host.KeyFile == "" {
+	if v, ok := connectionVar("ansible_ssh_private_key_file", "key_file"); ok && (fromVars || host.KeyFile == "") {
 		hostCopy.KeyFile = fmt.Sprint(v)
+		if vars["onigirazu_ssh_private_key_file"] == hostCopy.KeyFile && strings.HasPrefix(hostCopy.KeyFile, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				hostCopy.KeyFile = filepath.Join(home, hostCopy.KeyFile[2:])
+			}
+		}
 	}
-	if v, ok := groupVar(vars, "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"); ok && host.BecomePassword == "" {
+	if v, ok := connectionVar("ansible_become_password"); ok && (fromVars || host.BecomePassword == "") {
 		hostCopy.BecomePassword = fmt.Sprint(v)
 	}
 	// both kinds of arguments, as ssh gets them
@@ -1370,14 +1400,13 @@ func (m *Manager) sortHosts(hosts []types.Host) {
 }
 
 // connectionVarNames are the variables that set how a host is reached
-var connectionVarNames = []string{
-	"ansible_host", "ansible_user", "ansible_ssh_user", "ansible_port", "ansible_ssh_port",
-	"ansible_password", "ansible_ssh_pass", "ansible_ssh_private_key_file", "ansible_private_key_file",
-	"ansible_become_password", "ansible_become_pass", "ansible_sudo_pass",
-	"ansible_ssh_common_args", "ansible_ssh_extra_args",
-	"onigirazu_host", "onigirazu_user", "onigirazu_port", "onigirazu_password",
-	"onigirazu_ssh_private_key_file", "onigirazu_become_password",
-}
+var connectionVarNames = func() []string {
+	names := []string{"ansible_ssh_common_args", "ansible_ssh_extra_args"}
+	for _, aliases := range ConnectionNames {
+		names = append(names, aliases...)
+	}
+	return names
+}()
 
 // IsConnectionVar reports whether a variable sets a scalar connection field.
 func IsConnectionVar(name string) bool { return slices.Contains(connectionVarNames, name) }
@@ -1449,8 +1478,7 @@ func renderInventoryConnections(vars, hostVars, runtime map[string]interface{}, 
 			continue
 		}
 		out[name] = strings.TrimSpace(rendered)
-		switch name {
-		case "onigirazu_password", "ansible_password", "ansible_ssh_pass", "onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass":
+		if slices.Contains(passwordNames(), name) {
 			logger.Redact(strings.TrimSpace(rendered))
 		}
 	}

@@ -91,29 +91,31 @@ func TestIniHostLineAndOtherSources(t *testing.T) {
 		require.NoError(t, err)
 		got[r.Name] = types.Host{User: r.User, Password: r.Password, Port: r.Port}
 	}
-	require.Equal(t, types.Host{User: "rescue", Password: "rotated", Port: 2202}, got["node"])
+	require.Equal(t, types.Host{User: "rescue", Password: "rotated", Port: 2205}, got["node"])
 	require.Equal(t, types.Host{User: "boss", Password: "pa{ss", Port: 2203}, got["brace"])
 }
 
-// A group's sudo password that refers to the ssh password gets the host's own.
+// A group's sudo password template sees the winning SSH password.
 func TestIniHostLinePasswordInGroupTemplate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hosts.ini")
-	require.NoError(t, os.WriteFile(path, []byte("[web]\nnode ansible_password=own\n[web:vars]\nansible_ssh_pass=group\nansible_become_password={{ansible_ssh_pass}}\n"), 0o600))
-	log := logger.New(false)
-	e, _, _, _, _, _ := createTestEngine()
-	e.templateEngine = template.NewEngine()
-	p := parser.NewEnhancedParser(nil, log)
-	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{path})
-	require.NoError(t, err)
-	m := inventory.NewManager(p, log, nil)
-	require.NoError(t, m.SetInventory(inv))
-	hosts, err := m.GetHosts("web")
-	require.NoError(t, err)
-	got, err := e.resolveConnection(t.Context(), hosts[0], nil)
-	require.NoError(t, err)
-	require.Equal(t, []string{"own", "own"}, []string{got.Password, got.BecomePassword})
-	// ad hoc commands use the fields of the inventory host as they are
-	require.Equal(t, []string{"own", "own"}, []string{hosts[0].Password, hosts[0].BecomePassword})
+	for alias, want := range map[string][]string{"ansible_password": {"group", "group"}, "ansible_ssh_password": {"own", "group"}} {
+		path := filepath.Join(t.TempDir(), "hosts.ini")
+		require.NoError(t, os.WriteFile(path, []byte("[web]\nnode "+alias+"=own\n[web:vars]\nansible_ssh_pass=group\nansible_become_password={{ansible_ssh_pass}}\n"), 0o600))
+		log := logger.New(false)
+		e, _, _, _, _, _ := createTestEngine()
+		e.templateEngine = template.NewEngine()
+		p := parser.NewEnhancedParser(nil, log)
+		inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{path})
+		require.NoError(t, err)
+		m := inventory.NewManager(p, log, nil)
+		require.NoError(t, m.SetInventory(inv))
+		hosts, err := m.GetHosts("web")
+		require.NoError(t, err)
+		got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err)
+		require.Equal(t, want, []string{got.Password, got.BecomePassword})
+		// ad hoc commands use the fields of the inventory host as they are
+		require.Equal(t, want, []string{hosts[0].Password, hosts[0].BecomePassword})
+	}
 }
 
 func TestIniHostLineVariablesAndTheirOrigin(t *testing.T) {
@@ -177,5 +179,47 @@ func TestPasswordWithCommentMarker(t *testing.T) {
 		got, err = e.resolveConnection(t.Context(), hosts[0], nil)
 		require.NoError(t, err, name)
 		require.Equal(t, 2222, got.Port, name)
+	}
+}
+
+func TestIniConnectionAliases(t *testing.T) {
+	for _, tc := range []struct {
+		line, group, user string
+		port              int
+	}{
+		{"app:2222 ansible_user=a", "ansible_ssh_user=b", "b", 2201},
+		{"app ansible_ssh_user=a", "ansible_user=b", "a", 2201},
+		{"app onigirazu_user=a", "ansible_ssh_user=b", "a", 2201},
+		{"deploy@app", "onigirazu_user=b", "deploy", 2201},
+		{"deploy@app ansible_user=a", "tier=x", "a", 2201},
+		{"deploy@app ansible_user=a", "ansible_ssh_user=b", "b", 2201},
+		{"deploy@app ansible_ssh_user=a", "ansible_user=b", "a", 2201},
+		{"app ansible_ssh_user=b\n[db]\ndeploy@app ansible_user=a\n[all:vars]\nz=1", "tier=x", "b", 2201},
+		{"app\n[db]\ndeploy@app ansible_user=a", "tier=x", "a", 2201},
+		{"app ansible_ssh_user=a\n[db]\ndeploy@app", "tier=x", "a", 2201},
+		{"app ansible_user=a\n[db]\ndeploy@app", "tier=x", "deploy", 2201},
+	} {
+		path := filepath.Join(t.TempDir(), "hosts.ini")
+		require.NoError(t, os.WriteFile(path, []byte("[web]\n"+tc.line+"\n[web:vars]\n"+tc.group+"\nansible_ssh_port=2201\n"), 0600))
+		log := logger.New(false)
+		p := parser.NewEnhancedParser(nil, log)
+		inv, err := p.ParseInventory(t.Context(), path)
+		require.NoError(t, err)
+		m := inventory.NewManager(p, log, nil)
+		require.NoError(t, m.SetInventory(inv))
+		hosts, err := m.GetHosts("web")
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		e, _, _, _, _, _ := createTestEngine()
+		got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err)
+		for _, h := range []types.Host{hosts[0], got} {
+			require.Equal(t, tc.user, h.User, tc.line)
+			require.Equal(t, tc.port, h.Port, tc.line)
+		}
+		e.extraVars = map[string]any{"ansible_user": "cli"}
+		got, err = e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err)
+		require.Equal(t, "cli", got.User)
 	}
 }

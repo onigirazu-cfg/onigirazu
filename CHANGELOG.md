@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check inventories that use `ansible_ssh_user`, `ansible_ssh_host`, `ansible_ssh_port` or two names for one setting:** connection names now follow [Ansible priority](docs/INVENTORY_FORMATS.md#host-variables). For example, a group's `ansible_ssh_user` wins over a host's `ansible_user`. `ansible_ssh_host` was ignored and now sets the address. `ansible_ssh_password` is read too; like the other passwords it stays out of the task variables when a YAML host sets it.
 - **Check inventories with `group_vars`:** variables from `group_vars` files win over the variables that any group has in the inventory itself, as in Ansible. A value in `group_vars/all.yml` lost to the inline variables of a child group.
 - IPv6 addresses work as host names in INI inventories, with a port as `[2001:db8::1]:2222`. The name was cut at its first colon, so different hosts became one named `2001`.
 - **Check `command` tasks with `~` or `$`:** `command` expands a leading `~` or `~user`, `$VAR` and `${VAR}` in each word on the target host, as in Ansible, also inside single quotes. They reached the program as written, so `command: ls ~/app` failed. `expand_argument_vars: false` keeps the old behavior. The security policy checks the expanded command too.

@@ -269,7 +269,8 @@ func lastLines(s string, n int) string {
 func Inventory(host types.Host) map[string]interface{} {
 	vars := map[string]interface{}{}
 	for k, v := range host.Vars {
-		if strings.HasPrefix(k, "ansible_") {
+		// A stale alias could override the resolved field in Ansible.
+		if setting, _ := types.ConnectionSetting(k); setting == "" && strings.HasPrefix(k, "ansible_") {
 			vars[k] = v
 		}
 	}

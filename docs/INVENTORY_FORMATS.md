@@ -330,8 +330,22 @@ inventory sets nothing.
 | `ansible_winrm_transport`, `ansible_winrm_scheme`, `ansible_winrm_message_encryption`, `ansible_winrm_server_cert_validation`, `ansible_winrm_ca_trust_path`, `ansible_winrm_read_timeout_sec` | WinRM: `ntlm` (default) or `basic`; `https` unless the port is 5985 (default port 5986); encryption `auto` (NTLM over http), `always`, `never`; `ignore` skips the certificate check | — |
 | any other key | host variable for templates | — |
 
-These variables also work as group variables (`all: vars: ansible_user: deploy`, group_vars
-files): a host takes them unless it sets its own.
+When several names set the same connection setting, the first name present in
+each row wins. For example, `ansible_ssh_user` in `group_vars/all.yml` wins over
+`ansible_user` in `host_vars/app.yml`. If both files use the same name, the host wins.
+
+| Setting | Names in order of priority, highest first |
+|---------|------------------------------------------|
+| Address | `onigirazu_host`, `ansible_ssh_host`, `ansible_host` |
+| Port | `onigirazu_port`, `ansible_ssh_port`, `ansible_port` |
+| User | `onigirazu_user`, `ansible_ssh_user`, `ansible_user` |
+| SSH password | `onigirazu_password`, `ansible_ssh_password`, `ansible_ssh_pass`, `ansible_password` |
+| Private key | `onigirazu_ssh_private_key_file`, `ansible_ssh_private_key_file`, `ansible_private_key_file` |
+| Sudo password | `onigirazu_become_password`, `ansible_sudo_pass`, `ansible_become_pass`, `ansible_become_password` |
+
+On an INI host line, `deploy@app:2222` sets the user with the priority of
+`onigirazu_user` and the port with the priority of `ansible_port`.
+If you give several names with `-e`, the same order applies among them.
 
 `apply -u USER` and `--private-key FILE` (`run -u`/`-k`) override user and key for every host.
 As in Ansible, these variables given with `-e` override the inventory for every host

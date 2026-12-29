@@ -160,6 +160,7 @@ func (msl *MultiSourceLoader) applyVarsFiles() {
 		}
 		for k, v := range vars {
 			host.Vars[k] = v
+			delete(host.ConnectionSecrets, k)
 			if msl.trackSources {
 				source := msl.varsSources.Hosts[name][k]
 				recordSource(msl.sources.Hosts, name, k, source)

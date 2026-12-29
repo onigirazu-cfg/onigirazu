@@ -66,11 +66,11 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 		secret bool
 		names  []string
 	}{
-		{&host.Address, false, []string{"onigirazu_host", "ansible_host"}},
-		{&host.User, false, []string{"onigirazu_user", "ansible_user", "ansible_ssh_user"}},
-		{&host.Password, true, []string{"onigirazu_password", "ansible_password", "ansible_ssh_pass"}},
-		{&host.KeyFile, false, []string{"onigirazu_ssh_private_key_file", "ansible_ssh_private_key_file", "ansible_private_key_file"}},
-		{&host.BecomePassword, true, []string{"onigirazu_become_password", "ansible_become_password", "ansible_become_pass", "ansible_sudo_pass"}},
+		{&host.Address, false, inventory.ConnectionNames["ansible_host"]},
+		{&host.User, false, inventory.ConnectionNames["ansible_user"]},
+		{&host.Password, true, inventory.ConnectionNames["ansible_password"]},
+		{&host.KeyFile, false, inventory.ConnectionNames["ansible_ssh_private_key_file"]},
+		{&host.BecomePassword, true, inventory.ConnectionNames["ansible_become_password"]},
 	}
 	for _, field := range fields {
 		value, name, present, err := resolve(field.secret, field.names...)
@@ -89,7 +89,7 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 			}
 		}
 	}
-	value, name, present, err := resolve(false, "onigirazu_port", "ansible_port", "ansible_ssh_port")
+	value, name, present, err := resolve(false, inventory.ConnectionNames["ansible_port"]...)
 	if err != nil {
 		return host, err
 	}

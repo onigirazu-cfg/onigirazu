@@ -157,8 +157,12 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 				if labels == nil {
 					labels = make(map[string]string)
 				}
-				for setting := range entry.HostLine {
-					for _, name := range connectionNames[setting] {
+				for alias := range entry.HostLine {
+					setting, rank := types.ConnectionSetting(alias)
+					if rank < 0 {
+						continue
+					}
+					for _, name := range ConnectionNames[setting][rank:] {
 						if labels[name] == "" {
 							labels[name] = sources.hostLines[hostName]
 						}
