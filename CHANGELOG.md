@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Security:** a password written on an INI host line as `ansible_ssh_pass` or `ansible_sudo_pass` is used for the connection only, like `ansible_password`. It was an ordinary variable before, so debug logs, tasks and `onigirazu inventory --list --json` could show it. JSON listings leave out passwords under all their names, also those set for a group.
+- **Check inventories with passwords in two places:** a password in a `host_vars` file replaces the one written for the host in a YAML inventory, as in Ansible; the inventory's password was used before.
 - **Check INI inventories:** the address, user, port, key file and passwords on a host line win over the variables of the host's groups, as in Ansible and as in YAML inventories; `host_vars` files still win over the line. What follows ` #` on a host line is a comment. A group's `ansible_user` or `ansible_port` was used instead.
 - A host with different entries in several groups gives the same result on every run for `hosts: all`, for name patterns and in inventory listings.
 - The execution summary marks a task whose failure was handled by `ignore_errors` or a `rescue` section with `!` and shows how many of its results failed (loop items count one by one, as in `[success/total]`), for example `(100% success, 1 failure caught)`; a rescue that fails in turn shows on its own task lines. Before, such a task looked like a clean success. The verbose view adds a `Caught` count, and the cached task result an `ignored` field. Runs cached by older versions show the marker only when a host's last result for the task was such a failure.

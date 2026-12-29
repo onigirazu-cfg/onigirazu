@@ -959,6 +959,24 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 				host.BecomePassword = value
 				setOwn("ansible_become_password", value)
 				logger.Redact(value)
+			case "ansible_ssh_pass", "ansible_sudo_pass":
+				logger.Redact(value)
+				if strings.Contains(value, "{{") || strings.Contains(value, "{%") {
+					host.Vars[key] = value // rendered with the other variables
+					continue
+				}
+				if key == "ansible_ssh_pass" {
+					host.Password = value
+					setOwn("ansible_password", value)
+				} else {
+					host.BecomePassword = value
+					setOwn("ansible_become_password", value)
+				}
+				// under its own name for templates of other connection settings
+				if host.ConnectionSecrets == nil {
+					host.ConnectionSecrets = make(map[string]interface{})
+				}
+				host.ConnectionSecrets[key] = value
 			default:
 				host.Vars[key] = value
 			}
