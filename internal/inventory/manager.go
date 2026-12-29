@@ -855,11 +855,14 @@ func redactPasswords(vars map[string]interface{}) {
 type hostLineSecret struct{ value interface{} }
 
 // competingHostLine is the part of the host line that has to be compared with
-// variables: without another definition the fields of the host decide.
+// variables or rendered: without that the fields of the host decide.
 func competingHostLine(host *types.Host, vars, secrets map[string]interface{}) map[string]interface{} {
 	line := maps.Clone(host.HostLine)
-	for alias := range host.HostLine {
+	for alias, value := range host.HostLine {
 		setting, _ := types.ConnectionSetting(alias)
+		if text := fmt.Sprint(value); strings.Contains(text, "{{") || strings.Contains(text, "{%") {
+			continue
+		}
 		if !slices.ContainsFunc(ConnectionNames[setting], func(name string) bool { return vars[name] != nil || secrets[name] != nil }) {
 			delete(line, alias)
 		}

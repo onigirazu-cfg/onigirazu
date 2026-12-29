@@ -1,0 +1,57 @@
+package engine
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/onigirazu-cfg/onigirazu/internal/template"
+)
+
+// Templates on an INI host line are rendered for the connection.
+func TestIniHostLineTemplates(t *testing.T) {
+	for name, groupVars := range map[string]string{
+		"alone":      "",
+		"over group": "ansible_user=group\nansible_host=192.0.2.9\nansible_port=2209\nansible_password=group-secret\nansible_private_key_file=/keys/group\nansible_become_password=group-become\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hosts.ini")
+			require.NoError(t, os.WriteFile(path, []byte(`[web]
+app ansible_user="{{ login }}" ansible_host="192.0.2.{{ n }}" ansible_port="22{{ n }}" ansible_password="{{ word }}-x" ansible_private_key_file="/keys/{{ login }}" ansible_become_password="{{ word }}-y" login=deploy n=17
+[web:vars]
+word=secret
+`+groupVars), 0o600))
+			log := logger.New(false)
+			p := parser.NewEnhancedParser(nil, log)
+			inv, err := p.ParseInventory(t.Context(), path)
+			require.NoError(t, err)
+			m := inventory.NewManager(p, log, nil)
+			require.NoError(t, m.SetInventory(inv))
+			hosts, err := m.GetHosts("web")
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			e, _, _, _, _, _ := createTestEngine()
+			e.templateEngine = template.NewEngine()
+			got, err := e.resolveConnection(t.Context(), hosts[0], nil)
+			require.NoError(t, err)
+			for _, h := range []struct{ user, address, password, key, become string }{
+				{hosts[0].User, hosts[0].Address, hosts[0].Password, hosts[0].KeyFile, hosts[0].BecomePassword},
+				{got.User, got.Address, got.Password, got.KeyFile, got.BecomePassword},
+			} {
+				require.Equal(t, "deploy", h.user)
+				require.Equal(t, "192.0.2.17", h.address)
+				require.Equal(t, "secret-x", h.password)
+				require.Equal(t, "/keys/deploy", h.key)
+				require.Equal(t, "secret-y", h.become)
+			}
+			require.Equal(t, 2217, got.Port)
+			require.NotContains(t, hosts[0].Vars, "ansible_password")
+			require.NotContains(t, hosts[0].Vars, "ansible_become_password")
+		})
+	}
+}
