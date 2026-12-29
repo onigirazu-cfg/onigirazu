@@ -38,7 +38,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
-    runs-on: [self-hosted, vsphere-e2e]
+    runs-on: vsphere-e2e-new
     timeout-minutes: 120
     concurrency:
       group: e2e-windows-${{ github.ref }}

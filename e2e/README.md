@@ -5,7 +5,7 @@ Runs every case in `cases/` on disposable vSphere VMs cloned from the current
 
 - Workflow `E2E`: on pull requests from branches of this repository (not forks,
   not Dependabot), by hand (optionally a subset of cases, or keep the VMs) and
-  nightly at 05:00 UTC (all cases); only on self-hosted runners labelled `vsphere-e2e`.
+  nightly at 05:00 UTC (all cases); only on self-hosted runners labelled `vsphere-e2e-new`.
   A new push to a pull request cancels its running e2e.
 - A pull request runs only the cases its changes need (`select-cases.sh`): docs,
   packaging and unit tests need none; `internal/modules/<name>.go` needs the cases
