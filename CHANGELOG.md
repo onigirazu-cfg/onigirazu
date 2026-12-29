@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check INI inventories:** a host written in several groups of a file is one host with the settings of all its lines, as in Ansible; a later line wins. A run for `[db]` with a bare `app` used the host name instead of the address, user, port and password that `[web]` or `[all]` gives for `app`. Different settings of one host in different groups no longer stay apart.
+- A host variable set in several inventory files has the value of the last file in every group of the host. Some groups kept the value of an earlier file.
 - `command` and `shell` now resolve `creates` and `removes` relative to `chdir` and accept glob patterns, including in check mode. A relative path or glob may now skip a command that used to run. Dangling symlinks count as existing paths. `chdir` follows symlinks before `..`, so `pwd` shows the real directory.
 - If `chdir` fails, the task stops before any part of a shell script runs. A failed path check now fails the task. An unterminated quote in `command` fails the task even if a guard would skip it.
 - `--check` no longer fails on a `command` or `shell` task whose `changed_when` or `failed_when` reads its output. Such a task is skipped in check mode; as in Ansible, the conditions of a skipped task are not evaluated, and its registered result has empty `stdout` and `stderr` and `rc: 0` for later tasks.
