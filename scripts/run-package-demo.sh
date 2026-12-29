@@ -1,7 +1,10 @@
 #!/bin/bash
 
 # Script for running enhanced package management system demonstration
-# Host: server.example.com, User: deploy
+# Usage: scripts/run-package-demo.sh server.example.com deploy
+
+TARGET_HOST="${1:?usage: $0 host user}"
+TARGET_USER="${2:?usage: $0 host user}"
 
 set -e
 
@@ -37,27 +40,27 @@ fi
 
 log "🚀 Starting Enhanced Package Management Demo"
 echo "=============================================="
-echo "Target Host: server.example.com"
-echo "User: deploy"
+echo "Target Host: $TARGET_HOST"
+echo "User: $TARGET_USER"
 echo "Demo Type: Enhanced Package Management with Go Concurrency"
 echo ""
 
 # Check host availability
 log "🔍 Checking host connectivity..."
-if ping -c 1 server.example.com >/dev/null 2>&1; then
-    success "Host server.example.com is reachable"
+if ping -c 1 "$TARGET_HOST" >/dev/null 2>&1; then
+    success "Host $TARGET_HOST is reachable"
 else
-    warning "Host server.example.com is not reachable via ping (this might be normal if ICMP is blocked)"
+    warning "Host $TARGET_HOST is not reachable via ping (this might be normal if ICMP is blocked)"
 fi
 
 # Check SSH availability
 log "🔐 Testing SSH connectivity..."
-if timeout 10 ssh -o ConnectTimeout=5 -o BatchMode=yes deploy@server.example.com exit 2>/dev/null; then
-    success "SSH connection to deploy@server.example.com successful"
+if timeout 10 ssh -o ConnectTimeout=5 -o BatchMode=yes "$TARGET_USER@$TARGET_HOST" exit 2>/dev/null; then
+    success "SSH connection to $TARGET_USER@$TARGET_HOST successful"
 else
     warning "SSH connection test failed. Please ensure:"
     echo "  - SSH key is properly configured"
-    echo "  - User 'deploy' exists on server.example.com"
+    echo "  - User '$TARGET_USER' exists on $TARGET_HOST"
     echo "  - SSH service is running on port 22"
     echo ""
     read -p "Continue anyway? (y/N): " -n 1 -r
