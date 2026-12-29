@@ -8,7 +8,8 @@
 #   TF_VAR_vsphere_server TF_VAR_vsphere_user TF_VAR_vsphere_password
 #   TF_VAR_datacenter TF_VAR_cluster TF_VAR_host TF_VAR_datastore
 #   TF_VAR_network TF_VAR_folder TF_VAR_library
-# Optional: E2E_IMAGES (default "u2404=ubuntu-24.04 u2604=ubuntu-26.04"),
+# Optional: TF_VAR_resource_pool (default the cluster's root pool),
+#   E2E_IMAGES (default "u2404=ubuntu-24.04 u2604=ubuntu-26.04"),
 #   E2E_BASE=1 (clone the e2e base templates of image/build.sh when current),
 #   E2E_CASES (case directory names, default all), RUN_ID, RUN_URL, KEEP_VMS=1,
 #   E2E_SHARD=i/n (the i-th of n shards balanced by case-seconds.tsv, on own VMs)
@@ -152,7 +153,7 @@ diagnose_permissions() {
   done
   name="tmp-e2e-onigirazu-$RUN_ID-diag"
   govc vm.clone -vm "$tpl" -on=false -folder "/$TF_VAR_datacenter/vm/$TF_VAR_folder" \
-    -pool "/$TF_VAR_datacenter/host/$TF_VAR_cluster/Resources" -host "$TF_VAR_host" \
+    -pool "/$TF_VAR_datacenter/host/$TF_VAR_cluster/Resources${TF_VAR_resource_pool:+/$TF_VAR_resource_pool}" -host "$TF_VAR_host" \
     -ds "$TF_VAR_datastore" "$name" 2>&1 | tail -5 || true
   govc vm.destroy "/$TF_VAR_datacenter/vm/$TF_VAR_folder/$name" >/dev/null 2>&1 || true
 }

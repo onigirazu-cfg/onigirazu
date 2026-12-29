@@ -122,6 +122,7 @@ jobs:
           TF_VAR_vsphere_password: ${{ secrets.VSPHERE_PASSWORD }}
           TF_VAR_datacenter: ${{ secrets.E2E_DATACENTER }}
           TF_VAR_cluster: ${{ secrets.E2E_CLUSTER }}
+          TF_VAR_resource_pool: ${{ secrets.E2E_RESOURCE_POOL }}
           TF_VAR_host: ${{ secrets.E2E_HOST }}
           TF_VAR_datastore: ${{ secrets.E2E_DATASTORE }}
           TF_VAR_network: ${{ secrets.E2E_NETWORK }}
@@ -153,6 +154,7 @@ jobs:
           TF_VAR_vsphere_password: ${{ secrets.VSPHERE_PASSWORD }}
           TF_VAR_datacenter: ${{ secrets.E2E_DATACENTER }}
           TF_VAR_cluster: ${{ secrets.E2E_CLUSTER }}
+          TF_VAR_resource_pool: ${{ secrets.E2E_RESOURCE_POOL }}
           TF_VAR_host: ${{ secrets.E2E_HOST }}
           TF_VAR_datastore: ${{ secrets.E2E_DATASTORE }}
           TF_VAR_network: ${{ secrets.E2E_NETWORK }}
@@ -201,6 +203,7 @@ jobs:
           E2E_DATACENTER: ${{ secrets.E2E_DATACENTER }}
           E2E_FOLDER: ${{ secrets.E2E_FOLDER }}
           E2E_CLUSTER: ${{ secrets.E2E_CLUSTER }}
+          E2E_RESOURCE_POOL: ${{ secrets.E2E_RESOURCE_POOL }}
           TTL_HOURS: ${{ inputs.purge_vms && '0' || '3' }}
           MIKROTIK_API_URL: ${{ secrets.MIKROTIK_API_URL }}
           MIKROTIK_API_USER: ${{ secrets.MIKROTIK_API_USER }}
@@ -217,6 +220,7 @@ jobs:
           TF_VAR_vsphere_password: ${{ secrets.VSPHERE_PASSWORD }}
           TF_VAR_datacenter: ${{ secrets.E2E_DATACENTER }}
           TF_VAR_cluster: ${{ secrets.E2E_CLUSTER }}
+          TF_VAR_resource_pool: ${{ secrets.E2E_RESOURCE_POOL }}
           TF_VAR_host: ${{ secrets.E2E_HOST }}
           TF_VAR_datastore: ${{ secrets.E2E_DATASTORE }}
           TF_VAR_network: ${{ secrets.E2E_NETWORK }}

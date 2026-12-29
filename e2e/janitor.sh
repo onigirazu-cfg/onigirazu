@@ -7,7 +7,7 @@
 # directories of killed runs on this runner.
 #
 # Environment: GOVC_URL GOVC_USERNAME GOVC_PASSWORD GOVC_INSECURE,
-#   E2E_DATACENTER, E2E_FOLDER; optional TTL_HOURS (default 3), DRY_RUN=1;
+#   E2E_DATACENTER, E2E_FOLDER, E2E_CLUSTER; optional E2E_RESOURCE_POOL, TTL_HOURS (default 3), DRY_RUN=1;
 #   MIKROTIK_API_* for the DHCP leases (dhcp-leases.sh)
 set -euo pipefail
 
@@ -68,7 +68,7 @@ echo "e2e VMs found: $found, deleted: $deleted"
 destroy_base() {
   local vm="$1" out
   if [ "$(govc vm.info -json "$vm" 2>/dev/null | jq -r '(.virtualMachines // .VirtualMachines // [])[0].config.template')" = true ]; then
-    out="$(govc vm.markasvm -pool "/$E2E_DATACENTER/host/$E2E_CLUSTER/Resources" "$vm" 2>&1)" \
+    out="$(govc vm.markasvm -pool "/$E2E_DATACENTER/host/$E2E_CLUSTER/Resources${E2E_RESOURCE_POOL:+/$E2E_RESOURCE_POOL}" "$vm" 2>&1)" \
       || { echo "       not removed: markasvm: ${out:-?} (VirtualMachine.Provisioning.MarkAsVM?)"; return 0; }
   fi
   out="$(govc vm.destroy "$vm" 2>&1)" || echo "       not removed: ${out:-?}"
