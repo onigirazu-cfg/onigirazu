@@ -75,7 +75,7 @@ func (m *DockerContainerModule) Execute(ctx context.Context, host types.Host, ar
 	}
 
 	// before anything is removed to be created again
-	if command, ok := args["command"].(string); ok && state != "absent" {
+	if command, ok := args["command"].(string); ok && (state == "present" || state == "started") {
 		if _, err := splitCommandLine(command); err != nil {
 			result.Success = false
 			result.Error = fmt.Sprintf("invalid command: %v", err)

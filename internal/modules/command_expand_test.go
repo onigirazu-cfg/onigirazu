@@ -93,4 +93,10 @@ func TestDockerContainerChecksCommandFirst(t *testing.T) {
 	require.ErrorContains(t, err, "invalid command")
 	assert.NotContains(t, err.Error(), "secret")
 	assert.NoFileExists(t, bin+"/called")
+	// other states do not use the command
+	_, err = NewDockerContainerModule().Execute(t.Context(), pathTestHost(), map[string]any{"name": "c", "state": "stopped", "command": `secret\`})
+	assert.FileExists(t, bin+"/called")
+	if err != nil {
+		assert.NotContains(t, err.Error(), "invalid command")
+	}
 }
