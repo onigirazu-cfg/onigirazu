@@ -71,3 +71,12 @@ func TestApplySSHConfigAfterEmptyArgsTemplate(t *testing.T) {
 		t.Fatalf("SSHArgs = %q, want config ProxyJump", host.SSHArgs)
 	}
 }
+
+func TestSSHConfigKeepsPortOfAnyName(t *testing.T) {
+	get := func(_, key string) string { return map[string]string{"HostName": "192.0.2.1", "Port": "2200"}[key] }
+	h := types.Host{Name: "app", Address: "app", Port: 22, Vars: map[string]interface{}{"ansible_ssh_port": 22}}
+	applySSHConfig(&h, get)
+	if h.Port != 22 {
+		t.Errorf("ansible_ssh_port lost to the ssh config: %d", h.Port)
+	}
+}

@@ -3,7 +3,6 @@ package inventory
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -159,7 +158,6 @@ func (msl *MultiSourceLoader) applyVarsFiles() {
 		if host.Vars == nil {
 			host.Vars = make(map[string]interface{})
 		}
-		host.ConnectionSecrets = maps.Clone(host.ConnectionSecrets) // a cached inventory keeps its own
 		for k, v := range vars {
 			host.Vars[k] = v
 			delete(host.ConnectionSecrets, k)

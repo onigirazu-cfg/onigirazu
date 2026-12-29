@@ -344,7 +344,7 @@ func (msl *MultiSourceLoader) loadDynamicInventory(ctx context.Context, scriptPa
 	if cached, found := msl.cache.Get(ctx, cacheKey); found {
 		if inventory, ok := cached.(*types.Inventory); ok {
 			msl.logger.Debug("Using cached dynamic inventory from %s", scriptPath)
-			msl.mergeInventorySource(inventory, scriptPath)
+			msl.mergeInventorySource(cloneInventory(inventory), scriptPath)
 			return nil
 		}
 	}
@@ -356,12 +356,47 @@ func (msl *MultiSourceLoader) loadDynamicInventory(ctx context.Context, scriptPa
 	}
 
 	// Cache the result with TTL
-	_ = msl.cache.SetWithTTL(ctx, cacheKey, inventory, msl.dynamicTTL)
+	_ = msl.cache.SetWithTTL(ctx, cacheKey, cloneInventory(inventory), msl.dynamicTTL)
 
 	// Merge the loaded inventory
 	msl.mergeInventorySource(inventory, scriptPath)
 
 	return nil
+}
+
+// cloneInventory keeps a cached inventory apart from the merged one, which
+// takes the variables of host_vars and of later sources.
+func cloneInventory(inv *types.Inventory) *types.Inventory {
+	out := *inv
+	hostCopy := func(h types.Host) types.Host {
+		h.Vars, h.ConnectionSecrets, h.HostLine = maps.Clone(h.Vars), maps.Clone(h.ConnectionSecrets), maps.Clone(h.HostLine)
+		return h
+	}
+	out.Hosts = slices.Clone(inv.Hosts)
+	for i := range out.Hosts {
+		out.Hosts[i] = hostCopy(out.Hosts[i])
+	}
+	copies := make(map[*types.Host]*types.Host) // groups may share an entry
+	out.Groups = maps.Clone(inv.Groups)
+	for name, group := range inv.Groups {
+		if group == nil {
+			continue
+		}
+		g := *group
+		g.Vars, g.Hosts, g.Children = maps.Clone(group.Vars), maps.Clone(group.Hosts), slices.Clone(group.Children)
+		for key, h := range g.Hosts {
+			if h == nil {
+				continue
+			}
+			if copies[h] == nil {
+				c := hostCopy(*h)
+				copies[h] = &c
+			}
+			g.Hosts[key] = copies[h]
+		}
+		out.Groups[name] = &g
+	}
+	return &out
 }
 
 // executeDynamicInventoryScript executes a dynamic inventory script and parses its JSON output

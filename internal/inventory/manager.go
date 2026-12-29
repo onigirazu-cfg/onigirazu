@@ -871,6 +871,9 @@ func competingHostLine(host *types.Host, vars, secrets map[string]interface{}) m
 func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]interface{} {
 	vars := make(map[string]interface{})
 	login, byLogin := host.HostLine[types.LoginInName]
+	if _, named := groupVar(host.Vars, ConnectionNames["ansible_user"]...); named {
+		byLogin = false
+	}
 	for setting, names := range ConnectionNames {
 		// a name takes the line's value for it or for the nearest stronger one
 		alias, value := "", interface{}(nil)

@@ -33,15 +33,20 @@ func TestConnectionNamesOfOneHost(t *testing.T) {
 			types.Host{Address: "app", User: "ops", Port: 22}, nil},
 		{"weaker name on the line", map[string]string{"a.ini": "[web]\napp ansible_ssh_user=primary ansible_user=backup\n[web:vars]\nansible_user=group\n"},
 			types.Host{Address: "app", User: "primary", Port: 22}, map[string]any{"ansible_user": "backup", "ansible_ssh_user": "primary"}},
+		{"login in host_vars", map[string]string{"a.ini": "[web]\ndeploy@app\n[web:vars]\nansible_user=group\n", "host_vars/app.yml": "ansible_user: ops\n"},
+			types.Host{Address: "app", User: "ops", Port: 22}, nil},
+		{"stronger group login over host_vars", map[string]string{"a.ini": "[web]\ndeploy@app\n[web:vars]\nansible_ssh_user=group\n", "host_vars/app.yml": "ansible_user: ops\n"},
+			types.Host{Address: "app", User: "group", Port: 22}, nil},
 		{"password in a later file", map[string]string{"a.yml": yaml("web", "original"), "b.yml": yaml("db", "rotated")},
 			types.Host{Address: "app", Password: "rotated"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, text := range tc.files {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600))
 			}
-			paths, err := filepath.Glob(filepath.Join(dir, "*"))
+			paths, err := filepath.Glob(filepath.Join(dir, "*.*"))
 			require.NoError(t, err)
 			log := logger.New(false)
 			p := parser.NewEnhancedParser(nil, log)

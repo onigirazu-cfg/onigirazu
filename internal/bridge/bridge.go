@@ -268,34 +268,30 @@ func lastLines(s string, n int) string {
 // its ansible_* variables, then address, port, user, key and passwords
 func Inventory(host types.Host) map[string]interface{} {
 	vars := map[string]interface{}{}
-	for k, v := range host.Vars {
-		// A stale alias could override the resolved field in Ansible.
-		if setting, _ := types.ConnectionSetting(k); setting == "" && strings.HasPrefix(k, "ansible_") {
-			vars[k] = v
+	fields := map[string]interface{}{"ansible_host": host.Address, "ansible_port": host.Port, "ansible_user": host.User,
+		"ansible_ssh_private_key_file": host.KeyFile, "ansible_password": host.Password, "ansible_become_password": host.BecomePassword}
+	for setting, value := range fields {
+		if value != "" && value != 0 {
+			vars[setting] = value
 		}
+	}
+	for k, v := range host.Vars {
+		if !strings.HasPrefix(k, "ansible_") {
+			continue
+		}
+		// every name has the resolved value: Ansible may prefer another one
+		if setting, _ := types.ConnectionSetting(k); setting != "" {
+			v = vars[setting]
+			if v == nil {
+				continue
+			}
+		}
+		vars[k] = v
 	}
 	set := func(k string, v interface{}) {
 		if _, ok := vars[k]; !ok {
 			vars[k] = v
 		}
-	}
-	if host.Address != "" {
-		set("ansible_host", host.Address)
-	}
-	if host.Port > 0 {
-		set("ansible_port", host.Port)
-	}
-	if host.User != "" {
-		set("ansible_user", host.User)
-	}
-	if host.KeyFile != "" {
-		set("ansible_ssh_private_key_file", host.KeyFile)
-	}
-	if host.Password != "" {
-		set("ansible_password", host.Password)
-	}
-	if host.BecomePassword != "" {
-		set("ansible_become_password", host.BecomePassword)
 	}
 	if host.SSHArgs != "" {
 		set("ansible_ssh_common_args", host.SSHArgs)

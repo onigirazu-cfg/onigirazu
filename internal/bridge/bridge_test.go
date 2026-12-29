@@ -29,7 +29,7 @@ func TestAllowed(t *testing.T) {
 func TestInventory(t *testing.T) {
 	host := types.Host{Name: "web1", Address: "192.0.2.5", Port: 2222, User: "deploy", KeyFile: "/k",
 		Password: "p{{w}}", BecomePassword: "b", SSHArgs: "-J bastion",
-		Vars: map[string]interface{}{"ansible_user": "override", "ansible_ssh_user": "stale", "ansible_ssh_password": "stale", "app_port": 80, "ansible_winrm_transport": "ntlm"}}
+		Vars: map[string]interface{}{"ansible_user": "override", "ansible_ssh_user": "stale", "ansible_private_key_file": "stale", "ansible_ssh_password": "stale", "app_port": 80, "ansible_winrm_transport": "ntlm"}}
 	data, err := yaml.Marshal(Inventory(host))
 	if err != nil {
 		t.Fatal(err)
@@ -41,6 +41,9 @@ func TestInventory(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("inventory lacks %q:\n%s", want, out)
 		}
+	}
+	if !strings.Contains(out, `ansible_ssh_user: !unsafe "deploy"`) || !strings.Contains(out, `ansible_private_key_file: !unsafe "/k"`) {
+		t.Errorf("a name lacks the resolved value:\n%s", out)
 	}
 	if strings.Contains(out, "stale") {
 		t.Error("inventory retained a stale connection variable")
