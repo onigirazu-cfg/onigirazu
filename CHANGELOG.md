@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `command` and `shell` now resolve `creates` and `removes` relative to `chdir` and accept glob patterns, including in check mode. A relative path or glob may now skip a command that used to run. Dangling symlinks count as existing paths.
+- `command` and `shell` now resolve `creates` and `removes` relative to `chdir` and accept glob patterns, including in check mode. A relative path or glob may now skip a command that used to run. Dangling symlinks count as existing paths. `chdir` follows symlinks before `..`, so `pwd` shows the real directory.
 - If `chdir` fails, the task stops before any part of a shell script runs. A failed path check now fails the task. An unterminated quote in `command` fails the task even if a guard would skip it.
 - `--check` no longer fails on a `command` or `shell` task whose `changed_when` or `failed_when` reads its output. Such a task is skipped in check mode; as in Ansible, the conditions of a skipped task are not evaluated, and its registered result has empty `stdout` and `stderr` and `rc: 0` for later tasks.
 - `command` and `shell` with `creates` or `removes` are no longer skipped by `--check`: the path is looked at and the task reports a change when the command would run, as in Ansible. When the guard holds, the result has `stdout`, `stderr` and `rc` in every run, so `changed_when` can read them.

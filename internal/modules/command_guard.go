@@ -19,7 +19,8 @@ func commandChdir(args map[string]interface{}) string {
 	if !strings.HasPrefix(dir, "/") {
 		dir = "./" + dir
 	}
-	return "cd " + shellQuote(dir)
+	// -P goes through links before "..", as Python's os.chdir does.
+	return "cd -P " + shellQuote(dir)
 }
 
 // hasCommandGuard tells whether creates or removes says when the command runs
@@ -32,17 +33,26 @@ func hasCommandGuard(args map[string]interface{}) bool {
 // where the guard predicts the change. The keys and the text in stdout are the
 // ones Ansible returns.
 func guardedCommand(ctx context.Context, exec *executor.CommandExecutor, args map[string]interface{}, result *types.TaskResult) bool {
-	reason, err := commandGuardHolds(ctx, exec, args)
+	command := getStringArg(args, "command", getStringArg(args, "cmd", ""))
+	reason, run, err := commandGuardHolds(ctx, exec, args)
 	if err != nil {
 		result.Success, result.Failed = false, true
 		result.Error = fmt.Sprintf("command could not run: %v", err)
+		// failed_when and later tasks read these also after a failure. Without
+		// an exit code rc is empty, as in Ansible: 0 would look like success.
+		result.Output = map[string]interface{}{
+			"cmd": command, "stdout": "", "stderr": strings.TrimRight(run.Stderr, "\r\n"), "rc": nil,
+		}
+		if run.RC != 0 {
+			result.Output["rc"] = run.RC
+		}
 		return true
 	}
 	if reason == "" && !inCheckMode(args) {
 		return false
 	}
 	output := map[string]interface{}{
-		"cmd": getStringArg(args, "command", getStringArg(args, "cmd", "")), "stdout": "", "stderr": "", "rc": 0,
+		"cmd": command, "stdout": "", "stderr": "", "rc": 0,
 		"msg": "command would have run if not in check mode",
 	}
 	if reason != "" {
@@ -53,17 +63,18 @@ func guardedCommand(ctx context.Context, exec *executor.CommandExecutor, args ma
 }
 
 // commandGuardHolds applies creates/removes: the command does not run when
-// what it creates is there, or what it removes is not. It returns the reason.
-func commandGuardHolds(ctx context.Context, exec *executor.CommandExecutor, args map[string]interface{}) (string, error) {
-	exists := func(path string) (bool, error) {
+// what it creates is there, or what it removes is not. It returns the reason,
+// and with an error what the lookup left behind.
+func commandGuardHolds(ctx context.Context, exec *executor.CommandExecutor, args map[string]interface{}) (string, executor.RunResult, error) {
+	exists := func(path string) (bool, executor.RunResult, error) {
 		pattern, matches := commandGuardPattern(path)
 		script := "export LC_ALL=C; "
 		if cd := commandChdir(args); cd != "" {
-			script += cd + " || { echo 'Unable to change directory before execution' >&2; exit 1; }; "
+			script += cd + " || { rc=$?; echo 'Unable to change directory before execution' >&2; exit $rc; }; "
 		}
 		// The first NUL separates login profile output from the path list.
 		script += `printf '\0'; for f in ` + pattern + `; do ` +
-			`if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done; exit 0`
+			`if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f" || exit 1; fi; done; exit 0`
 		run, err := exec.Run(ctx, shellJoin("sh", "-c", script))
 		_, paths, ok := strings.Cut(run.Stdout, "\x00")
 		if err == nil && run.RC != 0 {
@@ -76,30 +87,30 @@ func commandGuardHolds(ctx context.Context, exec *executor.CommandExecutor, args
 			if stderr := strings.TrimRight(run.Stderr, "\r\n"); stderr != "" {
 				err = fmt.Errorf("%w: %s", err, lastLines(stderr, 5))
 			}
-			return false, err
+			return false, run, err
 		}
 		for name := range strings.SplitSeq(paths, "\x00") {
 			if name != "" && matches(name) {
-				return true, nil
+				return true, run, nil
 			}
 		}
-		return false, nil
+		return false, run, nil
 	}
 	if path := getStringArg(args, "creates", ""); path != "" {
-		if there, err := exists(path); err != nil {
-			return "", err
+		if there, run, err := exists(path); err != nil {
+			return "", run, err
 		} else if there {
-			return path + " exists", nil
+			return path + " exists", run, nil
 		}
 	}
 	if path := getStringArg(args, "removes", ""); path != "" {
-		if there, err := exists(path); err != nil {
-			return "", err
+		if there, run, err := exists(path); err != nil {
+			return "", run, err
 		} else if !there {
-			return path + " does not exist", nil
+			return path + " does not exist", run, nil
 		}
 	}
-	return "", nil
+	return "", executor.RunResult{}, nil
 }
 
 // Let sh enumerate a superset. Its ? and bracket rules depend on the shell

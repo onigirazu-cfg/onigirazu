@@ -129,7 +129,7 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 	}
 	if cd := commandChdir(args); cd != "" {
 		// Stop the whole script, including commands after a semicolon or newline.
-		line = cd + " || exit 1; " + line
+		line = cd + " || exit $?; " + line
 	}
 
 	exec, err := executor.NewCommandExecutor(host)

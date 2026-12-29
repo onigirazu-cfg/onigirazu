@@ -75,6 +75,8 @@ func TestCommandGuardFailures(t *testing.T) {
 				require.True(t, res.Failed)
 				require.Contains(t, res.Error, "Unable to change directory before execution")
 				require.NotContains(t, res.Error, "does not exist")
+				require.Contains(t, res.Output["stderr"], "Unable to change directory")
+				require.NotEqual(t, 0, res.Output["rc"])
 			}
 		}
 		for _, cmd := range []string{"echo 'oops", "   "} {
@@ -141,9 +143,31 @@ func TestCommandGuardOutput(t *testing.T) {
 		if tc.failure != "" {
 			require.True(t, res.Failed)
 			require.Contains(t, res.Error, tc.failure)
+			require.NotEqual(t, 0, res.Output["rc"])
 		} else {
 			require.True(t, res.Success, res.Error)
 			require.False(t, res.Changed)
 		}
+	}
+}
+
+// .. after a link leaves the link's target, as os.chdir does
+func TestCommandChdirIsPhysical(t *testing.T) {
+	host := types.Host{Name: "example.com", Address: "192.0.2.1", Vars: map[string]interface{}{"onigirazu_connection": "local"}}
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "srv", "project"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "srv", "marker"), nil, 0o600))
+	require.NoError(t, os.Symlink("srv/project", filepath.Join(dir, "link")))
+	for _, m := range []types.Module{NewCommandModule(), NewShellModule()} {
+		res, err := m.Execute(t.Context(), host, map[string]interface{}{
+			"cmd": "touch ran", "chdir": dir + "/link/..", "creates": "marker",
+		})
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
+		require.False(t, res.Changed)
+
+		res, err = m.Execute(t.Context(), host, map[string]interface{}{"cmd": "ls marker", "chdir": dir + "/link/.."})
+		require.NoError(t, err)
+		require.True(t, res.Success, res.Error)
 	}
 }
