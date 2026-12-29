@@ -2,7 +2,10 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,7 +52,9 @@ func (m *CommandModuleFixed) Execute(ctx context.Context, host types.Host, args 
 		return result, nil
 	}
 
-	return runCommand(ctx, host, args, getBoolArg(args, "shell", false), result, startTime)
+	shell := getBoolArg(args, "shell", false)
+	expand := !shell && getBoolArg(args, "expand_argument_vars", true)
+	return runCommand(ctx, host, args, shell, expand, result, startTime)
 }
 
 func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
@@ -87,6 +92,11 @@ func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
 			return fmt.Errorf("argument 'shell' must be a boolean")
 		}
 	}
+	if expand, exists := args["expand_argument_vars"]; exists {
+		if _, ok := parseBool(expand); !ok {
+			return fmt.Errorf("argument 'expand_argument_vars' must be a boolean")
+		}
+	}
 
 	return nil
 }
@@ -95,9 +105,10 @@ func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
 // the module's environment argument and executable (shell only), and the
 // result carries stdout, stderr and rc as in Ansible. A non-zero exit code
 // fails the task; failed_when can still accept it.
-func runCommand(ctx context.Context, host types.Host, args map[string]interface{}, shell bool, result types.TaskResult, startTime time.Time) (types.TaskResult, error) {
+func runCommand(ctx context.Context, host types.Host, args map[string]interface{}, shell, expand bool, result types.TaskResult, startTime time.Time) (types.TaskResult, error) {
 	command := getStringArg(args, "command", getStringArg(args, "cmd", ""))
 	line := command
+	var words []string
 	if !shell {
 		// split like a shell would (quotes, backslashes), then quote each word:
 		// no shell syntax is interpreted
@@ -110,28 +121,11 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 			result.Duration = time.Since(startTime)
 			return result, nil
 		}
-		line = shellJoin(parts...)
+		words = parts
 	} else if executable := getStringArg(args, "executable", ""); executable != "" {
 		line = shellJoin(executable, "-c", command)
 	}
-	if env, ok := args["environment"].(map[string]interface{}); ok && len(env) > 0 {
-		keys := make([]string, 0, len(env))
-		for k := range env {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		words := []string{"env"}
-		for _, k := range keys {
-			words = append(words, k+"="+fmt.Sprint(env[k]))
-		}
-		// its own shell, so $VAR in the command sees the new value
-		line = shellJoin(append(words, "sh", "-c", line)...)
-	}
-	if cd := commandChdir(args); cd != "" {
-		// Stop the whole script, including commands after a semicolon or newline.
-		line = cd + " || exit $?; " + line
-	}
-
+	env, _ := args["environment"].(map[string]interface{})
 	exec, err := executor.NewCommandExecutor(host)
 	if err != nil {
 		result.Failed = true
@@ -148,6 +142,36 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 	if guardedCommand(ctx, exec, args, &result) {
 		result.Duration = time.Since(startTime)
 		return result, nil
+	}
+
+	if !shell {
+		if expand {
+			if err := expandCommandWords(ctx, host, env, words); err != nil {
+				result.Success, result.Failed = false, true
+				result.Error = fmt.Sprintf("command could not run: %v", err)
+				result.Output = map[string]interface{}{"cmd": command, "stdout": "", "stderr": "", "rc": nil}
+				result.Duration = time.Since(startTime)
+				return result, err
+			}
+		}
+		line = shellJoin(words...)
+	}
+	if len(env) > 0 {
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		withEnv := []string{"env"}
+		for _, k := range keys {
+			withEnv = append(withEnv, k+"="+fmt.Sprint(env[k]))
+		}
+		// its own shell, so $VAR in the command sees the new value
+		line = shellJoin(append(withEnv, "sh", "-c", line)...)
+	}
+	if cd := commandChdir(args); cd != "" {
+		// Stop the whole script, including commands after a semicolon or newline.
+		line = cd + " || exit $?; " + line
 	}
 
 	run, err := exec.Run(ctx, line)
@@ -182,6 +206,27 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 	return result, nil
 }
 
+// expandCommandWords expands ~ and variables in the words of a command, with
+// the task's environment and then the module's own, as Ansible does after the
+// split. The security policy sees the command that will run.
+func expandCommandWords(ctx context.Context, host types.Host, env map[string]interface{}, words []string) error {
+	if !slices.ContainsFunc(words, needsPathLookup) {
+		return nil
+	}
+	host.Environment = maps.Clone(host.Environment)
+	if host.Environment == nil {
+		host.Environment = map[string]string{}
+	}
+	for k, v := range env {
+		host.Environment[k] = fmt.Sprint(v)
+	}
+	if err := expandPaths(ctx, host, words); err != nil {
+		return err
+	}
+	args := map[string]interface{}{"command": strings.Join(words, " ")}
+	return checkExpanded(ctx, &types.Task{Module: "command", Args: args}, args)
+}
+
 // lastLines is the tail of a text, for error messages. It keeps whole lines and
 // does not mask them: failed_when and until read this message. Reports mask it
 // later, and a long line of a secret is recognized on its own.
@@ -193,92 +238,10 @@ func lastLines(text string, n int) string {
 	return strings.Join(lines, " | ")
 }
 
-// ShellModuleFixed executes shell commands with advanced features using remote executor
-type ShellModuleFixed struct {
-	BaseModule
-}
-
-func NewShellModuleFixed() *ShellModuleFixed {
-	return &ShellModuleFixed{
-		BaseModule: BaseModule{
-			name:        "shell",
-			description: "Executes shell commands with shell interpretation",
-		},
-	}
-}
-
-// NewShellModule creates a new shell module (compatibility wrapper)
-func NewShellModule() *ShellModuleFixed {
-	return NewShellModuleFixed()
-}
-
-func (m *ShellModuleFixed) GetDescription() string {
-	return "Executes shell commands with shell interpretation"
-}
-
-func (m *ShellModuleFixed) Validate(args map[string]interface{}) error {
-	// Support both 'command' and 'cmd' (Ansible compatibility)
-	command, hasCommand := args["command"]
-	cmd, hasCmd := args["cmd"]
-
-	if !hasCommand && !hasCmd {
-		return fmt.Errorf("command or cmd is required")
-	}
-
-	// Use cmd if command is not provided
-	if !hasCommand && hasCmd {
-		args["command"] = cmd
-		command = cmd
-	}
-
-	if _, ok := command.(string); !ok {
-		return fmt.Errorf("command must be a string")
-	}
-
-	// Validate chdir if provided
-	if chdir, ok := args["chdir"]; ok {
-		if _, ok := chdir.(string); !ok {
-			return fmt.Errorf("chdir must be a string")
-		}
-	}
-
-	// Validate environment if provided
-	if env, ok := args["environment"]; ok {
-		switch envVal := env.(type) {
-		case map[string]interface{}:
-			// Validate that all values are strings
-			for key, value := range envVal {
-				if _, ok := value.(string); !ok {
-					return fmt.Errorf("environment variable %s must be a string", key)
-				}
-			}
-		default:
-			return fmt.Errorf("environment must be a map of string to string")
-		}
-	}
-
-	return nil
-}
-
-func (m *ShellModuleFixed) Execute(ctx context.Context, host types.Host, args map[string]interface{}) (types.TaskResult, error) {
-	startTime := time.Now()
-	result := types.TaskResult{
-		Success: false,
-		Changed: false,
-		Output:  make(map[string]interface{}),
-	}
-
-	return runCommand(ctx, host, args, true, result, startTime)
-}
-
-func (m *ShellModuleFixed) IsIdempotent() bool {
-	// Shell commands are generally not idempotent
-	return false
-}
-
-// splitCommandLine splits a command line into words the way a POSIX shell
-// does for quoting: single quotes are literal, double quotes allow backslash
-// escapes of " \ $ `, and a backslash outside quotes escapes the next char.
+// splitCommandLine splits a command line into words as Python's shlex.split
+// does, which Ansible uses: single quotes are literal, a backslash in double
+// quotes escapes only " and itself (a shell would also take $ and `), and
+// outside quotes it escapes the next char.
 // Operators such as > or | stay ordinary words (use shell: true for those).
 func splitCommandLine(line string) ([]string, error) {
 	var words []string
@@ -304,7 +267,7 @@ func splitCommandLine(line string) ([]string, error) {
 			switch {
 			case c == '"':
 				quote = none
-			case c == '\\' && i+1 < len(runes) && strings.ContainsRune("\"\\$`", runes[i+1]):
+			case c == '\\' && i+1 < len(runes) && strings.ContainsRune("\"\\", runes[i+1]):
 				i++
 				cur.WriteRune(runes[i])
 			default:
@@ -326,6 +289,8 @@ func splitCommandLine(line string) ([]string, error) {
 				i++
 				cur.WriteRune(runes[i])
 				inWord = true
+			case c == '\\':
+				return nil, errors.New("nothing follows the last backslash of the command")
 			default:
 				cur.WriteRune(c)
 				inWord = true
@@ -333,7 +298,7 @@ func splitCommandLine(line string) ([]string, error) {
 		}
 	}
 	if quote != none {
-		return nil, fmt.Errorf("unterminated quote in command: %s", line)
+		return nil, errors.New("unterminated quote in the command")
 	}
 	if inWord {
 		words = append(words, cur.String())

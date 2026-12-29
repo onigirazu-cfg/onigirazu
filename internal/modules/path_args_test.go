@@ -32,7 +32,7 @@ func TestExpandPath(t *testing.T) {
 	for path, want := range map[string]string{
 		"~": "/home/t", "~/": "/home/t/", "~t": "/home/t", "~root/x": "/root/x", "~nosuch/x": "~nosuch/x",
 		"$A/k": "$HOME/z/k", "$B/k": "/home/t/k", "${C}/k": "a b;$(id)/k", "$D/k": "/k", "~$U/k": "/home/t/k", "~${U}": "/home/t",
-		"${X-Y}/k": "${X-Y}/k", "$UID/k": "$UID/k", "$1/k": "$1/k", "$$": "$$", "${HOME": "${HOME", `\$HOME/k`: `\/home/t/k`,
+		"${X-Y}/k": "${X-Y}/k", "$UID/k": "$UID/k", "$1/k": "$1/k", "$$": "$$", "${HOME": "${HOME", "$U/${a/$U": "t/${a/$U", `\$HOME/k`: `\/home/t/k`,
 		"x/~/$U": "x/~/t", "~/$U": "/home/t/t", "$NL/k": "q\n/k", "~/a/../b": "/home/t/a/../b", "~+/k": "~+/k", "~;id/k": "~;id/k",
 	} {
 		assert.Equal(t, want, v.expandUser(v.expandVars(path)), path)

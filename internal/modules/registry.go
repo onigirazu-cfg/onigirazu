@@ -378,6 +378,7 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 // their effect is the default here
 var AcceptedArgs = map[string][]string{
 	"docker_container": {"comparisons"},
+	"shell":            {"shell"},
 	// rescuable (ansible-core 2.21): a failing included role is a task failure here already
 	"include_role": {"rescuable"}, "import_role": {"rescuable"},
 	// the deb822 fields are read by name from the table in deb822_repository.go

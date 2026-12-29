@@ -51,7 +51,7 @@ var pathArgs = map[string][]string{
 	"postgresql_db":  {"target"},
 }
 
-func needsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || strings.Contains(p, "$") }
+func needsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || pathVar.MatchString(p) }
 
 type pathCheckKey struct{}
 
@@ -144,10 +144,14 @@ func expandPathArgs(ctx context.Context, host types.Host, module string, args ma
 // Keys are $NAME and ~user. A nil value records a negative answer.
 type pathValues map[string]*string
 
-var pathVar = regexp.MustCompile(`\$(\w+|\{[^}]*\})`)
+// An unclosed ${ takes the rest of the value, which then stays as written.
+var pathVar = regexp.MustCompile(`\$(\w+|\{[^}]*\}?)`)
 var pathUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
 
 func varKey(token string) string {
+	if token[1] == '{' && !strings.HasSuffix(token, "}") {
+		return "$"
+	}
 	if token[1] == '{' {
 		return "$" + token[2:len(token)-1]
 	}
@@ -226,6 +230,10 @@ func expandPaths(ctx context.Context, h types.Host, paths []string) error {
 		}
 		values, lookup = c.values[key], c.lookup
 	}
+	// the task's own values are known, and a shell may reset some (PWD)
+	for k, v := range h.Environment {
+		values["$"+k] = &v
+	}
 	missing := map[string]bool{}
 	need := func(key string) {
 		if _, ok := values[key]; !ok {
@@ -281,7 +289,17 @@ func expandPaths(ctx context.Context, h types.Host, paths []string) error {
 
 // Keep printenv's final newline inside the substitution, then remove just
 // that newline. Positional parameters leave the environment untouched.
+// The task's PATH may lack the tools or have others under their names, so the
+// system's come first.
 const pathLookupScript = `
+tool() {
+ if [ -x "/usr/bin/$1" ]; then "/usr/bin/$@"
+ elif [ -x "/bin/$1" ]; then "/bin/$@"
+ else command "$@"
+ fi
+}
+printenv() { tool printenv "$@"; }
+id() { tool id "$@"; }
 variable() {
  set -- "$(printenv "$1"; printf '.%s' "$?")"
  case ${1##*.} in

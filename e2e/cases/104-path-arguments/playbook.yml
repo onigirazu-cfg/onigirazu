@@ -28,6 +28,19 @@ plays:
         register: dir
         changed_when: false
       - assert: {that: "dir.stdout == '/home/onigirazu-e2e-path/app'"}
+      # the words of command itself, also inside quotes; its result keeps cmd
+      - command: printf '%s|' ~/app "$E2E_APP" '$HOME' $E2E_UNKNOWN a~ $(id)
+        register: words
+        changed_when: false
+      - assert:
+          that:
+            - words.stdout == '/home/onigirazu-e2e-path/app|/home/onigirazu-e2e-path/app|/home/onigirazu-e2e-path|$E2E_UNKNOWN|a~|$(id)|'
+            - "'$E2E_APP' in words.cmd"
+      - command: echo ~ $HOME
+        args: {expand_argument_vars: false}
+        register: words
+        changed_when: false
+      - assert: {that: "words.stdout == '~ $HOME'"}
       # unknown names stay as written, and no shell reads the rest
       - stat: {path: "/tmp/$E2E_UNKNOWN/$(touch /tmp/onigirazu-e2e-injected)"}
         register: unknown
