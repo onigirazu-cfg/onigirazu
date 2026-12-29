@@ -484,6 +484,28 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 	}
 }
 
+// parentsFirst orders the groups so that each comes after its parents.
+func parentsFirst(groups map[string]*types.Group) []string {
+	var order []string
+	seen := make(map[string]bool)
+	var visit func(string)
+	visit = func(name string) {
+		if seen[name] || groups[name] == nil {
+			return
+		}
+		seen[name] = true
+		for _, child := range groups[name].Children {
+			visit(child)
+		}
+		order = append(order, name)
+	}
+	for _, name := range slices.Backward(slices.Sorted(maps.Keys(groups))) {
+		visit(name)
+	}
+	slices.Reverse(order)
+	return order
+}
+
 // replaceHostVars puts the variables of a later source into the entries that
 // earlier sources gave the host in their groups, where they have another value.
 // With onlyINI it leaves out the entries that do not come from an INI file.
@@ -493,9 +515,12 @@ func (msl *MultiSourceLoader) replaceHostVars(name string, host *types.Host, onl
 	}
 	for _, group := range msl.groupMap {
 		entry := group.Hosts[name]
+		if entry == nil || onlyINI && entry.HostLine == nil {
+			continue
+		}
 		// INI names of IPv6 hosts are cut at the first colon: this may be
 		// another machine
-		if entry == nil || onlyINI && entry.HostLine == nil || strings.Contains(host.Address, ":") && entry.Address != host.Address {
+		if entry.Address != host.Address && (strings.HasPrefix(host.Address, name+":") || strings.HasPrefix(entry.Address, name+":")) {
 			continue
 		}
 		for k, v := range host.Vars {
@@ -573,7 +598,7 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 
 	// Native formats may define a host only inside its groups. Such definitions
 	// stay apart from each other, but an INI host has one for all its groups.
-	for _, groupName := range slices.Sorted(maps.Keys(inv.Groups)) {
+	for _, groupName := range parentsFirst(inv.Groups) {
 		for name, host := range inv.Groups[groupName].Hosts {
 			if host != nil {
 				msl.replaceHostVars(name, host, true)

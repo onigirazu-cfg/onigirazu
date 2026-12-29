@@ -64,6 +64,8 @@ Every task accepts these keywords next to its module:
 A templated `become` (for example, `become: "{{ use_sudo }}"`) is rendered per host with the task's variables and interpreted as a boolean.
 
 A registered result that has `stdout`/`stderr` also gets `stdout_lines`/`stderr_lines`.
+A `command` or `shell` task without `creates` or `removes` is skipped in check mode and registers empty `stdout` and `stderr` and `rc: 0`,
+although nothing ran; `changed_when` and `failed_when` are not evaluated for a skipped task.
 
 ### Task environment
 
@@ -144,7 +146,8 @@ file, copy, template, lineinfile, blockinfile, replace, ini_file, config, apt, y
 service, systemd, user, group, cron, sysctl, mount, timezone, hostname, get_url, git, unarchive, ufw,
 docker_container, docker_image, podman.
 
-Every other module (command, shell, script, fetch, archive, reboot, uri, firewall, authorized_key, pause,
+`command` and `shell` with `creates` or `removes` look at that path and report whether the command would run.
+Every other module (`command` and `shell` without them, script, fetch, archive, reboot, uri, firewall, authorized_key, pause,
 docker_compose and the database modules) is skipped.
 
 ## System Modules
@@ -163,10 +166,12 @@ Run a command without a shell: pipes, redirections and variables such as `$HOME`
 |-----------|------|---------|-------------|
 | `cmd` | string | - | Command to run (required; free form in the short form; `command` is an alias) |
 | `chdir` | string | - | Change into this directory first |
-| `creates` | string | - | Skip when this path exists |
-| `removes` | string | - | Skip when this path does not exist |
+| `creates` | string | - | Skip when a path or glob pattern matches (relative to `chdir`) |
+| `removes` | string | - | Skip when a path or glob pattern has no match (relative to `chdir`) |
 | `environment` | dict | - | Extra environment variables (the task keyword `environment` works too) |
 | `shell` | boolean | `false` | Run through the shell, as the `shell` module does |
+
+If `command` or `shell` cannot enter `chdir`, the task fails before any command runs. This also applies when checking `creates` or `removes` in check mode.
 
 A non-zero exit code fails the task; use `failed_when` or `ignore_errors` to accept it. The task always reports `changed`; use `changed_when: false` for read-only commands.
 
@@ -197,7 +202,7 @@ A non-zero exit code fails the task; use `failed_when` or `ignore_errors` to acc
 }
 ```
 
-A task skipped by `creates`/`removes` returns only `msg`.
+A task that `creates`/`removes` keeps from running returns `cmd`, `msg`, `stdout` (the reason), an empty `stderr` and `rc: 0`.
 
 ### shell
 
@@ -210,8 +215,8 @@ Run a command through `/bin/sh` (or `executable`). Same arguments, results and f
 | `cmd` | string | - | Shell command (required; free form in the short form; `command` is an alias) |
 | `chdir` | string | - | Working directory |
 | `executable` | string | - | Shell to run the command with, e.g. `/bin/bash` |
-| `creates` | string | - | Skip when this path exists |
-| `removes` | string | - | Skip when this path does not exist |
+| `creates` | string | - | Skip when a path or glob pattern matches (relative to `chdir`) |
+| `removes` | string | - | Skip when a path or glob pattern has no match (relative to `chdir`) |
 | `environment` | dict | - | Extra environment variables (string values) |
 
 #### Example

@@ -32,3 +32,15 @@ plays:
         changed_when: false
       - name: Record literal
         copy: {content: "{{ n.stdout }}\n", dest: /root/onigirazu-e2e-cr-literal}
+      - name: Skip when the file exists in chdir
+        command: touch /root/onigirazu-e2e-cr-relative
+        args: {chdir: /root/onigirazu-e2e-cr.guards, creates: ready.txt}
+        changed_when: false
+      - name: Skip when creates matches a file
+        shell: touch /root/onigirazu-e2e-cr-creates
+        args: {creates: "/root/onigirazu-e2e-cr.guards/*.txt"}
+        changed_when: false
+      - name: Skip when removes matches nothing
+        command: touch /root/onigirazu-e2e-cr-removes
+        args: {removes: "/root/onigirazu-e2e-cr.guards/*.missing"}
+        changed_when: false

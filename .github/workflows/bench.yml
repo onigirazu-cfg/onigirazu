@@ -41,6 +41,7 @@ jobs:
     env:
       GOVC_VERSION: v0.56.0
       ANSIBLE_CORE: '2.21.4'
+      ANSIBLE_PACKAGE: '14.4.0'
     steps:
       - uses: actions/checkout@v7
 
@@ -62,19 +63,17 @@ jobs:
           fi
           echo "$dir" >> "$GITHUB_PATH"
 
+      # The collections come with the ansible package from PyPI, so the run does
+      # not depend on Ansible Galaxy and always measures the same versions.
       - name: Install ansible-core and the collections
         run: |
           set -e
           python3 -m venv "$RUNNER_TEMP/ansible"
-          "$RUNNER_TEMP/ansible/bin/pip" install -q "ansible-core==$ANSIBLE_CORE"
-          export ANSIBLE_COLLECTIONS_PATH="$RUNNER_TEMP/collections"
-          for try in 1 2 3; do
-            "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install -p "$ANSIBLE_COLLECTIONS_PATH" \
-              community.general ansible.posix community.docker community.mysql community.postgresql >/dev/null && break
-            [ "$try" = 3 ] && exit 1
-            sleep 15
-          done
-          echo "ANSIBLE_COLLECTIONS_PATH=$ANSIBLE_COLLECTIONS_PATH" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/ansible/bin/pip" install -q "ansible-core==$ANSIBLE_CORE" "ansible==$ANSIBLE_PACKAGE"
+          # these copies win over collections installed on the runner itself
+          site="$("$RUNNER_TEMP/ansible/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          test -d "$site/ansible_collections/community/general"
+          echo "ANSIBLE_COLLECTIONS_PATH=$site" >> "$GITHUB_ENV"
           echo "ANSIBLE_PLAYBOOK=$RUNNER_TEMP/ansible/bin/ansible-playbook" >> "$GITHUB_ENV"
 
       - name: Run the benchmark

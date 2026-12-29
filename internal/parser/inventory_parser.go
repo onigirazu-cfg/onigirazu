@@ -946,16 +946,22 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 	port := 22
 	own := map[string]interface{}{}
 	quoted := false // the word is inside a quoted value
-	later := false  // the word is on a further line of the host
+	lineOf := 0     // the line of the host the word is on
+	setOn := map[string]int{}
+	// the value of an earlier line does not come back
+	replaceEarlier := func(name string) {
+		if setOn[name] < lineOf {
+			delete(own, name)
+		}
+		setOn[name] = lineOf
+	}
 	// quotes and templates are not read here: such a value does not replace the
 	// one of a group
 	setOwn := func(name, value string) {
 		if quoted || value == "" {
 			return
 		}
-		if later {
-			delete(own, name) // the value of an earlier line does not come back
-		}
+		replaceEarlier(name)
 		if !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
 			own[name] = value
 		}
@@ -992,12 +998,19 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 		HostLine: own,
 	}
 
-	all := [][]string{parts[1:]}
-	for _, more := range further {
-		all = append(all, laterIniHostWords(more)...)
+	type lineWords struct {
+		line  int
+		words []string
 	}
-	for n, words := range all { // quotes and comments end with their line
-		later = n > 0
+	all := []lineWords{{0, parts[1:]}}
+	for n, more := range further {
+		for _, words := range laterIniHostWords(more) {
+			all = append(all, lineWords{n + 1, words})
+		}
+	}
+	for _, part := range all { // quotes and comments end with their line
+		words := part.words
+		lineOf = part.line
 		for i := range words {
 			quoted = openQuote(words[:i])
 			if strings.HasPrefix(words[i], "#") && !quoted {
@@ -1007,12 +1020,10 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 				varParts := strings.SplitN(words[i], "=", 2)
 				key := strings.TrimSpace(varParts[0])
 				value := strings.TrimSpace(varParts[1])
-				// text in the quotes of a further line does not replace a setting
-				setting := strings.Replace(key, "onigirazu_", "ansible_", 1)
-				if setting == "ansible_become_pass" {
-					setting = "ansible_become_password"
-				}
-				if _, set := own[setting]; later && quoted && set {
+				// text in the quotes of a further line is not a setting
+				if lineOf > 0 && quoted && slices.ContainsFunc(words[i:], func(word string) bool {
+					return strings.ContainsAny(word, `'"`)
+				}) {
 					continue
 				}
 
@@ -1023,8 +1034,8 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 				case "ansible_port", "onigirazu_port":
 					if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 						host.Port = port
-						if later && !quoted {
-							delete(own, "ansible_port")
+						if !quoted {
+							replaceEarlier("ansible_port")
 						}
 						if _, err := strconv.Atoi(value); err == nil && port > 0 && !quoted {
 							own["ansible_port"] = port

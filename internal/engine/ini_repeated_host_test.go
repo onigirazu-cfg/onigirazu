@@ -29,6 +29,7 @@ func TestIniRepeatedHost(t *testing.T) {
 		{"open quote", "[web]\n" + full + " note=bob's\n[db]\napp ansible_user=ops # its owner\n", "192.0.2.1", "ops", "secret", 2201, "edge"},
 		{"quote in the user", "[web]\n" + full + "\n[db]\no'connor@app ansible_host=192.0.2.2\n[db:vars]\nansible_host=192.0.2.9\n", "192.0.2.2", "o'connor", "secret", 2201, "edge"},
 		{"setting inside a note", "[web]\n" + full + "\n[db]\napp note=\"check ansible_user=backup ansible_port=1 before\"\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
+		{"address inside a note", "[web]\n" + full + "\n[db]\napp note=\"use ansible_host=192.0.2.9 here\"\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
 		{"first line has them", "[web]\nops@app:2202 ansible_host=192.0.2.1\n[db]\napp ansible_password=secret\n", "192.0.2.1", "ops", "secret", 2202, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,6 +126,21 @@ func TestIniSourcesAndSingleLines(t *testing.T) {
 			{"a.ini", "[alpha]\n2001:db8::1 ansible_host=2001:db8::1 tier=one\n[beta]\n2001:db8::2 ansible_host=2001:db8::2 tier=two\n"},
 			{"b.ini", "[alpha]\n2001:db8::1 ansible_host=2001:db8::1 tier=three\n"},
 		}, "two", ""},
+		{"IPv4 host with the cut name of an IPv6 one", "beta", [][2]string{
+			{"a.ini", "[alpha]\n2001:db8::1 ansible_host=2001:db8::1 tier=one\n[beta]\n2001:db8::2 ansible_host=2001:db8::2 tier=two\n"},
+			{"b.ini", "[v4]\n2001 ansible_host=192.0.2.1 tier=three\n"},
+		}, "two", ""},
+		{"IPv6 address of a named host", "zulu", [][2]string{
+			{"a.ini", "[alpha]\napp tier=one\n[zulu]\napp\n"},
+			{"b.ini", "[middle]\napp ansible_host=2001:db8::1 tier=two\n"},
+		}, "two", ""},
+		{"native parent and child after INI", "target", [][2]string{
+			{"a.ini", "[seed]\napp tier=base\n[target]\napp\n"},
+			{"b.yml", "groups:\n  zulu:\n    children: [middle]\n    hosts:\n      app:\n        vars: {tier: parent}\n  middle:\n    hosts:\n      app:\n        vars: {tier: child}\n"},
+		}, "child", ""},
+		{"quoted user on a further line", "zulu", [][2]string{
+			{"a.ini", "[alpha]\napp\n[zulu]\ndeploy@app ansible_user=\"deploy\"\n[zulu:vars]\nansible_user=fallback\n"},
+		}, nil, "deploy"},
 		{"native YAML after INI", "zulu", [][2]string{
 			{"a.ini", "[alpha]\napp tier=production\n[zulu]\napp\n"},
 			{"b.yml", "groups:\n  middle:\n    hosts:\n      app:\n        vars: {tier: staging}\n"},

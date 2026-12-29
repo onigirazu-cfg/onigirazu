@@ -41,32 +41,15 @@ func (m *CommandModuleFixed) Execute(ctx context.Context, host types.Host, args 
 		Timestamp: startTime,
 	}
 
-	// Create executor for this specific host
-	exec, err := executor.NewCommandExecutor(host)
-	if err != nil {
-		result.Success = false
-		result.Error = fmt.Sprintf("failed to create executor: %v", err)
-		result.Duration = time.Since(startTime)
-		return result, nil
-	}
-	defer exec.Close()
-
 	// Validate arguments
 	if err := m.Validate(args); err != nil {
-		result.Success = false
+		result.Success, result.Failed = false, true
 		result.Error = err.Error()
 		result.Duration = time.Since(startTime)
 		return result, nil
 	}
 
-	if skip, msg := skipByCreatesRemoves(exec, args); skip {
-		result.Success = true
-		result.Output = map[string]interface{}{"msg": msg}
-		result.Duration = time.Since(startTime)
-		return result, nil
-	}
-
-	return runCommand(ctx, exec, args, getBoolArg(args, "shell", false), result, startTime)
+	return runCommand(ctx, host, args, getBoolArg(args, "shell", false), result, startTime)
 }
 
 func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
@@ -112,7 +95,7 @@ func (m *CommandModuleFixed) Validate(args map[string]interface{}) error {
 // the module's environment argument and executable (shell only), and the
 // result carries stdout, stderr and rc as in Ansible. A non-zero exit code
 // fails the task; failed_when can still accept it.
-func runCommand(ctx context.Context, exec *executor.CommandExecutor, args map[string]interface{}, shell bool, result types.TaskResult, startTime time.Time) (types.TaskResult, error) {
+func runCommand(ctx context.Context, host types.Host, args map[string]interface{}, shell bool, result types.TaskResult, startTime time.Time) (types.TaskResult, error) {
 	command := getStringArg(args, "command", getStringArg(args, "cmd", ""))
 	line := command
 	if !shell {
@@ -144,8 +127,27 @@ func runCommand(ctx context.Context, exec *executor.CommandExecutor, args map[st
 		// its own shell, so $VAR in the command sees the new value
 		line = shellJoin(append(words, "sh", "-c", line)...)
 	}
-	if chdir := getStringArg(args, "chdir", ""); chdir != "" {
-		line = "cd " + shellQuote(chdir) + " && " + line
+	if cd := commandChdir(args); cd != "" {
+		// Stop the whole script, including commands after a semicolon or newline.
+		line = cd + " || exit $?; " + line
+	}
+
+	exec, err := executor.NewCommandExecutor(host)
+	if err != nil {
+		result.Failed = true
+		err = fmt.Errorf("failed to create executor: %w", err)
+		result.Error = err.Error()
+		result.Duration = time.Since(startTime)
+		if result.Module == "command" {
+			return result, nil
+		}
+		return result, err
+	}
+	defer exec.Close()
+
+	if guardedCommand(ctx, exec, args, &result) {
+		result.Duration = time.Since(startTime)
+		return result, nil
 	}
 
 	run, err := exec.Run(ctx, line)
@@ -266,22 +268,7 @@ func (m *ShellModuleFixed) Execute(ctx context.Context, host types.Host, args ma
 		Output:  make(map[string]interface{}),
 	}
 
-	// Create executor for this specific host
-	exec, err := executor.NewCommandExecutor(host)
-	if err != nil {
-		result.Error = fmt.Sprintf("failed to create executor: %v", err)
-		result.Duration = time.Since(startTime)
-		return result, fmt.Errorf("failed to create executor: %v", err)
-	}
-	defer exec.Close()
-
-	if skip, msg := skipByCreatesRemoves(exec, args); skip {
-		result.Success = true
-		result.Output = map[string]interface{}{"msg": msg}
-		result.Duration = time.Since(startTime)
-		return result, nil
-	}
-	return runCommand(ctx, exec, args, true, result, startTime)
+	return runCommand(ctx, host, args, true, result, startTime)
 }
 
 func (m *ShellModuleFixed) IsIdempotent() bool {
@@ -352,20 +339,4 @@ func splitCommandLine(line string) ([]string, error) {
 		words = append(words, cur.String())
 	}
 	return words, nil
-}
-
-// skipByCreatesRemoves applies creates/removes: the command is skipped when
-// the creates path already exists or the removes path does not
-func skipByCreatesRemoves(exec *executor.CommandExecutor, args map[string]interface{}) (bool, string) {
-	exists := func(path string) bool {
-		_, err := exec.Execute("test -e " + shellQuote(path))
-		return err == nil
-	}
-	if path := getStringArg(args, "creates", ""); path != "" && exists(path) {
-		return true, fmt.Sprintf("skipped: %s exists", path)
-	}
-	if path := getStringArg(args, "removes", ""); path != "" && !exists(path) {
-		return true, fmt.Sprintf("skipped: %s does not exist", path)
-	}
-	return false, ""
 }
