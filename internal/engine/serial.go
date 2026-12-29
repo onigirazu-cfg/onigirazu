@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-func isTemplate(v interface{}) bool {
-	s, ok := v.(string)
-	return ok && strings.Contains(s, "{{")
-}
-
 // serialBatches splits total hosts into the batch sizes of a play's serial:
 // a number, a percentage ("30%") or a list of them whose last entry repeats
 // ([1, 5, "20%"]); no serial is one batch

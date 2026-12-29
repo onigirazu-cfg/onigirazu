@@ -118,6 +118,30 @@ func TestShouldRun_TagAlways(t *testing.T) {
 			expect:      true,
 		},
 		{
+			name:        "always yields to a skipped tag of its own",
+			skipTagsStr: "maint",
+			taskTags:    []string{"always", "maint"},
+			expect:      false,
+		},
+		{
+			name:        "always yields to skip tagged",
+			skipTagsStr: "tagged",
+			taskTags:    []string{"always"},
+			expect:      false,
+		},
+		{
+			name:        "always survives skip all",
+			skipTagsStr: "all",
+			taskTags:    []string{"always"},
+			expect:      true,
+		},
+		{
+			name:        "always and skip all,always",
+			skipTagsStr: "all,always",
+			taskTags:    []string{"always"},
+			expect:      false,
+		},
+		{
 			name:        "always and skip always",
 			skipTagsStr: "always",
 			taskTags:    []string{"always"},
@@ -171,7 +195,7 @@ func TestShouldRun_TagNever(t *testing.T) {
 			name:     "never with other tags",
 			tagsStr:  "setup",
 			taskTags: []string{"never", "setup"},
-			expect:   false,
+			expect:   true, // as in Ansible
 		},
 		{
 			name:     "never in untagged mode",
@@ -297,10 +321,10 @@ func TestShouldRun_ModeSpecific(t *testing.T) {
 			expect:   true,
 		},
 		{
-			name:     "never overrides everything",
+			name:     "never named explicitly",
 			tagsStr:  "never,setup",
 			taskTags: []string{"never"},
-			expect:   false,
+			expect:   true,
 		},
 	}
 
@@ -569,5 +593,29 @@ func TestComplexScenarios(t *testing.T) {
 					tt.taskTags, f.String(), result, tt.expect)
 			}
 		})
+	}
+}
+
+func TestSkipSpecialTags(t *testing.T) {
+	for _, tc := range []struct {
+		skip string
+		runs []bool // always+x, x, untagged (checked against ansible-core 2.21.4)
+	}{
+		{"all", []bool{true, false, false}},
+		{"all,x", []bool{true, false, false}},
+		{"x", []bool{false, false, true}},
+		{"all,always", []bool{false, false, false}},
+		{"tagged", []bool{false, false, true}},
+		{"untagged", []bool{true, true, false}},
+	} {
+		f, err := New("", tc.skip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, tags := range [][]string{{"always", "x"}, {"x"}, nil} {
+			if got := f.ShouldRun(tags); got != tc.runs[i] {
+				t.Errorf("--skip-tags %s with tags %v: got %v", tc.skip, tags, got)
+			}
+		}
 	}
 }

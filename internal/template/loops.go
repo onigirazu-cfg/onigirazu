@@ -29,7 +29,7 @@ const loopMark = "\x01"
 
 // expandLoops replaces every top-level for loop with a placeholder and
 // returns the rendered loops
-func (e *Engine) expandLoops(ctx context.Context, text string, variables map[string]interface{}) (string, []string, error) {
+func (e *blockRenderer) expandLoops(ctx context.Context, text string, variables map[string]interface{}) (string, []string, error) {
 	scan := controlText(text)
 	var loops []string
 	var out strings.Builder
@@ -42,7 +42,7 @@ func (e *Engine) expandLoops(ctx context.Context, text string, variables map[str
 		m := forTag.FindStringSubmatch(scan)
 		m[3] = text[loc[6]:loc[7]]
 		// trim_blocks: the newline after a block tag goes
-		trim := blockOptionsFrom(ctx).trim
+		trim := e.trim
 		bodyStart := loc[1]
 		if trim && bodyStart < len(text) && text[bodyStart] == '\n' {
 			bodyStart++
@@ -89,7 +89,7 @@ func matchEndfor(text string, from int) (int, int, error) {
 	}
 }
 
-func (e *Engine) renderLoop(ctx context.Context, name, valueName, source, body string, variables map[string]interface{}) (string, error) {
+func (e *blockRenderer) renderLoop(ctx context.Context, name, valueName, source, body string, variables map[string]interface{}) (string, error) {
 	pairs := false
 	if m := itemsCall.FindStringSubmatch(strings.TrimSpace(source)); m != nil && valueName != "" {
 		pairs = true
@@ -144,20 +144,13 @@ func (e *Engine) renderLoop(ctx context.Context, name, valueName, source, body s
 			"index": i + 1, "index0": i, "length": len(entries),
 			"first": i == 0, "last": i == len(entries)-1,
 		}
-		out, err := e.Render(ctx, body, vars)
+		out, err := e.renderBlocks(ctx, body, e.ExpressionVariables(vars))
 		if err != nil {
 			return "", err
 		}
 		b.WriteString(out)
 	}
 	return b.String(), nil
-}
-
-func restoreLoops(text string, loops []string) string {
-	for i, v := range loops {
-		text = strings.Replace(text, fmt.Sprintf("%s%d%s", loopMark, i, loopMark), v, 1)
-	}
-	return text
 }
 
 var goCondition = regexp.MustCompile(`\{%\s*(?:if|elif)\s+(?:(?:eq|ne|lt|gt|le|ge|and|or|not)\s+)?\.`)

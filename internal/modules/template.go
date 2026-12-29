@@ -211,7 +211,7 @@ func (m *TemplateModule) executeLocal(ctx context.Context, host types.Host, args
 			result.Output["backup_file"] = backupPath
 		}
 
-		if err := os.MkdirAll(filepath.Dir(dest), 0750); err != nil {
+		if err := createParents(ctx, host, args, filepath.Dir(dest), ""); err != nil {
 			result.Error = fmt.Sprintf("failed to create destination directory: %v", err)
 			result.Duration = time.Since(startTime)
 			return result, fmt.Errorf("%s", result.Error)
@@ -372,6 +372,12 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 			result.Error = err.Error()
 			result.Duration = time.Since(startTime)
 			return result, fmt.Errorf("%s", result.Error)
+		}
+		if !current.Exists {
+			if err := createParents(ctx, host, args, filepath.Dir(dest), ""); err != nil {
+				result.Error = err.Error()
+				return result, err
+			}
 		}
 		if err := installRemoteFile(ctx, host, args, client, dest, []byte(renderedContent), writeMode, current); err != nil {
 			result.Error = err.Error()

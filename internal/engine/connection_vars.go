@@ -9,10 +9,21 @@ import (
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
+	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
+
+// connectionTemplate reports whether a definition is rendered before the
+// connection. "{#" alone does not make a password a template: it must reach
+// the host as written.
+func connectionTemplate(name string, value interface{}) bool {
+	if s, ok := value.(string); ok && inventory.IsConnectionVar(name) && strings.Contains(name, "pass") {
+		return strings.Contains(s, "{{") || strings.Contains(s, "{%")
+	}
+	return hasTemplate(value)
+}
 
 // resolveConnection freezes a host's connection settings before the play connects.
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
@@ -43,7 +54,7 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 				}
 				return "", name, true, fmt.Errorf("host %s: %s: %w", host.Name, name, err)
 			}
-			if raw, cli := e.extraVars[name]; cli && !e.jobData[name] && hasTemplate(raw) {
+			if raw, cli := e.extraVars[name]; cli && !e.jobData[name] && connectionTemplate(name, raw) {
 				return strings.TrimSpace(fmt.Sprint(value)), name, true, nil
 			}
 			return fmt.Sprint(value), name, true, nil

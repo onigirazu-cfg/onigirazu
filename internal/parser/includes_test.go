@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/validator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -216,4 +217,21 @@ func TestIncludes_BecomeInheritance(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSkippedTemplateIncludes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "site.yml")
+	require.NoError(t, os.WriteFile(path, []byte(`- hosts: localhost
+  gather_facts: false
+  tasks:
+    - include_role: {name: "{{ rr }}"}
+      when: false
+    - include_tasks: "{{ inc }}.yml"
+      when: false
+`), 0600))
+	p := NewEnhancedParser(&mockTemplateEngine{}, &mockLogger{})
+	p.SetModuleSyntaxValidator(validator.NewModuleSyntaxValidator([]string{"include_role"}))
+	pb, err := p.ParsePlaybook(context.Background(), path)
+	require.NoError(t, err)
+	require.Len(t, pb.Plays[0].Tasks, 2)
 }

@@ -334,7 +334,7 @@ func (d *dispatcher) match(source string, event, headers map[string]interface{})
 }
 
 func (d *dispatcher) render(text string, vars map[string]interface{}) (string, error) {
-	if !strings.Contains(text, "{{") && !strings.Contains(text, "{%") {
+	if !expression.HasTemplate(text) {
 		return text, nil
 	}
 	return d.engine.Render(context.Background(), text, vars)
