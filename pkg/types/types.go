@@ -18,6 +18,9 @@ type InventoryNameOnly struct{}
 
 // Host represents a target host
 type Host struct {
+	// Kept: the group has this entry from an earlier inventory source and the
+	// later one does not list the host. Entries of the host in other groups win.
+	Kept                  bool   `yaml:"-" json:"-"`
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`

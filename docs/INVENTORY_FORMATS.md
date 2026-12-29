@@ -363,7 +363,8 @@ so they win). They override variables written in the inventory itself.
 
 - `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): sources are merged; for the same host or
   group the later source wins; a group has the hosts and children of all sources.
-  A host in any group other than `all` leaves `ungrouped`.
+  A host kept from an earlier source has its earlier settings in that group; its
+  entries in other groups win for `all` and for parent groups.
 - `-i inventory/`: every `.yml`, `.yaml`, `.json`, `.ini` and `.toml` file (alphabetically)
   and then every executable in the directory tree is loaded. Other files, hidden
   directories and `group_vars/`/`host_vars/` are skipped.

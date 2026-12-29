@@ -109,7 +109,9 @@ func (m *Manager) AddHostToGroup(hostName, group string, parents []string) error
 	for _, g := range m.inventory.Groups {
 		if h, ok := g.Hosts[hostName]; ok {
 			host = h
-			break
+			if !h.Kept {
+				break
+			}
 		}
 	}
 	if host == nil {

@@ -55,7 +55,7 @@ func TestMergeGroupMembership(t *testing.T) {
 				return
 			}
 			if tc.children {
-				assert.Equal(t, []string{"a", "b", "c"}, inv.Groups[tc.group].Children)
+				assert.Equal(t, []string{"b", "c", "a"}, inv.Groups[tc.group].Children)
 			}
 			require.Len(t, hosts, 2)
 			assert.ElementsMatch(t, []string{"app", "other"}, []string{hosts[0].Name, hosts[1].Name})
@@ -124,8 +124,6 @@ func TestMergeKeptHostConnection(t *testing.T) {
 	const first = "groups: {blue: {hosts: {app: {address: 192.0.2.1, user: first}}}}"
 	for _, tc := range []struct{ name, second, address, user string }{
 		{"not mentioned", "groups: {blue: {hosts: {other: {}}}}", "192.0.2.1", "first"},
-		{"mentioned", "groups: {blue: {hosts: {other: {}}}, green: {hosts: {app: {vars: {tier: edge}}}}}", "192.0.2.1", "first"},
-		{"moved", "groups: {blue: {hosts: {other: {}}}, green: {hosts: {app: {address: 192.0.2.2, user: second}}}}", "192.0.2.2", "second"},
 		{"listed again", "groups: {blue: {hosts: {app: {address: 192.0.2.3}}}}", "192.0.2.3", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,26 +159,56 @@ func TestMergeKeepsKeysOfOtherGroups(t *testing.T) {
 	}
 }
 
-// The entry that hosts: all already used stays in use.
-func TestMergeKeptHostFollowsRemainingEntry(t *testing.T) {
-	_, m, _ := loadMergedHosts(t, "yml",
-		"groups: {alpha: {hosts: {app: {user: old}}}, beta: {hosts: {app: {address: 192.0.2.1, user: used}}}}",
-		"groups: {alpha: {hosts: {other: {}}}, gamma: {hosts: {app: {user: later}}}}")
-	for group, user := range map[string]string{"alpha": "used", "beta": "used", "gamma": "later"} {
-		hosts, err := m.GetHosts(group)
-		require.NoError(t, err)
-		for _, h := range hosts {
-			if h.Name == "app" {
-				assert.Equal(t, user, h.User, group)
+// Where the later source or another group has an entry of the host, a kept one
+// changes nothing.
+func TestMergeKeptHostComesLast(t *testing.T) {
+	for _, tc := range []struct {
+		name, ext string
+		sources   []string
+		want      map[string]string // group: address
+	}{
+		{"moved", "yml", []string{"groups: {blue: {hosts: {app: {address: 192.0.2.1}}}}", "groups: {blue: {hosts: {other: {}}}, green: {hosts: {app: {address: 192.0.2.2}}}}"},
+			map[string]string{"blue": "192.0.2.1", "green": "192.0.2.2", "all": "192.0.2.2", "app": "192.0.2.2"}},
+		{"later update", "yml", []string{"groups: {alpha: {hosts: {app: {address: 192.0.2.1}}}, beta: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {alpha: {hosts: {other: {}}}}", "groups: {beta: {hosts: {app: {address: 192.0.2.3}}}}"},
+			map[string]string{"alpha": "192.0.2.1", "beta": "192.0.2.3", "all": "192.0.2.3"}},
+		{"variables", "yml", []string{"groups: {beta: {hosts: {app: {vars: {ansible_host: 192.0.2.1}}}}, gamma: {hosts: {app: {port: 2222}}}, zeta: {hosts: {app: {vars: {ansible_host: 192.0.2.2}}}}, zz: {hosts: {app: {vars: {ansible_host: 192.0.2.3}}}}}", "groups: {zz: {hosts: {}}}"},
+			map[string]string{"gamma": "192.0.2.2", "zz": "192.0.2.3"}},
+		{"children", "ini", []string{"[parent:children]\nalpha\n[alpha]\napp ansible_host=192.0.2.1\n", "[parent:children]\nbeta\n[beta]\napp ansible_host=192.0.2.2\n"},
+			map[string]string{"parent": "192.0.2.2"}},
+		{"parent", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: {address: 192.0.2.2}}}}"},
+			map[string]string{"parent": "192.0.2.2"}},
+		{"ungrouped", "ini", []string{"app ansible_host=192.0.2.1\n", "[zeta]\napp ansible_host=192.0.2.2\n"},
+			map[string]string{"all": "192.0.2.1", "zeta": "192.0.2.2"}},
+		{"without settings", "yml", []string{"groups: {blue: {hosts: {app: }}, green: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {blue: {hosts: {other: {}}}}"},
+			map[string]string{"blue": "192.0.2.2", "all": "192.0.2.2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var paths []string
+			for i, source := range tc.sources {
+				name := string(rune('a'+i)) + "." + tc.ext
+				writeFiles(t, dir, map[string]string{name: source})
+				paths = append(paths, filepath.Join(dir, name))
 			}
-		}
-	}
-	hosts, err := m.GetHosts("all")
-	require.NoError(t, err)
-	for _, h := range hosts {
-		if h.Name == "app" {
-			assert.Equal(t, "192.0.2.1", h.Address)
-			assert.Equal(t, "used", h.User)
-		}
+			log := &mockLogger{}
+			p := parser.NewEnhancedParser(nil, log)
+			loader := NewMultiSourceLoader(p, log, nil, 0)
+			inv, err := loader.LoadFromMultipleSources(t.Context(), paths)
+			require.NoError(t, err)
+			m := NewManager(p, log, nil)
+			require.NoError(t, m.SetInventory(inv))
+			for pattern, address := range tc.want {
+				hosts, err := m.GetHosts(pattern)
+				require.NoError(t, err)
+				found := false
+				for _, h := range hosts {
+					if h.Name == "app" {
+						found = true
+						assert.Equal(t, address, h.Address, pattern)
+					}
+				}
+				assert.True(t, found, pattern)
+			}
+		})
 	}
 }

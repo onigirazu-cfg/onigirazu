@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"net"
 	"os"
@@ -500,7 +501,7 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 					if group.Hosts == nil {
 						group.Hosts = make(map[string]*types.Host)
 					}
-					if _, exists := group.Hosts[hostName]; !exists {
+					if own, exists := group.Hosts[hostName]; !exists || (own != nil && own.Kept && (host == nil || !host.Kept)) {
 						group.Hosts[hostName] = host
 					}
 				}
@@ -527,17 +528,43 @@ func (m *Manager) resolveGroupInheritance(inventory *types.Inventory) error {
 
 // findHostInOtherGroups searches for a host with the given name in other groups
 func (m *Manager) findHostInOtherGroups(inventory *types.Inventory, hostName, excludeGroup string) *types.Host {
-	var found *types.Host
-	var from string
-	for name, group := range inventory.Groups {
-		if name == excludeGroup || (found != nil && (name == "all" || (from != "all" && name > from))) {
-			continue
-		}
-		if host := group.Hosts[hostName]; host != nil {
-			found, from = host, name
+	for host, name := range hostEntries(inventory.Groups, hostName) {
+		if name != excludeGroup {
+			return host
 		}
 	}
-	return found
+	return nil
+}
+
+// hostEntries yields the entries of one host with their groups in groupOrder,
+// those kept from an earlier source last.
+func hostEntries(groups map[string]*types.Group, hostName string) iter.Seq2[*types.Host, string] {
+	return func(yield func(*types.Host, string) bool) {
+		names := groupOrder(groups)
+		for _, kept := range []bool{false, true} {
+			for _, name := range names {
+				if host := groups[name].Hosts[hostName]; host != nil && host.Kept == kept && !yield(host, name) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// allEntries yields every entry of every group in the same order.
+func allEntries(groups map[string]*types.Group) iter.Seq2[string, *types.Host] {
+	return func(yield func(string, *types.Host) bool) {
+		names := groupOrder(groups)
+		for _, kept := range []bool{false, true} {
+			for _, name := range names {
+				for key, host := range groups[name].Hosts {
+					if host.Kept == kept && !yield(key, host) {
+						return
+					}
+				}
+			}
+		}
+	}
 }
 
 // groupOrder lists the group names sorted, "all" last: its entry of a host is
@@ -683,12 +710,10 @@ func (m *Manager) getAllHosts() []types.Host {
 	hosts := make([]types.Host, 0, n)
 	seen := make(map[string]bool, n)
 
-	for _, name := range groupOrder(m.inventory.Groups) {
-		for _, host := range m.inventory.Groups[name].Hosts {
-			if !seen[host.Name] {
-				hosts = append(hosts, m.hostView(host))
-				seen[host.Name] = true
-			}
+	for _, host := range allEntries(m.inventory.Groups) {
+		if !seen[host.Name] {
+			hosts = append(hosts, m.hostView(host))
+			seen[host.Name] = true
 		}
 	}
 
@@ -736,6 +761,7 @@ func (m *Manager) hostView(host *types.Host) types.Host {
 	})
 	hostCopy := *host
 	hostCopy.InventorySnapshot = true
+	hostCopy.Kept = false
 	hostCopy.Vars = make(map[string]interface{}, len(host.Vars))
 	for k, v := range merged {
 		hostCopy.Vars[k] = v
@@ -896,7 +922,7 @@ func (m *Manager) visitHostVariables(host *types.Host, groups []string, visit fu
 		visit("", host, line)
 	}
 	for _, g := range groups {
-		if entry := m.inventory.Groups[g].Hosts[host.Name]; entry != nil {
+		if entry := m.inventory.Groups[g].Hosts[host.Name]; entry != nil && (!entry.Kept || host.Kept) {
 			visit("", entry, entry.Vars)
 		}
 	}
@@ -970,12 +996,10 @@ func (m *Manager) getHostsByPattern(pattern string) []types.Host {
 	hosts := make([]types.Host, 0)
 	seen := make(map[string]bool)
 
-	for _, name := range groupOrder(m.inventory.Groups) {
-		for _, host := range m.inventory.Groups[name].Hosts {
-			if !seen[host.Name] && m.matchPattern(host.Name, pattern) {
-				hosts = append(hosts, m.hostView(host))
-				seen[host.Name] = true
-			}
+	for _, host := range allEntries(m.inventory.Groups) {
+		if !seen[host.Name] && m.matchPattern(host.Name, pattern) {
+			hosts = append(hosts, m.hostView(host))
+			seen[host.Name] = true
 		}
 	}
 
