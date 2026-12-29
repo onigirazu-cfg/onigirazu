@@ -236,12 +236,32 @@ while IFS= read -r vm; do
   govc events -n 30 "$vm" 2>/dev/null | cat |
     sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g' | tail -12 || true
 done < <(govc find "/$TF_VAR_datacenter/vm/$TF_VAR_folder" -type m -name "tmp-e2e-onigirazu-$RUN_ID-*" 2>/dev/null)
+# Does the VM of this run answer at its address? DHCP can hand out the address
+# of a running server, and a login there fails like a missing key. The runner
+# is on the same network, so its neighbour table has the MAC that answers.
+address_owner() {  # host key -> one line; no address, the log is public
+  local ip want got
+  ip="$(host_ip "$1")"
+  want="$("$HERE/dhcp-leases.sh" macs "/$TF_VAR_datacenter/vm/$TF_VAR_folder/tmp-e2e-onigirazu-$RUN_ID-$1" 2>/dev/null || true)"
+  # REACHABLE only: a stale entry may name the previous owner. A ping makes the
+  # kernel check the entry within seconds, whether or not ping is answered.
+  got=""
+  for _ in 1 2 3 4 5; do
+    ping -c 1 -W 2 "$ip" >/dev/null 2>&1 || true
+    got="$(ip neigh show "$ip" nud reachable 2>/dev/null | sed -n '1s/.*lladdr \([^ ]*\).*/\1/p' | tr 'a-f' 'A-F' || true)"
+    [ -z "$got" ] || break
+    sleep 2
+  done
+  if [ -z "$want" ] || [ -z "$got" ]; then echo "address owner unknown (VM MAC: ${want:-none}, answering MAC: ${got:-none})"
+  elif grep -qxF "$got" <<<"$want"; then echo "the VM itself answers at its address"
+  else echo "ANOTHER MACHINE answers at the address of this VM (MAC $got, the VM has $(paste -sd' ' - <<<"$want"))"; fi
+}
 log "Waiting for SSH"
 for h in $(jq -r 'keys[]' <<<"$hosts_json"); do
   for _ in $(seq 60); do on_host "$h" true 2>/dev/null && break; sleep 5; done
   # say how the host refuses, not just that it does (key not applied, sshd down, no route)
   on_host "$h" true 2>/dev/null || echo "$h: $(timeout 20 ssh "${SSH_OPTS[@]}" -v "e2e@$(host_ip "$h")" true 2>&1 | grep -E 'Permission denied|Connection refused|timed out|No route|Authentications that can continue|Offering|Server accepts' | tail -3 | paste -sd' | ' -)"
-  on_host "$h" 'sudo -n true' || die "$h: no ssh/sudo access as e2e"
+  on_host "$h" 'sudo -n true' || die "$h: no ssh/sudo access as e2e; $(address_owner "$h")"
   echo "$h ready: $(on_host "$h" '. /etc/os-release; echo $PRETTY_NAME')"
   # apt without package lists cannot install anything (seen on VMs of a
   # freshly built template): fetch them once, quietly, before any case
