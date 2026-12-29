@@ -105,8 +105,8 @@ func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars
 			if runtime || reflect.DeepEqual(previous[name], value) || reflect.DeepEqual(facts[name], value) {
 				continue
 			}
-			// the defaults of tasks, a connection has none
-			if !connection && (name == "onigirazu_host" && value == h.Address || name == "onigirazu_hostname" && value == host) {
+			// the default of tasks, a connection has none
+			if (!connection && name == "onigirazu_host" && value == h.Address) || (name == "onigirazu_hostname" && value == host) {
 				continue
 			}
 			if latest, ok := added.Latest[name]; ok {

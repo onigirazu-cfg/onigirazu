@@ -94,7 +94,7 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 		return host, err
 	}
 	if present {
-		port, err := strconv.Atoi(strings.TrimSpace(value))
+		port, err := strconv.Atoi(value)
 		if err != nil || port <= 0 {
 			return host, fmt.Errorf("host %s: %s %q is not a port", host.Name, name, value)
 		}

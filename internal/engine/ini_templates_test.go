@@ -62,7 +62,8 @@ func TestIniHostLineTemplateNames(t *testing.T) {
 	for text, want := range map[string]types.Host{
 		"[web]\napp onigirazu_port=2201\n[db]\napp ansible_port='{{ slot }}' slot=2202\n":    {Address: "app", Port: 2201},
 		"[web]\napp onigirazu_host='{{ endpoint }}'\n[web:vars]\nonigirazu_host=192.0.2.9\n": {Address: "192.0.2.10", Port: 22},
-		"[web]\napp ansible_port='{{ \"2202 \" }}'\n[web:vars]\nansible_port=2209\n":         {Address: "app", Port: 2202},
+		"[web]\napp onigirazu_user='{{ ansible_user }}'\n[web:vars]\nansible_user=group\n":   {Address: "app", Port: 22, User: "group"},
+		"[web]\napp onigirazu_port='2202 ' ansible_port='{{ slot }}' slot=2201\n":            {Address: "app", Port: 2202},
 		"[web]\ndeploy@app ansible_host={{endpoint}}\n":                                      {Address: "192.0.2.10", Port: 22, User: "deploy"},
 		"[web]\ndeploy@app ansible_user='{{ login }}'\n":                                     {Address: "app", Port: 22, User: "ops"},
 	} {

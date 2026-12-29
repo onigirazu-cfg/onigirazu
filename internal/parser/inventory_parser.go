@@ -1039,7 +1039,10 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 					"ansible_ssh_pass", "ansible_ssh_password", "ansible_sudo_pass":
 					host.Vars[key] = value
 				}
-				if setting == "ansible_password" || setting == "ansible_become_password" {
+				if setting == "ansible_port" {
+					value = strings.TrimSpace(value)
+				}
+				if (setting == "ansible_password" || setting == "ansible_become_password") && !isTemplate(value) {
 					logger.Redact(value)
 				}
 				if rank > 0 && slices.ContainsFunc(types.ConnectionNames[setting][:rank], func(name string) bool { return own[name] != nil }) {
