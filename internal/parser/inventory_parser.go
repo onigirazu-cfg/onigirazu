@@ -901,7 +901,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 		portParts := strings.SplitN(hostSpec, ":", 2)
 		address = portParts[0]
 		if _, err := fmt.Sscanf(portParts[1], "%d", &port); err != nil {
-			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, line)
+			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, hostSpec) // the line may have passwords
 			port = 22
 		} else if port > 0 {
 			own["ansible_port"] = port
@@ -959,24 +959,6 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int) *types.Host
 				host.BecomePassword = value
 				setOwn("ansible_become_password", value)
 				logger.Redact(value)
-			case "ansible_ssh_pass", "ansible_sudo_pass":
-				logger.Redact(value)
-				if strings.Contains(value, "{{") || strings.Contains(value, "{%") {
-					host.Vars[key] = value // rendered with the other variables
-					continue
-				}
-				if key == "ansible_ssh_pass" {
-					host.Password = value
-					setOwn("ansible_password", value)
-				} else {
-					host.BecomePassword = value
-					setOwn("ansible_become_password", value)
-				}
-				// under its own name for templates of other connection settings
-				if host.ConnectionSecrets == nil {
-					host.ConnectionSecrets = make(map[string]interface{})
-				}
-				host.ConnectionSecrets[key] = value
 			default:
 				host.Vars[key] = value
 			}

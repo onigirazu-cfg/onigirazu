@@ -3,10 +3,8 @@ package inventory
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -158,16 +156,6 @@ func (msl *MultiSourceLoader) applyVarsFiles() {
 		}
 		if host.Vars == nil {
 			host.Vars = make(map[string]interface{})
-		}
-		// a password of the file replaces the one in the inventory, under any name
-		for _, setting := range []string{"ansible_password", "ansible_become_password"} {
-			names := connectionNames[setting]
-			if slices.ContainsFunc(names, func(n string) bool { return vars[n] != nil }) {
-				host.ConnectionSecrets = maps.Clone(host.ConnectionSecrets) // may be shared
-				for _, n := range names {
-					delete(host.ConnectionSecrets, n)
-				}
-			}
 		}
 		for k, v := range vars {
 			host.Vars[k] = v
