@@ -16,10 +16,10 @@ import (
 )
 
 // connectionTemplate reports whether a definition is rendered before the
-// connection. "{#" alone does not make a connection setting a template: a
-// password may contain it, and must reach the host as written.
+// connection. "{#" alone does not make a password a template: it must reach
+// the host as written.
 func connectionTemplate(name string, value interface{}) bool {
-	if s, ok := value.(string); ok && inventory.IsConnectionVar(name) {
+	if s, ok := value.(string); ok && inventory.IsConnectionVar(name) && strings.Contains(name, "pass") {
 		return strings.Contains(s, "{{") || strings.Contains(s, "{%")
 	}
 	return hasTemplate(value)

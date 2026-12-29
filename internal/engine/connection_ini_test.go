@@ -172,5 +172,10 @@ func TestPasswordWithCommentMarker(t *testing.T) {
 		got, err = e.resolveConnection(t.Context(), hosts[0], nil)
 		require.NoError(t, err, name)
 		require.Equal(t, "-e{#b#}", got.Password, name)
+		// other settings render comments
+		e.extraVars = map[string]interface{}{"ansible_port": "2222{# alternate port #}"}
+		got, err = e.resolveConnection(t.Context(), hosts[0], nil)
+		require.NoError(t, err, name)
+		require.Equal(t, 2222, got.Port, name)
 	}
 }

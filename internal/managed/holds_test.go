@@ -19,6 +19,7 @@ func TestFileIdentity(t *testing.T) {
 	require.Nil(t, s.Find("h", "file", "/dir/link/../file"))
 	// "file/." is the target when file is a symlink to a directory
 	require.Nil(t, s.Find("h", "file", "/dir/file/."))
+	require.Equal(t, recordKey("h", "file", "/dir/app/."), recordKey("h", "file", "/dir/./app//."))
 }
 
 func TestMaskedFailure(t *testing.T) {
