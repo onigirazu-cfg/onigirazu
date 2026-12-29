@@ -6,7 +6,7 @@
 # runs every case in e2e/cases-windows over WinRM and destroys the VM on exit.
 #
 # Required environment: as e2e/run.sh (TF_VAR_vsphere_* and the estate names).
-# Optional: E2E_WINDOWS_IMAGES (default "win2025=windows-2025"), E2E_CASES,
+# Optional: E2E_WINDOWS_IMAGES (default "win2025=windows-eval-2025"), E2E_CASES,
 #   RUN_ID, RUN_URL, KEEP_VMS=1
 # A case: playbook.yml (hosts: windows, or https for the https listener),
 # optional verify.yml (must pass after the apply), NOT_IDEMPOTENT marker.
@@ -28,7 +28,7 @@ touch "$RESULTS"
 RUN_ID="${RUN_ID:-local-$(date -u +%m%d%H%M)}-w"
 RUN_URL="${RUN_URL:-local run}"
 # shellcheck disable=SC2034 # read by images.sh
-E2E_IMAGES="${E2E_WINDOWS_IMAGES:-win2025=windows-2025}"
+E2E_IMAGES="${E2E_WINDOWS_IMAGES:-win2025=windows-eval-2025}"
 cases="${E2E_CASES:-$(cd "$HERE/cases-windows" && ls)}"
 
 log() { printf '\n==> %s\n' "$*"; }
