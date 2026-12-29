@@ -110,6 +110,17 @@ environment=production
 Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
+A host may stand in several groups. Its lines in one file count as one: it is enough to
+write the settings once, a later line replaces the settings it names.
+
+```ini
+[webservers]
+web1 ansible_host=192.0.2.1 ansible_user=admin
+
+[monitored]
+web1
+```
+
 ## Plain host list
 
 One `[user@]host[:port]` per line; `#` starts a comment. Hosts get port 22 and the local user
@@ -376,7 +387,8 @@ For a host's effective variables, the engine applies `all` first, then its group
 ascending inheritance depth and name order, then the host's own variables. Later
 assignments win, so child groups override parents and host variables override groups.
 
-When a host is written in several groups with different connection settings, `hosts: all`,
+When a host has different connection settings in several groups (in several files, or in the
+native YAML, JSON and TOML formats), `hosts: all`,
 name patterns and inventory listings use its entry in the first of these groups by name,
 and the entry in `all` only when there is no other.
 The loader can record each variable's last source path with the opt-in
