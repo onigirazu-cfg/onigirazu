@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -96,10 +97,12 @@ func TestPathLookup(t *testing.T) {
 	t.Setenv("NL", "q\n\n")
 	t.Setenv("INDIRECT", "~root")
 	t.Setenv("EMPTY_PATH_VAR", "")
+	root, err := user.Lookup("root")
+	require.NoError(t, err)
 	bad := "${x'; touch " + marker + "; echo '}"
 	paths := []string{"$NL/k", "$EMPTY_PATH_VAR/k", "$INDIRECT/k", "~;touch " + marker, bad, "$1", "${-u}", "${a=b}"}
 	require.NoError(t, expandPaths(t.Context(), pathTestHost(), paths))
-	assert.Equal(t, []string{"q\n\n/k", "/k", "/root/k", "~;touch " + marker, bad, "$1", "${-u}", "${a=b}"}, paths)
+	assert.Equal(t, []string{"q\n\n/k", "/k", root.HomeDir + "/k", "~;touch " + marker, bad, "$1", "${-u}", "${a=b}"}, paths)
 	assert.NoFileExists(t, marker)
 }
 
@@ -159,9 +162,12 @@ func TestPathLookupEnvironment(t *testing.T) {
 	h := pathTestHost()
 	for _, home := range []string{"/one", "/two", "/one"} {
 		h.Environment = map[string]string{"HOME": home}
-		args := map[string]any{"path": "~/a,b", "exclude_path": []string{"$HOME/c"}}
-		require.NoError(t, expandPathArgs(ctx, h, "archive", args))
-		assert.Equal(t, home+"/a,b", args["path"])
+		args := map[string]any{"dest": "~/a,b", "path": "~/a, $HOME/b", "exclude_path": []string{"$HOME/c"}}
+		expanded, err := expandPathArgs(ctx, h, "archive", args)
+		require.NoError(t, err)
+		assert.True(t, expanded)
+		assert.Equal(t, home+"/a,b", args["dest"])
+		assert.Equal(t, []any{home + "/a", home + "/b"}, args["path"])
 		assert.Equal(t, []any{home + "/c"}, args["exclude_path"])
 	}
 }

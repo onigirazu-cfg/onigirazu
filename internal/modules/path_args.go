@@ -53,7 +53,30 @@ var pathArgs = map[string][]string{
 
 func needsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || strings.Contains(p, "$") }
 
-func expandPathArgs(ctx context.Context, host types.Host, module string, args map[string]any) error {
+type pathCheckKey struct{}
+
+// WithPathCheck has check look at a task again once its paths are expanded:
+// a security policy must see where the task really goes, not "$DIR/x".
+func WithPathCheck(ctx context.Context, check func(types.Task) error) context.Context {
+	return context.WithValue(ctx, pathCheckKey{}, check)
+}
+
+// checkExpanded runs the check of WithPathCheck on the task's own arguments.
+func checkExpanded(ctx context.Context, task *types.Task, args map[string]any) error {
+	check, _ := ctx.Value(pathCheckKey{}).(func(types.Task) error)
+	if check == nil {
+		return nil
+	}
+	own := make(map[string]any, len(task.Args))
+	for k := range task.Args {
+		own[k] = args[k]
+	}
+	return check(types.Task{Name: task.Name, Module: task.Module, Args: own})
+}
+
+// expandPathArgs expands the module's path arguments in args; expanded is
+// false when there was nothing to expand.
+func expandPathArgs(ctx context.Context, host types.Host, module string, args map[string]any) (expanded bool, err error) {
 	if module == "known_hosts" && args["path"] == nil {
 		args["path"] = "~/.ssh/known_hosts"
 	}
@@ -73,7 +96,7 @@ func expandPathArgs(ctx context.Context, host types.Host, module string, args ma
 		switch v := args[k].(type) {
 		case string:
 			// Split before expansion: a variable value may contain commas.
-			commaList := module == "find" || module == "docker_compose" && (k == "file" || k == "files" || k == "env_files")
+			commaList := module == "find" || module == "archive" && k != "dest" || module == "docker_compose" && (k == "file" || k == "files" || k == "env_files")
 			if commaList && v != "" {
 				for _, p := range listArg(args, k) {
 					list = append(list, p)
@@ -99,12 +122,12 @@ func expandPathArgs(ctx context.Context, host types.Host, module string, args ma
 		}
 	}
 	if err := expandPaths(ctx, host, paths); err != nil {
-		return err
+		return false, err
 	}
 	for i, set := range setters {
 		set(paths[i])
 	}
-	return nil
+	return len(paths) > 0, nil
 }
 
 // Keys are $NAME and ~user. A nil value records a negative answer.

@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Check paths with `~` or `$`:** path arguments expand `~`, `~user`, `$VAR` and `${VAR}` on the target host, with the home and environment of the user the task runs as, as in Ansible. They were taken literally: `file: path=~/x` made a directory named `~`, `stat` reported an existing file as missing and `creates` ran a command it should have skipped. Unknown names stay as written. A file an older version created under such a literal name is an orphan now: `apply` removes it, `serve` and `listen` keep it. See [Paths](docs/modules/README.md#paths) for the arguments.
-- `known_hosts` quotes its `path` for the shell.
+- `known_hosts` quotes its `path` for the shell, `subversion` its `executable`, and `pip` runs `virtualenv_command` as words without a shell. `archive` splits a comma-separated `path` or `exclude_path`, as Ansible does.
 - `become` with sudo passes `-H`, as Ansible does: `HOME` is the become user's home also where sudoers keeps the caller's.
 - `command` and `shell` now resolve `creates` and `removes` relative to `chdir` and accept glob patterns, including in check mode. A relative path or glob may now skip a command that used to run. Dangling symlinks count as existing paths. `chdir` follows symlinks before `..`, so `pwd` shows the real directory.
 - If `chdir` fails, the task stops before any part of a shell script runs. A failed path check now fails the task. An unterminated quote in `command` fails the task even if a guard would skip it.

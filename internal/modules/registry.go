@@ -318,7 +318,11 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	host.BecomeMethod = task.BecomeMethod
 
 	if !winrm.IsWindows(host) {
-		if err := expandPathArgs(ctx, host, task.Module, args); err != nil {
+		expanded, err := expandPathArgs(ctx, host, task.Module, args)
+		if err == nil && expanded {
+			err = checkExpanded(ctx, task, args)
+		}
+		if err != nil {
 			return types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module, Failed: true,
 				Error: err.Error(), Timestamp: time.Now()}, err
 		}

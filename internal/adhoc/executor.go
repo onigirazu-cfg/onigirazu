@@ -198,6 +198,12 @@ func (e *Executor) executeOnHost(
 			result.Duration = time.Since(startTime)
 			return result
 		}
+		ctx = modules.WithPathCheck(ctx, func(t types.Task) error {
+			if v := e.validator.ValidateTask(t); !v.Valid {
+				return fmt.Errorf("security validation failed: %s", v.Error())
+			}
+			return nil
+		})
 	}
 	if err := module.Validate(copyArgs(args)); err != nil {
 		result.Error = fmt.Errorf("invalid arguments for %s: %w", task.Module, err)

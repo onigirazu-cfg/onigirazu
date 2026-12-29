@@ -1480,6 +1480,13 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		e.metricsManager.IncrementErrorByType("security_validation")
 		return failed(fmt.Errorf("security validation failed: %s", validationResult.Error()))
 	}
+	ctx = modules.WithPathCheck(ctx, func(t types.Task) error {
+		if v := e.securityValidator.ValidateTask(t); !v.Valid {
+			e.metricsManager.IncrementErrorByType("security_validation")
+			return fmt.Errorf("security validation failed: %s", v.Error())
+		}
+		return nil
+	})
 
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target.Environment = taskForValidation.CommandEnvironment()

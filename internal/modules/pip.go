@@ -67,8 +67,11 @@ func (m *PipModule) Execute(ctx context.Context, host types.Host, args map[strin
 				result.Duration = time.Since(start)
 				return result, nil
 			}
-			cmd := getStringArg(args, "virtualenv_command", "python3 -m venv")
-			if _, err := runShellOnHost(ctx, host, args, cmd+" "+shellQuote(venv)); err != nil {
+			cmd, err := splitCommandLine(getStringArg(args, "virtualenv_command", "python3 -m venv"))
+			if err != nil {
+				return fail(fmt.Sprintf("virtualenv_command: %v", err))
+			}
+			if _, err := runOnHost(ctx, host, args, append(cmd, venv)...); err != nil {
 				return fail(fmt.Sprintf("failed to create the virtualenv: %v", err))
 			}
 			result.Changed = true
