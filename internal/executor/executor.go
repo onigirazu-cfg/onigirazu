@@ -23,7 +23,7 @@ type CommandExecutor struct {
 	become       bool
 	becomeUser   string
 	becomeMethod string
-	// becomePassword goes to sudo -S on stdin; empty: sudo -n
+	// becomePassword goes to sudo -H -S on stdin; empty: sudo -H -n
 	becomePassword string
 	env            string // "env 'K=V' ..." for the task's environment, or empty
 	// container: commands run through "<runtime> exec" (ansible_connection
@@ -181,9 +181,9 @@ func (e *CommandExecutor) wrapWithBecome(command string) string {
 	default: // sudo
 		// with a password it reaches sudo on stdin through printf, a shell
 		// builtin: it shows in no process list
-		sudo := "sudo -n"
+		sudo := "sudo -H -n"
 		if e.becomePassword != "" {
-			sudo = "printf '%s\\n' " + shellQuote(e.becomePassword) + " | sudo -S -p ''"
+			sudo = "printf '%s\\n' " + shellQuote(e.becomePassword) + " | sudo -H -S -p ''"
 		}
 		if e.becomeUser == "root" {
 			return sudo + " " + shell

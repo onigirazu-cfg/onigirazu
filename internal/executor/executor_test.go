@@ -264,7 +264,7 @@ func TestCommandExecutor_WrapWithBecome(t *testing.T) {
 			becomeUser:   "root",
 			becomeMethod: "sudo",
 			command:      "printf x > /etc/f",
-			expected:     "sudo -n sh -c 'printf x > /etc/f'",
+			expected:     "sudo -H -n sh -c 'printf x > /etc/f'",
 		},
 		{
 			name:     "no become",
@@ -278,7 +278,7 @@ func TestCommandExecutor_WrapWithBecome(t *testing.T) {
 			becomeUser:   "root",
 			becomeMethod: "sudo",
 			command:      "systemctl restart nginx",
-			expected:     "sudo -n sh -c 'systemctl restart nginx'",
+			expected:     "sudo -H -n sh -c 'systemctl restart nginx'",
 		},
 		{
 			name:         "sudo as specific user",
@@ -286,7 +286,7 @@ func TestCommandExecutor_WrapWithBecome(t *testing.T) {
 			becomeUser:   "www-data",
 			becomeMethod: "sudo",
 			command:      "whoami",
-			expected:     "sudo -n -u 'www-data' sh -c 'whoami'",
+			expected:     "sudo -H -n -u 'www-data' sh -c 'whoami'",
 		},
 		{
 			name:         "su as root",
@@ -334,7 +334,7 @@ func TestCommandExecutor_WrapWithBecome(t *testing.T) {
 			becomeUser:   "root",
 			becomeMethod: "unknown",
 			command:      "ls",
-			expected:     "sudo -n sh -c 'ls'",
+			expected:     "sudo -H -n sh -c 'ls'",
 		},
 		{
 			name:         "unknown method with user defaults to sudo",
@@ -342,7 +342,7 @@ func TestCommandExecutor_WrapWithBecome(t *testing.T) {
 			becomeUser:   "admin",
 			becomeMethod: "unknown",
 			command:      "ls",
-			expected:     "sudo -n -u 'admin' sh -c 'ls'",
+			expected:     "sudo -H -n -u 'admin' sh -c 'ls'",
 		},
 	}
 
@@ -691,9 +691,9 @@ func TestCommandExecutor_ExecuteLocal_WithSpecialChars(t *testing.T) {
 func TestWrapWithBecomePassword(t *testing.T) {
 	e := &CommandExecutor{}
 	e.SetBecome(true, "root", "sudo")
-	assert.Equal(t, "sudo -n sh -c 'id'", e.wrapWithBecome("id"))
+	assert.Equal(t, "sudo -H -n sh -c 'id'", e.wrapWithBecome("id"))
 	e.becomePassword = "p'w"
-	assert.Equal(t, `printf '%s\n' 'p'\''w' | sudo -S -p '' sh -c 'id'`, e.wrapWithBecome("id"))
+	assert.Equal(t, `printf '%s\n' 'p'\''w' | sudo -H -S -p '' sh -c 'id'`, e.wrapWithBecome("id"))
 	e.SetBecome(true, "app", "sudo")
-	assert.Equal(t, `printf '%s\n' 'p'\''w' | sudo -S -p '' -u 'app' sh -c 'id'`, e.wrapWithBecome("id"))
+	assert.Equal(t, `printf '%s\n' 'p'\''w' | sudo -H -S -p '' -u 'app' sh -c 'id'`, e.wrapWithBecome("id"))
 }

@@ -317,6 +317,17 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	host.BecomeUser = task.BecomeUser
 	host.BecomeMethod = task.BecomeMethod
 
+	if !winrm.IsWindows(host) {
+		expanded, err := expandPathArgs(ctx, host, task.Module, args)
+		if err == nil && expanded {
+			err = checkExpanded(ctx, task, args)
+		}
+		if err != nil {
+			return types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module, Failed: true,
+				Error: err.Error(), Timestamp: time.Now()}, err
+		}
+	}
+
 	// the target file of a file module as it was, for rollback
 	var before map[string]interface{}
 	// in check mode only when asked, or when the host's server describes
@@ -332,6 +343,12 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	}
 
 	result, err := executeRecovering(ctx, module, host, args, task)
+	if result.Changed {
+		switch task.Module {
+		case "user", "command", "shell", "expect":
+			invalidatePathLookups(ctx)
+		}
+	}
 	if result.Changed || err != nil {
 		invalidateLoopProbes(ctx)
 	}

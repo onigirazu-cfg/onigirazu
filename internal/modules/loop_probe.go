@@ -2,10 +2,12 @@ package modules
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/executor"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -71,7 +73,18 @@ func CapturePathKeys(module string) []string {
 
 // PrefetchLoop captures paths on host with the task's escalation; nil when
 // that is not possible (the items then probe one by one)
-func PrefetchLoop(ctx context.Context, host types.Host, task *types.Task, paths []string) *LoopProbes {
+func PrefetchLoop(ctx context.Context, host types.Host, task *types.Task, paths []string, hasEnv bool) *LoopProbes {
+	if winrm.IsWindows(host) {
+		return nil
+	}
+	// Rendered environments may differ per item.
+	var targets []string
+	for _, p := range paths {
+		if !hasEnv || !needsPathLookup(p) {
+			targets = append(targets, p)
+		}
+	}
+	host.Environment = nil
 	args := map[string]interface{}{}
 	if task.Become {
 		args["_become"] = true
@@ -79,9 +92,19 @@ func PrefetchLoop(ctx context.Context, host types.Host, task *types.Task, paths 
 		args["_become_method"] = task.BecomeMethod
 	}
 	host.Become, host.BecomeUser, host.BecomeMethod = task.Become, task.BecomeUser, task.BecomeMethod
+	if len(targets) < 2 || expandPaths(ctx, host, targets) != nil {
+		return nil
+	}
+	// a path the security policy refuses is not read here either
+	if keys := captureModules[task.Module]; len(keys) > 0 {
+		targets = slices.DeleteFunc(targets, func(p string) bool {
+			t := &types.Task{Module: task.Module, Args: map[string]interface{}{keys[0]: p}}
+			return checkExpanded(ctx, t, t.Args) != nil
+		})
+	}
 	seen := map[string]bool{}
 	var unique []string
-	for _, p := range paths {
+	for _, p := range targets {
 		if p != "" && !seen[p] && !strings.ContainsAny(p, "\n\x00") {
 			seen[p] = true
 			unique = append(unique, p)

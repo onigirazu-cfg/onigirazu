@@ -13,7 +13,7 @@ from base64 import b64decode, b64encode
 
 root = os.path.expanduser("~/.onigirazu/tmp")
 try:
-    # never in the home of another user (sudo may keep HOME): that user's
+    # never in the home of another user: that user's
     # own server could not use the directory afterwards
     if os.stat(os.path.expanduser("~")).st_uid != os.geteuid():
         raise OSError("home of another user")

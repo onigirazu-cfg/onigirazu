@@ -27,7 +27,7 @@ a restriction.
 | `allowed_ports` | SSH port of the host must be listed |
 | `allowed_modules` | Only these modules may run |
 | `allowed_directories` | `dest` of `copy`/`template` and `path` of `file` must be under one of them |
-| `blocked_directories` | Those paths are rejected; wins over `allowed_directories` |
+| `blocked_directories` | Those paths are rejected; wins over `allowed_directories`. A path with `~` or `$VAR` is checked as written and again as expanded on the host, so under `allowed_directories` write it out in full |
 | `allowed_file_types` | Extension of `copy`/`template` `dest` must be listed (e.g. `".conf"`) |
 | `blocked_commands` | `shell`/`command` commands containing any of these substrings are rejected |
 | `max_file_size` | Maximum inline `content` size of the `file` module, bytes |

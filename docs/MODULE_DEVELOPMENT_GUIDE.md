@@ -110,7 +110,7 @@ The registry adds these to `args` before `Execute`; modules must not treat them 
 
 1. Add `registry.RegisterModule(NewExampleModule())` to `NewRegistry()` in `internal/modules/registry.go`. The parser's module validator takes its list of known names from the registry.
 2. If the module supports check mode, add its name to `checkModeModules` in `registry.go`; otherwise tasks using it are skipped in check mode.
-3. Run `go generate ./internal/modules` after any change to the arguments a module reads: it updates the names `onigirazu lint` knows (a test fails while they are out of date). Argument aliases, if any, go to `pkg/types/arg_aliases.go`.
+3. Run `go generate ./internal/modules` after any change to the arguments a module reads: it updates the names `onigirazu lint` knows (a test fails while they are out of date). If Ansible declares an argument as `type: path`, add it to `pathArgs` in `path_args.go`: the registry then expands `~` and `$VAR` on the host before the module runs. Argument aliases, if any, go to `pkg/types/arg_aliases.go`.
 
 ## Executor safety
 
