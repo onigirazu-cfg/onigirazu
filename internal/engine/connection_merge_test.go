@@ -84,6 +84,14 @@ func TestMergeConnectionNames(t *testing.T) {
 			"groups:\n  web: {hosts: {app: {}}}\n  db: {hosts: {app: {user: second, port: 2202, password: second}}}\n",
 			func(h types.Host) any { return []any{h.User, h.Port, h.Password} }, []any{"second", 2202, "second"})
 	})
+	t.Run("group value under the earlier name", func(t *testing.T) {
+		for own, group := range map[string]string{"ansible_user": "onigirazu_user", "ansible_ssh_user": "ansible_user"} {
+			check(t, "web: {vars: {"+group+": group}, hosts: {app: {"+group+": first}}}\n", "db: {hosts: {app: {"+own+": second}}}\n",
+				func(h types.Host) any { return h.User }, "second")
+		}
+		check(t, "web: {vars: {onigirazu_port: 2200}, hosts: {app: {onigirazu_port: 2201}}}\n", "db: {hosts: {app: {ansible_port: 22}}}\n",
+			func(h types.Host) any { return h.Port }, 22)
+	})
 	t.Run("explicit defaults", func(t *testing.T) {
 		check(t, native("port: 2201, insecure_ignore_host_key: true"), native("port: 22, insecure_ignore_host_key: false"),
 			func(h types.Host) any { return []any{h.Port, h.InsecureIgnoreHostKey} }, []any{22, false})

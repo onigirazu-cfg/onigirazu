@@ -152,8 +152,8 @@ func TestMergeHostAliasSources(t *testing.T) {
 		"web: {hosts: {app: {ansible_ssh_user: '{{ login }}', login: second}}}")
 	require.Len(t, inv.Hosts, 1)
 	assert.Empty(t, inv.Hosts[0].User)
-	assert.NotContains(t, inv.Hosts[0].Vars, "ansible_user")
-	assert.NotContains(t, files, "ansible_user")
+	assert.Equal(t, "{{ login }}", inv.Hosts[0].Vars["ansible_user"])
+	assert.Equal(t, "second.yml", files["ansible_user"])
 	assert.Equal(t, "second.yml", files["ansible_ssh_user"])
 	assert.Equal(t, "first.yml", files["keep"])
 }
@@ -313,5 +313,24 @@ func TestMergeInlinePort(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, inv.Hosts, 1)
 		assert.Equal(t, port, inv.Hosts[0].Port, inline)
+	}
+}
+
+func TestRepeatedHostAfterGroupOnlyDefinition(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.yml": "groups: {web: {hosts: {app: {user: first, port: 2201, password: old}}}}",
+		"b.ini": "[db]\napp ansible_password=new ansible_ssh_private_key_file=/key\n[web]\napp\n",
+	})
+	inv, err := NewMultiSourceLoader(parser.NewEnhancedParser(nil, &mockLogger{}), &mockLogger{}, newMockCache(), 0).LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "a.yml"), filepath.Join(dir, "b.ini")})
+	require.NoError(t, err)
+	m := setupTestManager(t)
+	require.NoError(t, m.SetInventory(inv))
+	for _, group := range []string{"web", "db", "all"} {
+		hosts, err := m.GetHosts(group)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		h := hosts[0]
+		assert.Equal(t, []any{"first", 2201, "new", "/key"}, []any{h.User, h.Port, h.Password, h.KeyFile}, group)
 	}
 }
