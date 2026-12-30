@@ -46,7 +46,7 @@ func TestConnectionType(t *testing.T) {
 				e := NewAdhocEngine(template.NewEngine(), nil, tt.extra)
 				before := maps.Clone(tt.inventory)
 				h := types.Host{Name: "app", Address: address, Vars: tt.inventory}
-				got, err := e.resolvePlayConnection(t.Context(), h, tt.play, tt.keyword)
+				got, err := e.resolvePlayConnection(t.Context(), h, tt.play, &types.Play{Connection: tt.keyword})
 				require.NoError(t, err)
 				require.Equal(t, kind == "local", ssh.IsLocal(got))
 				_, _, container := ssh.Container(got)
@@ -111,7 +111,7 @@ func TestLocalConnectionIgnoresUnusedLogin(t *testing.T) {
 	got, err := e.resolveConnection(t.Context(), h, map[string]any{"ansible_connection": "{{ 'ansible.builtin.local' }}"})
 	require.NoError(t, err)
 	require.True(t, ssh.IsLocal(got))
-	_, err = e.resolvePlayConnection(t.Context(), h, nil, "ssh")
+	_, err = e.resolvePlayConnection(t.Context(), h, nil, &types.Play{Connection: "ssh"})
 	require.ErrorContains(t, err, "ansible_user")
 }
 
@@ -373,6 +373,10 @@ func TestRunRollbackTargets(t *testing.T) {
 	e.SetRestorer(func(_ context.Context, changes []types.TaskResult) rollback.RestoreReport {
 		for _, change := range changes {
 			targets = append(targets, change.Target.ConnectionType())
+			if change.Target.ConnectionType() == "ssh" {
+				require.Equal(t, "deploy", change.Target.User)
+				require.Equal(t, 2222, change.Target.Port)
+			}
 		}
 		return rollback.RestoreReport{}
 	})
@@ -381,7 +385,7 @@ func TestRunRollbackTargets(t *testing.T) {
 		return registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(r, nil).Once()
 	}
 	for _, kind := range []string{"local", "ssh"} {
-		play := &types.Play{Connection: kind, Tasks: []types.Task{{Name: "write", Module: "copy"}}}
+		play := &types.Play{Connection: kind, RemoteUser: "deploy", Port: 2222, Tasks: []types.Task{{Name: "write", Module: "copy"}}}
 		call(types.TaskResult{Changed: true, Success: true})
 		if kind == "ssh" {
 			play.HealthCheck = []types.Task{{Module: "command"}}
@@ -442,7 +446,7 @@ func TestWinRMPlayPort(t *testing.T) {
 		{nil, nil, "winrm", 22, 22}, {map[string]any{"ansible_port": 5985}, nil, "winrm", 0, 5985},
 	} {
 		e := NewAdhocEngine(template.NewEngine(), nil, tt.extra)
-		h, err := e.resolvePlayConnection(t.Context(), types.Host{Name: "app", Port: 22, User: "admin", Password: "example", Vars: map[string]any{"_original_port": tt.original}}, tt.play, tt.keyword)
+		h, err := e.resolvePlayConnection(t.Context(), types.Host{Name: "app", Port: 22, User: "admin", Password: "example", Vars: map[string]any{"_original_port": tt.original}}, tt.play, &types.Play{Connection: tt.keyword})
 		require.NoError(t, err)
 		settings, err := winrm.SettingsFor(h)
 		require.NoError(t, err)
@@ -458,20 +462,139 @@ func TestWinRMPlayPort(t *testing.T) {
 func TestUndoConnection(t *testing.T) {
 	e := NewAdhocEngine(template.NewEngine(), nil, map[string]any{"ansible_connection": "ssh", "ansible_user": "{{ ansible_connection }}"})
 	h := types.Host{Name: "localhost", Port: 22, Vars: map[string]any{"_original_port": 0, "onigirazu_connection": "{{ missing }}"}}
-	got, err := e.ResolveUndoConnection(t.Context(), h, "winrm")
+	got, err := e.ResolveUndoConnection(t.Context(), h, rollback.ResourceSnapshot{Connection: "winrm"})
 	require.NoError(t, err)
 	require.Equal(t, "winrm", got.User)
 	require.Equal(t, 5986, got.Port)
 	e.extraVars["ansible_user"] = "deploy"
-	got, err = e.ResolveUndoConnection(t.Context(), h, "")
+	got, err = e.ResolveUndoConnection(t.Context(), h, rollback.ResourceSnapshot{Connection: ""})
 	require.NoError(t, err)
 	require.Equal(t, "deploy", got.User)
 	require.Equal(t, "{{ missing }}", got.Vars["onigirazu_connection"])
 	require.Equal(t, "ssh", got.ConnectionType())
 	require.Equal(t, 22, got.Port)
 	h.Vars["ansible_password"] = "{{ missing.login }}"
-	_, err = e.ResolveUndoConnection(t.Context(), h, "local")
+	_, err = e.ResolveUndoConnection(t.Context(), h, rollback.ResourceSnapshot{Connection: "local"})
 	require.NoError(t, err)
-	_, err = e.ResolveUndoConnection(t.Context(), h, "ssh")
+	_, err = e.ResolveUndoConnection(t.Context(), h, rollback.ResourceSnapshot{Connection: "ssh"})
 	require.Error(t, err)
+}
+
+func TestPlayLogin(t *testing.T) {
+	for _, tt := range []struct {
+		name, spec, override string
+		vars, extra          map[string]any
+		user                 string
+		port                 int
+	}{
+		{"play", "example.com,", "", nil, nil, "deploy", 2222},
+		{"name", "ops@example.com:22,", "", nil, nil, "ops", 22},
+		{"override", "example.com,", "ops", nil, nil, "ops", 2222},
+		{"vars", "example.com,", "", map[string]any{"ansible_ssh_user": "ops", "ansible_ssh_port": 22}, nil, "ops", 22},
+		{"extra", "example.com,", "", nil, map[string]any{"onigirazu_user": "ops", "onigirazu_port": 22}, "ops", 22},
+		{"local", "example.com,", "", map[string]any{"ansible_connection": "local"}, nil, "", 22},
+		{"container", "example.com,", "", map[string]any{"ansible_connection": "docker"}, nil, "", 22},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log := logger.New(false)
+			inv, err := parser.NewInlineInventoryDetector(log).ParseInlineInventory(tt.spec)
+			require.NoError(t, err)
+			m := inventory.NewManager(parser.NewEnhancedParser(nil, log), log, nil)
+			require.NoError(t, m.SetInventory(inv))
+			m.ApplyHostOverrides(tt.override, "")
+			hosts, err := m.GetHosts("all")
+			require.NoError(t, err)
+			e := NewAdhocEngine(template.NewEngine(), m, tt.extra)
+			play := &types.Play{RemoteUser: "{{ 'deploy' }}", Port: "{{ 2222 }}"}
+			h, err := e.resolvePlayConnection(t.Context(), hosts[0], tt.vars, play)
+			require.NoError(t, err)
+			require.Equal(t, tt.user, h.User)
+			require.Equal(t, tt.port, h.Port)
+		})
+	}
+}
+
+func TestPlayLoginErrors(t *testing.T) {
+	e := NewAdhocEngine(template.NewEngine(), nil, nil)
+	for _, port := range []string{"", "0", "65536", "private-value", "{{ missing.value }}", "{{ 'private-value' }}"} {
+		h, err := e.resolvePlayConnection(t.Context(), types.Host{Name: "example.com"}, nil, &types.Play{Port: port})
+		require.ErrorContains(t, err, "example.com: port")
+		require.NotContains(t, err.Error(), "private-value")
+		require.Zero(t, h.PlayPort)
+	}
+	h, err := e.resolvePlayConnection(t.Context(), types.Host{Name: "example.com"}, nil, &types.Play{RemoteUser: "private-value{{ missing.value }}"})
+	require.ErrorContains(t, err, "example.com: remote_user")
+	require.NotContains(t, err.Error(), "private-value")
+	require.Empty(t, h.PlayUser)
+}
+
+func TestPlayLoginInventory(t *testing.T) {
+	for _, tt := range []struct {
+		file, content, user string
+		port                int
+	}{
+		{"hosts.ini", "[web]\nexample.com\n", "deploy", 2222},
+		{"hosts", "example.com\n", "deploy", 2222},
+		{"hosts.ini", "[web]\nops@example.com:22\n", "ops", 22},
+		{"hosts.ini", "[web]\nexample.com\n[web:vars]\nansible_user=ops\nansible_port=22\n", "ops", 22},
+		{"hosts.yml", "all: {hosts: {example.com: {ansible_user: ops, ansible_port: 22}}}", "ops", 22},
+		{"hosts.yml", "groups: {web: {hosts: {example.com: {user: ops, port: 22}}}}", "ops", 22},
+	} {
+		log := logger.New(false)
+		p := parser.NewEnhancedParser(nil, log)
+		path := filepath.Join(t.TempDir(), tt.file)
+		require.NoError(t, os.WriteFile(path, []byte(tt.content), 0600))
+		inv, err := p.ParseInventory(t.Context(), path)
+		require.NoError(t, err)
+		m := inventory.NewManager(p, log, nil)
+		require.NoError(t, m.SetInventory(inv))
+		hosts, err := m.GetHosts("all")
+		require.NoError(t, err)
+		e := NewAdhocEngine(template.NewEngine(), m, nil)
+		h, err := e.resolvePlayConnection(t.Context(), hosts[0], nil, &types.Play{RemoteUser: "deploy", Port: 2222})
+		require.NoError(t, err)
+		require.Equal(t, tt.user, h.User, tt.content)
+		require.Equal(t, tt.port, h.Port, tt.content)
+	}
+}
+
+func TestDelegatePlayLogin(t *testing.T) {
+	e, _, _, inv, _, _ := createTestEngine()
+	e.templateEngine = template.NewEngine()
+	inv.hosts = []types.Host{{Name: "in.example.com"}, {Name: "out.example.com", Port: 22, Vars: map[string]any{"_original_port": 0}}}
+	e.playHosts = []string{"in.example.com"}
+	defer e.enterPlay(&types.Play{RemoteUser: "{{ inventory_hostname }}", Port: 2222, Connection: "ssh"})()
+	for name, port := range map[string]int{"in.example.com": 2222, "out.example.com": 2222, "other.example.com": 2222} {
+		h, err := e.delegateHost(t.Context(), name, nil)
+		require.NoError(t, err)
+		require.Equal(t, name, h.User)
+		require.Equal(t, port, h.Port)
+	}
+}
+
+func TestPlayLoginSnapshot(t *testing.T) {
+	e := NewAdhocEngine(template.NewEngine(), nil, nil)
+	base := types.Host{Name: "example.com", Port: 22, Vars: map[string]any{"_original_port": 0}}
+	play := &types.Play{Connection: "winrm", RemoteUser: "{{ login }}", Port: 22}
+	h, err := e.resolvePlayConnection(t.Context(), base, map[string]any{"login": "deploy"}, play)
+	require.NoError(t, err)
+	require.Equal(t, 22, h.Port)
+	r, ok := rollback.ResourceFromResult(types.TaskResult{Target: &h, Before: map[string]any{"kind": "absent", "path": "/a"}}, h.Name, 1)
+	require.True(t, ok)
+	sm := rollback.NewSnapshotManager(t.TempDir())
+	s, err := sm.CreateSnapshot("play", "")
+	require.NoError(t, err)
+	sm.AddResourceSnapshot(s, r)
+	require.NoError(t, sm.SaveSnapshot(s))
+	s, err = sm.LoadSnapshot(s.ID)
+	require.NoError(t, err)
+	got, err := e.ResolveUndoConnection(t.Context(), base, s.Resources[0])
+	require.NoError(t, err)
+	require.Equal(t, "deploy", got.User)
+	require.Equal(t, 22, got.Port)
+	base.User, base.Port = "ops", 5985
+	got, err = e.ResolveUndoConnection(t.Context(), base, s.Resources[0])
+	require.NoError(t, err)
+	require.Equal(t, "ops", got.User)
+	require.Equal(t, 5985, got.Port)
 }

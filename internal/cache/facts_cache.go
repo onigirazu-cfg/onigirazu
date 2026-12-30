@@ -12,9 +12,10 @@ import (
 
 // FactSource identifies the endpoint behind an inventory name.
 type FactSource struct {
-	Connection string `json:"connection"`
-	Address    string `json:"address"`
-	Port       int    `json:"port"`
+	Connection string  `json:"connection"`
+	Address    string  `json:"address"`
+	Port       int     `json:"port"`
+	User       *string `json:"user,omitempty"` // nil in caches written before the login was recorded
 }
 
 // SystemFacts represents cached system facts for a host

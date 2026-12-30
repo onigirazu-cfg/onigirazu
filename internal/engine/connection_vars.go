@@ -11,6 +11,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/rollback"
 	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -27,27 +28,31 @@ func connectionTemplate(name string, value interface{}) bool {
 }
 
 // ResolveUndoConnection keeps the saved type, or the raw inventory type for old snapshots.
-func (e *ExecutionEngine) ResolveUndoConnection(ctx context.Context, host types.Host, saved string) (types.Host, error) {
-	if saved != "" {
+func (e *ExecutionEngine) ResolveUndoConnection(ctx context.Context, host types.Host, saved rollback.ResourceSnapshot) (types.Host, error) {
+	if saved.Connection != "" {
 		host.Vars = e.mergeVariables(host.Vars)
-		host.Vars["ansible_connection"] = saved
+		host.Vars["ansible_connection"] = saved.Connection
 		if _, ok := host.Vars["onigirazu_connection"]; ok {
-			host.Vars["onigirazu_connection"] = saved
+			host.Vars["onigirazu_connection"] = saved.Connection
 		}
 	}
-	return e.resolveHostConnection(ctx, host, nil, "", true)
+	defaults := &types.Play{RemoteUser: saved.User}
+	if saved.Port != 0 {
+		defaults.Port = saved.Port
+	}
+	return e.resolveHostConnection(ctx, host, nil, defaults, true)
 }
 
 // resolveConnection freezes a host's connection settings before the play connects.
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
-	return e.resolvePlayConnection(ctx, host, playVars, "")
+	return e.resolvePlayConnection(ctx, host, playVars, &types.Play{})
 }
 
-func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.Host, playVars map[string]interface{}, keyword string) (types.Host, error) {
-	return e.resolveHostConnection(ctx, host, playVars, keyword, false)
+func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.Host, playVars map[string]interface{}, play *types.Play) (types.Host, error) {
+	return e.resolveHostConnection(ctx, host, playVars, play, false)
 }
 
-func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.Host, playVars map[string]any, keyword string, fixedType bool) (types.Host, error) {
+func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.Host, playVars map[string]any, play *types.Play, fixedType bool) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
 	ctx = e.lazyVariables(ctx, &host, vars, true, fixedType, playVars)
@@ -103,9 +108,9 @@ func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.
 			return host, err
 		}
 		if connection == "" {
-			connection = keyword
-			if hasTemplate(keyword) {
-				connection, err = e.renderEvaluation(ctx, keyword, vars)
+			connection = play.Connection
+			if hasTemplate(play.Connection) {
+				connection, err = e.renderEvaluation(ctx, play.Connection, vars)
 				if err != nil {
 					return host, fmt.Errorf("host %s: connection: %w", host.Name, err)
 				}
@@ -159,8 +164,45 @@ func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.
 			return host, fmt.Errorf("host %s: %s %q is not a port", host.Name, name, value)
 		}
 		host.Port = port
-	} else {
+	}
+	needUser := host.User == "" && play.RemoteUser != ""
+	needPort := !present && play.Port != nil && (host.Port == 0 || host.Port == 22 && host.Vars["_original_port"] == 0)
+	kind := host.ConnectionType()
+	if (needUser || needPort) && kind != "docker" && kind != "podman" && (kind == "winrm" || !ssh.IsLocal(host)) {
+		render := func(key, raw string) (string, error) {
+			if fixedType || !hasTemplate(raw) {
+				return raw, nil
+			}
+			value, err := e.renderEvaluation(ctx, raw, vars)
+			if err != nil {
+				return "", fmt.Errorf("host %s: %s: template rendering failed", host.Name, key)
+			}
+			return strings.TrimSpace(value), nil
+		}
+		if needUser {
+			user, err := render("remote_user", play.RemoteUser)
+			if err != nil {
+				return host, err
+			}
+			host.User, host.PlayUser = user, user
+		}
+		if needPort {
+			text, err := render("port", fmt.Sprint(play.Port))
+			if err != nil {
+				return host, err
+			}
+			port, err := strconv.ParseUint(strings.TrimSpace(text), 10, 16)
+			if err != nil || port == 0 {
+				return host, fmt.Errorf("host %s: port must be a number from 1 to 65535", host.Name)
+			}
+			host.Port, host.PlayPort = int(port), int(port)
+		}
+	}
+	if !present && host.PlayPort == 0 {
 		winrm.ApplyDefaultPort(&host)
+	} else if host.Port == 22 {
+		host.Vars = e.mergeVariables(host.Vars)
+		host.Vars["_original_port"] = 22
 	}
 	var args []string
 	argsPresent := false

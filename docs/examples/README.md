@@ -31,7 +31,9 @@ Set `check_mode`, `no_log`, `ignore_unreachable` and `timeout` on a play to appl
 
 Even with `--check`, a play or task with `check_mode: false` can make real changes. A task with `no_log: false` can print values registered by earlier tasks.
 
-`remote_user` and `port` of a play have no effect, set `ansible_user` and `ansible_port` in the inventory or in `vars` of the play. Run `onigirazu validate play.yml` to find unknown play keys and warnings about unsupported ones.
+A play can set `remote_user` and `port` as defaults for its remote hosts. Both accept templates. The port must be a number from 1 to 65535. Inventory settings, connection variables such as `ansible_user` and `ansible_port`, and `apply -u` take precedence. The play defaults take precedence over `~/.ssh/config`. A delegate outside the play inherits both. On individual tasks both keywords still produce a warning.
+
+Run `onigirazu validate play.yml` to find unknown play keys and warnings about unsupported ones.
 
 A misspelled key such as `whenn` next to `debug` stops the run with a conflict between the two keys. `apply`, `validate` and `lint` warn when a task uses an unsupported keyword such as `module_defaults`.
 

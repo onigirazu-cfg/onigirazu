@@ -635,6 +635,12 @@ func sshconfigGet(alias, key string) string {
 	return v
 }
 
+func explicitPort(host types.Host) bool {
+	return host.Vars["_original_port"] == 22 || slices.ContainsFunc(types.ConnectionNames["ansible_port"], func(name string) bool {
+		return host.Vars[name] != nil
+	})
+}
+
 // applySSHConfig fills a host from the ssh config stanza of its name (an
 // alias such as "web1" with HostName, Port, User, IdentityFile, ProxyJump):
 // only what the inventory left empty, and the address only when it is the
@@ -653,12 +659,7 @@ func applySSHConfig(host *types.Host, get func(alias, key string) string) {
 			host.Address = v
 		}
 	}
-	// the inventory defaults the port to 22: a port is explicit only when
-	// the host says so
-	explicitPort := slices.ContainsFunc(types.ConnectionNames["ansible_port"], func(name string) bool {
-		return host.Vars[name] != nil
-	})
-	if host.Port == 0 || (host.Port == 22 && !explicitPort) {
+	if host.Port == 0 || (host.Port == 22 && !explicitPort(*host)) {
 		if v := get(alias, "Port"); v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
 				host.Port = n

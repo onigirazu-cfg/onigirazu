@@ -624,7 +624,6 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 					host = &types.Host{
 						Name:    hostName,
 						Address: hostName,
-						Port:    22,
 						Vars:    make(map[string]interface{}),
 					}
 				}
@@ -1046,9 +1045,11 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 		hostCopy.User = fmt.Sprint(v)
 	}
 	origPort, hasOrig := host.Vars["_original_port"].(int)
-	if v, ok := connectionVar("ansible_port", (hasOrig && origPort == 0) || (!hasOrig && (host.Port == 0 || host.Port == 22)), "port"); ok {
+	unsetPort := hasOrig && origPort == 0 || !hasOrig && (host.Port == 0 || host.Port == 22)
+	if v, ok := connectionVar("ansible_port", unsetPort && !host.ListDefault, "port"); ok {
 		if port, err := strconv.Atoi(fmt.Sprint(v)); err == nil && port > 0 {
 			hostCopy.Port = port
+			hostCopy.Vars["_original_port"] = port
 		}
 	}
 	if v, ok := connectionVar("ansible_password", host.Password == "", "password"); ok {

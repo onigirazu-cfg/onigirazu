@@ -26,6 +26,8 @@ type Snapshot struct {
 // ResourceSnapshot represents a snapshot of a single resource
 type ResourceSnapshot struct {
 	Connection string                 `json:"connection,omitempty"`
+	User       string                 `json:"user,omitempty"`
+	Port       int                    `json:"port,omitempty"`
 	Type       string                 `json:"type"`        // file, package, service, user, etc.
 	Identifier string                 `json:"identifier"`  // path, package name, service name, etc.
 	Host       string                 `json:"host"`        // target host

@@ -144,8 +144,10 @@ type ExecutionEngine struct {
 	handlers *playHandlers
 
 	// Task defaults for the current play. Plays run one at a time.
-	playDefaults types.Task
-	playBecome   becomeSettings
+	playDefaults   types.Task
+	connectionPlay *types.Play
+	batchTargets   []types.Host
+	playBecome     becomeSettings
 	// environment of the play being executed
 	playEnvironment any
 	playVariables   map[string]any
@@ -664,7 +666,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 		for _, host := range play.Hosts {
 			for i, task := range host.Tasks {
 				if target := task.Target; target != nil {
-					h := &types.Host{Name: target.Name}
+					h := &types.Host{Name: target.Name, PlayUser: target.PlayUser, PlayPort: target.PlayPort}
 					if connection := target.ConnectionType(); connection != "" {
 						h.Vars = map[string]any{"ansible_connection": connection}
 					}
@@ -854,7 +856,7 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 	resolved := make([]types.Host, 0, len(hosts))
 	connectionErrors := make(map[string]error)
 	for _, host := range hosts {
-		h, err := e.resolvePlayConnection(ctx, host, playVars0, play.Connection)
+		h, err := e.resolvePlayConnection(ctx, host, playVars0, play)
 		if err != nil {
 			connectionErrors[host.Name] = err
 			health.unresolved = append(health.unresolved, host.Name)
@@ -864,6 +866,7 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 	}
 	health.hosts, health.vars = resolved, playVars0
 	e.mutex.Lock()
+	e.batchTargets = resolved
 	e.policy.anyErrorsFatal = play.AnyErrorsFatal
 	e.mutex.Unlock()
 	if err := e.hostsLeftAfterPreparation(connectionErrors, hosts, result, "Connection variables", "connection variables: ", ""); err != nil {
@@ -3203,8 +3206,25 @@ func runOnceTask(task *types.Task) *types.Task {
 // delegateHost resolves a delegate_to name: localhost, an inventory host,
 // or else an address to reach with the default connection settings
 func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variables map[string]interface{}) (types.Host, error) {
-	switch name {
-	case "localhost", "127.0.0.1", "::1":
+	e.mutex.RLock()
+	play := &types.Play{}
+	inPlay := false
+	if current := e.connectionPlay; current != nil {
+		for _, h := range e.batchTargets {
+			if h.Name == name {
+				e.mutex.RUnlock()
+				return h, nil
+			}
+		}
+		inPlay = slices.Contains(e.playHosts, name) || slices.Contains(e.batchHosts, name)
+		if inPlay {
+			play = current
+		} else {
+			play.RemoteUser, play.Port = current.RemoteUser, current.Port
+		}
+	}
+	e.mutex.RUnlock()
+	if !inPlay && (name == "localhost" || name == "127.0.0.1" || name == "::1") {
 		return types.Host{Name: name, Address: "127.0.0.1", Vars: map[string]interface{}{"onigirazu_connection": "local"}}, nil
 	}
 	hosts, err := e.inventoryMgr.GetHosts(name)
@@ -3213,10 +3233,14 @@ func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variabl
 	}
 	for _, h := range hosts {
 		if h.Name == name {
-			return e.resolveConnection(ctx, h, variables)
+			return e.resolvePlayConnection(ctx, h, variables, play)
 		}
 	}
-	return types.Host{Name: name, Address: name, Port: 22, Vars: map[string]interface{}{}}, nil
+	h := types.Host{Name: name, Address: name, Port: 22, Vars: map[string]any{"_original_port": 0}}
+	if !inPlay && play.RemoteUser == "" && play.Port == nil {
+		return h, nil
+	}
+	return e.resolvePlayConnection(ctx, h, variables, play)
 }
 
 // executeBlock runs block / rescue / always for every host, hosts in
@@ -3541,6 +3565,7 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 	e.mutex.Lock()
 	e.playBecome = becomeSettings{Become: play.Become, Expr: play.BecomeExpr, User: play.BecomeUser, Method: play.BecomeMethod}
 	e.playEnvironment = play.Environment
+	e.connectionPlay = play
 	e.playDefaults = play.TaskDefaults()
 	e.playVariables = play.Vars
 	if e.forceBecome {
@@ -3556,6 +3581,8 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 		e.mutex.Lock()
 		e.playBecome = becomeSettings{}
 		e.playEnvironment = nil
+		e.connectionPlay = nil
+		e.batchTargets = nil
 		e.playDefaults = types.Task{}
 		e.playVariables = nil
 		e.mutex.Unlock()

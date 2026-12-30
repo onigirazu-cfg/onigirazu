@@ -242,7 +242,7 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 	// - With user and port: user@192.168.1.10:2222
 
 	var user, address, name string
-	port := 22
+	port := 0
 
 	// Check for user@host format
 	if strings.Contains(line, "@") {
@@ -272,6 +272,10 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 		Port:    port,
 		User:    user,
 		Vars:    make(map[string]interface{}),
+	}
+	if port == 0 {
+		host.Port, host.ListDefault = 22, true
+		host.Vars["_original_port"] = 0
 	}
 
 	return host
@@ -1170,6 +1174,10 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 		}
 	}
 
+	if host.Port == 22 && !slices.ContainsFunc(types.ConnectionNames["ansible_port"], func(k string) bool { return own[k] != nil }) {
+		host.ListDefault = true
+		host.Vars["_original_port"] = 0
+	}
 	return host
 }
 

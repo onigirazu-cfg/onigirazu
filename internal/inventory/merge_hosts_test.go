@@ -423,3 +423,34 @@ func TestLaterPortBeatsTheGroup(t *testing.T) {
 		require.Equal(t, 2222, hosts[0].Port)
 	}
 }
+
+func TestGroupPortDefaults(t *testing.T) {
+	for _, tt := range []struct {
+		file, content string
+		want          int
+	}{
+		{"a.ini", "[web]\nexample.com\n[web:vars]\nport=2201\n", 22},
+		{"a.ini", "[web]\nexample.com\n[web:vars]\nansible_port=2201\n", 2201},
+		{"a.ini", "[web]\nexample.com:22\n[web:vars]\nansible_port=2201\n", 22},
+		{"a.yml", "groups: {web: {hosts: {example.com: {}}, vars: {port: 2201}}}", 2201},
+		{"a.yml", "groups: {web: {hosts: {example.com: {port: 22}}, vars: {port: 2201}}}", 22},
+	} {
+		hosts, err := loadFiles(t, [2]string{tt.file, tt.content}).GetHosts("web")
+		require.NoError(t, err)
+		require.Equal(t, tt.want, hosts[0].Port, tt.content)
+	}
+}
+
+func TestJoinedExplicitPort(t *testing.T) {
+	for _, files := range [][][2]string{
+		{{"a.ini", "[web]\nexample.com:22\n"}, {"b.ini", "[web]\nexample.com\n"}},
+		{{"a.yml", "hosts: [{name: example.com, port: 22}]"}, {"b.ini", "[web]\nexample.com\n"}},
+		{{"a.toml", "[hosts.'example.com']\nport = 22"}, {"b.toml", "[hosts.'example.com']"}},
+		{{"a.yml", "hosts: [{name: example.com, port: 22}]"}, {"b.yml", "hosts: [{name: example.com}]"}},
+	} {
+		hosts, err := loadFiles(t, files...).GetHosts("all")
+		require.NoError(t, err)
+		require.Equal(t, 22, hosts[0].Port)
+		require.Equal(t, 22, hosts[0].Vars["_original_port"], files)
+	}
+}
