@@ -50,7 +50,7 @@ func TestInventoryLikeAnsible(t *testing.T) {
 		require.NoError(t, err, "case %d: %q", i, c.Files)
 		m := inventory.NewManager(p, log, nil)
 		require.NoError(t, m.SetInventory(inv), "case %d: %q", i, c.Files)
-		for _, group := range []string{"all", "ungrouped", "web", "db", "edge"} {
+		for _, group := range []string{"all", "ungrouped", "site", "web", "db", "edge"} {
 			hosts, _ := m.GetHosts(group) // an error means no such group
 			names := []string{}
 			for _, listed := range hosts {

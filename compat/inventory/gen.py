@@ -66,6 +66,11 @@ def quoted(text):
     return "'" + text + "'" if "'" not in text else '"' + text.replace('"', '\\"') + '"'
 
 
+def shuffled(group):
+    """The order of the keys matters: a setting written below wins."""
+    return dict(R.sample(list(group.items()), len(group)))
+
+
 def host_name():
     return R.choice(["app", "app", "other", "n[1:2]", "n[2:3]:2222", "app:2201", "app:2202"])
 
@@ -77,24 +82,51 @@ def inventory(name):
         hosts = {host_name(): settings(.35, .7) for _ in range(R.randint(1, 2))}
         groups[group] = (hosts, settings(.2, .25))
     common = settings(.2, .15)
+    loose = {host_name(): settings(.35, .7) for _ in range(R.choice([0, 0, 0, 1, 2]))}  # in no group
+    # "site" is a group of groups that may have hosts of its own
+    inner = R.sample(list(groups), R.randint(1, len(groups))) if R.random() < .3 else []
+    site = ({host_name(): settings(.35, .7) for _ in range(R.randint(0, 2))}, settings(.2, .5)) if inner else ({}, {})
     if R.random() < .5:
         # names with a port are read as they are in YAML, only a range has one
-        tree = {g: {"hosts": {h if "[" in h else h.split(":")[0]: v for h, v in hosts.items()}, "vars": own}
-                for g, (hosts, own) in groups.items()}
-        return name + ".yml", json.dumps({"all": {"vars": common, "children": tree}})
+        def plain(hosts):
+            return {h if "[" in h else h.split(":")[0]: v for h, v in hosts.items()}
+        tree = {g: {"hosts": plain(hosts), "vars": own} for g, (hosts, own) in groups.items()}
+        if inner:
+            tree["site"] = shuffled({"hosts": plain(site[0]), "vars": site[1], "children": {g: tree.pop(g) for g in inner}})
+        top = shuffled({"vars": common, "children": tree, "hosts": plain(loose)})
+        form = R.choice(["all", "all", "beside", "groups"])
+        if form == "groups" and not common and not loose:
+            return name + ".yml", json.dumps(tree)
+        if form == "beside":  # some groups are next to all
+            beside = {g: tree.pop(g) for g in list(tree) if R.random() < .5}
+            children = (beside.get("site") or tree.get("site") or {}).get("children", {})
+            for g in list(children):  # a child named under site, but written at the top
+                if R.random() < .5:
+                    beside[g], children[g] = children[g], None
+            return name + ".yml", json.dumps(shuffled({"all": top, **beside}))
+        return name + ".yml", json.dumps({"all": top})
     text = ""
-    for group, (hosts, own) in groups.items():
-        text += f"[{group}]" + R.choice(["", "", " # note"]) + "\n"
+    if inner:
+        groups["site"] = site
+    sections = list(groups.items())
+    if loose:
+        place = R.choice(["", "all", "ungrouped"])  # "" is before the first section
+        sections.insert(0 if not place else R.randint(0, len(sections)), (place, (loose, {})))
+    for group, (hosts, own) in sections:
+        if group:
+            text += f"[{group}]" + R.choice(["", "", " # note"]) + "\n"
         for host, words in hosts.items():
             line = host + "".join(f" {k}={v}" for k, v in words.items())
             if R.random() < .3:
                 line += " value=" + quoted(R.choice(VALUES))
             text += line + "\n"
         lines = [f"{k}={v}" for k, v in own.items()]
-        if R.random() < .5:
+        if group in groups and R.random() < .5:
             lines.append("value" + R.choice(["=", " = "]) + R.choice(VALUES))
         if lines:
             text += f"[{group}:vars]\n" + "\n".join(lines) + "\n"
+    if inner:
+        text += "[site:children]\n" + "".join(g + "\n" for g in inner)
     if common:
         text += "[all:vars]\n" + "".join(f"{k}={v}\n" for k, v in common.items())
     return name + ".ini", text
@@ -126,7 +158,7 @@ def main():
             manager = InventoryManager(loader=loader, sources=paths)
             reader = VariableManager(loader=loader, inventory=manager)
             want = {}
-            members = {g: sorted(h.name for h in manager.get_hosts(g)) for g in ("all", "ungrouped", "web", "db", "edge")}
+            members = {g: sorted(h.name for h in manager.get_hosts(g)) for g in ("all", "ungrouped", "site", "web", "db", "edge")}
             for host in manager.get_hosts():
                 variables = reader.get_vars(host=host)
                 want[host.name] = {field: option(field, variables) for field in OPTIONS}
