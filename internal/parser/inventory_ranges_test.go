@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -122,8 +123,8 @@ func TestIniRangeLines(t *testing.T) {
 		require.NoError(t, err)
 		hosts := inv.Groups["ungrouped"].Hosts
 		require.Len(t, hosts, 3)
-		require.Equal(t, tc.x, hosts["web2"].Vars["x"])
-		require.Equal(t, "3", hosts["web2"].Vars["y"])
+		require.Equal(t, tc.x, fmt.Sprint(hosts["web2"].Vars["x"]))
+		require.Equal(t, 3, hosts["web2"].Vars["y"])
 	}
 	inv, err := p.parseIniInventory([]byte(`[web]
 "deploy@web[1:2]:2222" label="rack [1:2]"

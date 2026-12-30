@@ -133,7 +133,7 @@ func TestIniHostLineVariablesAndTheirOrigin(t *testing.T) {
 	hosts, err := m.GetHosts("web")
 	require.NoError(t, err)
 	vars := hosts[0].Vars
-	require.Equal(t, []interface{}{"2202", "group", "/home/me/key", nil}, []interface{}{vars["ansible_port"], vars["ansible_user"], vars["ansible_ssh_private_key_file"], vars["ansible_password"]})
+	require.Equal(t, []interface{}{2202, "group", "/home/me/key", nil}, []interface{}{vars["ansible_port"], vars["ansible_user"], vars["ansible_ssh_private_key_file"], vars["ansible_password"]})
 	entries, err := inventory.EffectiveProvenance(inv, "node", loader.Sources())
 	require.NoError(t, err)
 	from := map[string]string{}

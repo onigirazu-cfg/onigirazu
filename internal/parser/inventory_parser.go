@@ -786,8 +786,12 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			continue
 		}
 
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			groupName := strings.Trim(line, "[]")
+		header := line
+		if end := strings.IndexByte(line, ']'); end > 0 && iniHeaderWithComment.MatchString(line) {
+			header = line[:end+1]
+		}
+		if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") {
+			groupName := strings.Trim(header, "[]")
 			isChildrenSection = false
 			isVarsSection = false
 
@@ -852,12 +856,14 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			inventory.Groups["ungrouped"] = currentGroup
 		}
 		if isChildrenSection {
-			currentGroup.Children = append(currentGroup.Children, line)
+			child, _, _ := strings.Cut(line, "#")
+			currentGroup.Children = append(currentGroup.Children, strings.TrimSpace(child))
 			continue
 		}
 		if isVarsSection {
 			if key, value, ok := strings.Cut(line, "="); ok {
-				currentGroup.Vars[strings.TrimSpace(key)] = strings.TrimSpace(value)
+				key = strings.TrimSpace(key)
+				currentGroup.Vars[key] = iniValue(key, strings.TrimSpace(value), true)
 			}
 			continue
 		}
@@ -1153,7 +1159,7 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 					host.BecomePassword = value
 					setOwn(key, value)
 				default:
-					host.Vars[key] = value
+					host.Vars[key] = iniValue(key, value, false)
 				}
 			}
 		}

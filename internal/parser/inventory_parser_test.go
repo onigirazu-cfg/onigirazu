@@ -759,7 +759,7 @@ env=production
 
 	webservers := inventory.Groups["webservers"]
 	assert.Len(t, webservers.Hosts, 2)
-	assert.Equal(t, "80", webservers.Vars["http_port"])
+	assert.Equal(t, 80, webservers.Vars["http_port"])
 
 	production := inventory.Groups["production"]
 	assert.Len(t, production.Children, 2)
