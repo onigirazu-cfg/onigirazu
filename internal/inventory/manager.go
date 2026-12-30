@@ -429,6 +429,9 @@ func (m *Manager) ValidateConnectivity(ctx context.Context, hosts []types.Host, 
 
 // processInventory processes and validates inventory
 func (m *Manager) processInventory(inventory *types.Inventory) error {
+	if inventory.AnsibleGroupsOnly {
+		return fmt.Errorf("no valid hosts found in Ansible inventory")
+	}
 	m.groupVars = make(map[string]map[string]interface{}, len(inventory.Groups))
 	m.groupParents = make(map[string][]string)
 	for name, group := range inventory.Groups {

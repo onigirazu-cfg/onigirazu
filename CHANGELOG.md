@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check hosts and groups in separate inventory files:** a host listed by name in a native YAML, JSON or TOML group now uses the address and variables from the host list in another file. It was reached by its name, without its variables. In TOML the group lost the host. A name in a TOML group that no file defines is a host now, as in the other formats.
+- **Check TOML inventories:** `port` in the variables of a group applies to its hosts without a port of their own, as in YAML. They used port 22.
+- An Ansible YAML file can have groups without hosts when another file of the run has the hosts. It was refused.
 - **Check runs on `localhost`:** `hosts: localhost` has the variables of the inventory, `group_vars/all` and `host_vars/localhost`, as in Ansible. They were ignored. If the inventory sets `ansible_host` or a port for `localhost`, tasks run there, not on the control machine. `hostvars['localhost']` works also when the inventory does not list `localhost`, so the next plays can read a fact set there.
 - **Check inventories with a `hosts:` list at the top (YAML, JSON) or `[hosts.name]` tables (TOML):** a host of the list that is in no group belongs to `all` and `ungrouped`. It was left out without a message, so `hosts: all` missed it. A file with only the list selected nothing, and the run ended without an error.
 - A YAML inventory without `all:` can have an empty group at the top, such as `db:` with nothing under it. The whole file was refused. `groups['ungrouped']` exists also when it is empty, as in Ansible.

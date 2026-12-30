@@ -144,3 +144,41 @@ func TestYAMLTopGroupThatIsAChild(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hosts, 1)
 }
+
+func TestGroupedByEntryName(t *testing.T) {
+	for _, key := range []string{"app", "alias"} {
+		m := loadFiles(t, [2]string{"a.ini", "app\n"},
+			[2]string{"b.yml", "groups: {web: {hosts: {" + key + ": {name: app}}}}"})
+		require.False(t, m.IsHostInGroup("app", "ungrouped"))
+	}
+}
+
+func TestAnsibleGroupsWithoutHosts(t *testing.T) {
+	for _, tc := range []struct{ groups, group string }{
+		{"web: {vars: {tier: edge}}", "web"},
+		{"site: {children: {web: {}}}", "site"},
+		{"all: {}\npending:", "pending"},
+	} {
+		m := loadFiles(t, [2]string{"a.yml", tc.groups}, [2]string{"b.ini", "[web]\napp\n"})
+		require.Contains(t, m.inventory.Groups, tc.group)
+		switch tc.group {
+		case "site":
+			require.True(t, m.IsHostInGroup("app", "site"))
+		case "web":
+			require.Equal(t, "edge", m.inventory.Groups["web"].Vars["tier"])
+		}
+	}
+}
+
+func TestAnsibleGroupsNeedAHost(t *testing.T) {
+	dir, log := t.TempDir(), logger.New(false)
+	writeFiles(t, dir, map[string]string{"a.yml": "web: {vars: {tier: edge}}", "empty.ini": "[empty]\n"})
+	p := parser.NewEnhancedParser(nil, log)
+	loader := NewMultiSourceLoader(p, log, newMockCache(), 0)
+	_, err := loader.LoadFromMultipleSources(t.Context(), []string{dir})
+	require.ErrorContains(t, err, "no valid hosts found in Ansible inventory")
+	err = NewManager(p, log, newMockCache()).LoadInventory(t.Context(), filepath.Join(dir, "a.yml"))
+	require.ErrorContains(t, err, "no valid hosts found in Ansible inventory")
+	_, err = loader.LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "empty.ini")})
+	require.NoError(t, err)
+}
