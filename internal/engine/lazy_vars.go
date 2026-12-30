@@ -19,15 +19,16 @@ type inventoryKey struct{}
 
 // AdhocVariables resolves inventory definitions with the same rules as a play.
 func AdhocVariables(ctx context.Context, templates interfaces.TemplateEngine, inv *inventory.Manager, host types.Host, vars, extra map[string]interface{}) context.Context {
-	return adhocEngine(templates, inv, extra).lazyHostContext(ctx, &host, vars)
+	return NewAdhocEngine(templates, inv, extra).lazyHostContext(ctx, &host, vars)
 }
 
 // AdhocConnection resolves the connection settings of a host as a play does.
 func AdhocConnection(ctx context.Context, templates interfaces.TemplateEngine, inv *inventory.Manager, host types.Host, extra map[string]interface{}) (types.Host, error) {
-	return adhocEngine(templates, inv, extra).resolveConnection(ctx, host, extra)
+	return NewAdhocEngine(templates, inv, extra).resolveConnection(ctx, host, extra)
 }
 
-func adhocEngine(templates interfaces.TemplateEngine, inv *inventory.Manager, extra map[string]interface{}) *ExecutionEngine {
+// NewAdhocEngine resolves variables and connections outside a play.
+func NewAdhocEngine(templates interfaces.TemplateEngine, inv *inventory.Manager, extra map[string]interface{}) *ExecutionEngine {
 	e := &ExecutionEngine{templateEngine: templates, extraVars: extra}
 	if inv != nil {
 		e.inventoryMgr = inv
@@ -38,10 +39,10 @@ func adhocEngine(templates interfaces.TemplateEngine, inv *inventory.Manager, ex
 // Keep original definitions separate from data. A task may override
 // inventory, including a value supplied by add_host.
 func (e *ExecutionEngine) lazyHostContext(ctx context.Context, h *types.Host, vars map[string]any, definitions ...map[string]any) context.Context {
-	return e.lazyVariables(ctx, h, vars, false, definitions...)
+	return e.lazyVariables(ctx, h, vars, false, false, definitions...)
 }
 
-func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars map[string]any, connection bool, definitions ...map[string]any) context.Context {
+func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars map[string]any, connection, fixedType bool, definitions ...map[string]any) context.Context {
 	host := h.Name
 	var play, task, params map[string]any
 	if len(definitions) > 0 {
@@ -79,6 +80,15 @@ func (e *ExecutionEngine) lazyVariables(ctx context.Context, h *types.Host, vars
 		}
 	}
 	for name, value := range vars {
+		// Undo keeps the target's literal type in other connection templates.
+		if fixedType && (name == "onigirazu_connection" || name == "ansible_connection") {
+			if raw, ok := h.Vars[name]; ok {
+				vars[name] = raw
+			} else {
+				delete(vars, name)
+			}
+			continue
+		}
 		_, extra := e.extraVars[name]
 		_, local := task[name]
 		if extra {

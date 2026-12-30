@@ -168,16 +168,14 @@ type ExecutionEngine struct {
 	// resultMu guards the play results that parallel hosts add to
 	resultMu sync.Mutex
 	// safe apply: canary, health checks and rollback of an unhealthy batch
-	safe             SafeApply
-	restorer         Restorer
-	rolloutVars      map[string]interface{}
-	verifyOnly       bool   // run only the plays' verify: checks (onigirazu verify)
-	skipVerify       bool   // the plays' verify: checks do not run (serve check runs)
-	freeStrategy     bool   // the play runs with strategy: free
-	playThrottle     string // the play's throttle, for tasks without their own
-	rolloutUnhealthy []string
-	rolloutApplied   []types.TaskResult
-	rolloutReports   []types.BatchReport
+	safe           SafeApply
+	restorer       Restorer
+	verifyOnly     bool   // run only the plays' verify: checks (onigirazu verify)
+	skipVerify     bool   // the plays' verify: checks do not run (serve check runs)
+	freeStrategy   bool   // the play runs with strategy: free
+	playThrottle   string // the play's throttle, for tasks without their own
+	rolloutApplied []types.TaskResult
+	rolloutReports []types.BatchReport
 }
 
 // SetRunControl lets the caller pause and stop the run between tasks
@@ -527,6 +525,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.hostsVersion++
 	e.inventoryView.reset(nil, false)
 	e.rolloutApplied = nil
+	defer func() { e.rolloutApplied = nil }()
 	e.rolloutReports = nil
 	e.taskKeys = nil
 	e.declarations = nil
@@ -661,7 +660,14 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	for _, play := range result.Plays {
 		// Tasks are stored in Hosts[].Tasks, not in play.Tasks
 		for _, host := range play.Hosts {
-			for _, task := range host.Tasks {
+			for i, task := range host.Tasks {
+				if target := task.Target; target != nil {
+					h := &types.Host{Name: target.Name}
+					if connection := target.ConnectionType(); connection != "" {
+						h.Vars = map[string]any{"ansible_connection": connection}
+					}
+					host.Tasks[i].Target = h
+				}
 				totalTasks++
 				if task.Failed && task.Ignored {
 					successCount++ // handled failures do not count as failed
@@ -809,6 +815,10 @@ func (e *ExecutionEngine) executePlay(ctx context.Context, play *types.Play) (*t
 
 // executePlayOn runs a play on the given hosts
 func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, hosts []types.Host) (*types.PlayResult, error) {
+	return e.executeBatch(ctx, play, hosts, &batchHealth{})
+}
+
+func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, hosts []types.Host, health *batchHealth) (*types.PlayResult, error) {
 	defer e.enterPlay(play)()
 	e.mutex.Lock()
 	e.batchHosts = make([]string, len(hosts))
@@ -842,13 +852,15 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 	resolved := make([]types.Host, 0, len(hosts))
 	connectionErrors := make(map[string]error)
 	for _, host := range hosts {
-		h, err := e.resolveConnection(ctx, host, playVars0)
+		h, err := e.resolvePlayConnection(ctx, host, playVars0, play.Connection)
 		if err != nil {
 			connectionErrors[host.Name] = err
+			health.unresolved = append(health.unresolved, host.Name)
 		} else {
 			resolved = append(resolved, h)
 		}
 	}
+	health.hosts, health.vars = resolved, playVars0
 	e.mutex.Lock()
 	e.policy.anyErrorsFatal = play.AnyErrorsFatal
 	e.mutex.Unlock()
@@ -1085,10 +1097,10 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 	}
 
 	// health checks of the batch, for the rollout to decide on
-	e.rolloutVars = playVars
+	health.vars = playVars
 	if len(play.HealthCheck) > 0 {
 		e.notifyBatch("checking", types.BatchReport{Play: play.Name})
-		e.rolloutUnhealthy = e.runHealthChecks(ctx, play.HealthCheck, hosts, playVars, result)
+		health.unhealthy = e.runHealthChecks(ctx, play.HealthCheck, hosts, playVars, result)
 	}
 
 	result.EndTime = time.Now()
@@ -1253,7 +1265,15 @@ func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hos
 		hosts = slices.Clone(hosts)
 		for i := range hosts {
 			if fresh := view.hosts[hosts[i].Name]; fresh != nil {
-				hosts[i].Vars = fresh.Vars
+				vars := e.mergeVariables(fresh.Vars)
+				for _, key := range []string{"onigirazu_connection", "ansible_connection"} {
+					if v, ok := hosts[i].Vars[key]; ok {
+						vars[key] = v
+					} else {
+						delete(vars, key)
+					}
+				}
+				hosts[i].Vars = vars
 			}
 		}
 	}
@@ -1739,6 +1759,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		e.applyRegisterProjections(ctx, task, *host, taskVars, &result)
 	}
 
+	result.Target = &target
 	e.metricsManager.AddExecutionTime(time.Since(taskStartTime))
 	return e.finishTask(ctx, task, host, result, playResult)
 }
@@ -1834,6 +1855,7 @@ func (e *ExecutionEngine) finishTask(ctx context.Context, task *types.Task, host
 	}
 
 	hostResult.Tasks = append(hostResult.Tasks, result)
+	result.Target = nil // keep credentials out of loggers and callbacks
 	// an ignored failure is recorded but does not fail the host or the play;
 	// nor does one inside a block with a rescue section, which handles it
 	if result.Failed && (task.IgnoreErrors || task.Rescuable) {

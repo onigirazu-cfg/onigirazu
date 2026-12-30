@@ -50,6 +50,26 @@ func hostVar(host types.Host, name string) string {
 	return ""
 }
 
+// ApplyDefaultPort replaces the inventory's SSH default on a WinRM host.
+func ApplyDefaultPort(host *types.Host) {
+	if host.Port != 22 || host.Vars["_original_port"] != 0 || host.Vars["port"] != nil || !IsWinRM(*host) {
+		return
+	}
+	for _, name := range types.ConnectionNames["ansible_port"] {
+		if host.Vars[name] != nil {
+			return
+		}
+	}
+	host.Port = defaultPort(*host)
+}
+
+func defaultPort(host types.Host) int {
+	if hostVar(host, "ansible_winrm_scheme") == "http" {
+		return 5985
+	}
+	return 5986
+}
+
 // SettingsFor reads the settings from the host as Ansible does: port 5986
 // and https by default, ntlm transport, message encryption when the
 // transport is http
@@ -64,10 +84,7 @@ func SettingsFor(host types.Host) (Settings, error) {
 	}
 	scheme := hostVar(host, "ansible_winrm_scheme")
 	if s.Port == 0 {
-		s.Port = 5986
-		if scheme == "http" {
-			s.Port = 5985
-		}
+		s.Port = defaultPort(host)
 	}
 	switch scheme {
 	case "":

@@ -11,13 +11,19 @@ import (
 // the file back: its old content, mode and owner, or its absence. seq is the
 // task's position in the run; later changes are undone first.
 func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnapshot, bool) {
+	connection := t.Connection
+	if t.Target != nil {
+		host, connection = t.Target.Name, t.Target.ConnectionType()
+	} else if t.Delegate != "" {
+		host = t.Delegate
+	}
 	before := t.Before
 	if before == nil {
-		return ResourceSnapshot{}, false
+		return ResourceSnapshot{Host: host, Connection: connection}, false
 	}
 	path, _ := before["path"].(string)
 	r := ResourceSnapshot{
-		Type: "file", Identifier: path, Host: host, State: before,
+		Type: "file", Identifier: path, Host: host, Connection: connection, State: before,
 		Action: "modified", Module: t.Module, TaskName: t.TaskName,
 	}
 	args := map[string]interface{}{}
@@ -29,7 +35,7 @@ func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnaps
 	kind, _ := before["kind"].(string)
 	switch kind {
 	case "packages", "service", "user", "group":
-		return systemResource(t, host, seq, before, args)
+		return systemResource(r, seq, before, args)
 	}
 	switch {
 	case kind == "absent":
@@ -64,10 +70,10 @@ func copyAttrs(args, before map[string]interface{}) {
 }
 
 // systemResource is the rollback of a package, service, user or group task
-func systemResource(t types.TaskResult, host string, seq int, before, args map[string]interface{}) (ResourceSnapshot, bool) {
+func systemResource(r ResourceSnapshot, seq int, before, args map[string]interface{}) (ResourceSnapshot, bool) {
 	kind, _ := before["kind"].(string)
 	name, _ := before["name"].(string)
-	r := ResourceSnapshot{Type: kind, Identifier: name, Host: host, State: before, Action: "modified", Module: t.Module, TaskName: t.TaskName}
+	r.Type, r.Identifier = kind, name
 	notReversible := func(reason string) (ResourceSnapshot, bool) {
 		r.State = map[string]interface{}{"kind": kind, "reason": reason}
 		return r, true

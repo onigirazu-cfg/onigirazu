@@ -41,9 +41,10 @@ const (
 
 // Record is one resource on one host
 type Record struct {
-	Host string `json:"host"`
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	Host       string `json:"host"`
+	Connection string `json:"connection,omitempty"`
+	Type       string `json:"type"`
+	ID         string `json:"id"`
 	// Tasks are the keys of the tasks that claim it; none: an orphan
 	Tasks []string `json:"tasks"`
 	// TaskName is the name of the task that claimed it last
@@ -51,7 +52,9 @@ type Record struct {
 	Origin   string                 `json:"origin"`
 	Before   map[string]interface{} `json:"before,omitempty"`
 	// A former delegated claim can still refer to a shared resource.
-	HadDelegation  bool      `json:"had_delegation,omitempty"`
+	HadDelegation bool `json:"had_delegation,omitempty"`
+	// Moved: claimed over another connection type, maybe on another machine.
+	Moved          bool      `json:"moved,omitempty"`
 	PreventDestroy bool      `json:"prevent_destroy,omitempty"`
 	FirstApplied   time.Time `json:"first_applied"`
 	LastApplied    time.Time `json:"last_applied"`
@@ -67,7 +70,7 @@ func (r *Record) Action() string {
 	switch {
 	// A delegated capture may describe another machine than r.Host:
 	// never undo it on r.Host.
-	case r.PreventDestroy, r.HadDelegation:
+	case r.PreventDestroy, r.HadDelegation, r.Moved:
 		return ActionForget
 	case r.Origin == OriginCreated:
 		return ActionDestroy
@@ -299,6 +302,7 @@ func (s *State) indexRecords() {
 				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
 			}
 			prev.HadDelegation = prev.HadDelegation || r.HadDelegation
+			prev.Moved = prev.Moved || r.Moved || prev.Connection != r.Connection
 			prev.PreventDestroy = prev.PreventDestroy || r.PreventDestroy
 			continue
 		}
@@ -435,9 +439,10 @@ func keepClaim(key string, r *Record, hr *hostRun, scopes Scopes) bool {
 }
 
 type claim struct {
-	delegated bool
-	key, task string
-	res       types.ManagedResource
+	connection string
+	delegated  bool
+	key, task  string
+	res        types.ManagedResource
 }
 
 type hostRun struct {
@@ -462,6 +467,10 @@ func (hr *hostRun) add(t types.TaskResult) {
 	if hr.declared[t.TaskKey] == nil {
 		hr.declared[t.TaskKey] = map[string]bool{}
 	}
+	connection := ""
+	if t.Target != nil {
+		connection = t.Target.ConnectionType()
+	}
 	for _, res := range t.Resources {
 		if res.Absent {
 			hr.absent = append(hr.absent, res)
@@ -469,14 +478,14 @@ func (hr *hostRun) add(t types.TaskResult) {
 		}
 		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
 		hr.claimed[recordKey("", res.Type, res.ID)] = true
-		hr.claims = append(hr.claims, claim{delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
+		hr.claims = append(hr.claims, claim{connection: connection, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
 	}
 }
 
 func (s *State) claim(host string, c claim, now time.Time) {
 	r := s.Find(host, c.res.Type, c.res.ID)
 	if r == nil {
-		r = &Record{Host: host, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
+		r = &Record{Host: host, Connection: c.connection, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
 			Before: c.res.Before, FirstApplied: now}
 		s.Resources = append(s.Resources, r)
 		if s.index != nil {
@@ -489,6 +498,8 @@ func (s *State) claim(host string, c claim, now time.Time) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
 	r.HadDelegation = r.HadDelegation || c.delegated
+	r.Moved = r.Moved || r.Connection != c.connection
+	r.Connection = c.connection
 	r.TaskName = c.task
 	r.LastApplied = now
 	r.PreventDestroy = c.res.PreventDestroy
@@ -574,5 +585,5 @@ func UndoResult(r *Record) types.TaskResult {
 		// a directory onigirazu made may hold data someone else put there
 		before["_keep_nonempty_dir"] = true
 	}
-	return types.TaskResult{Host: r.Host, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
+	return types.TaskResult{Host: r.Host, Connection: r.Connection, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
 }

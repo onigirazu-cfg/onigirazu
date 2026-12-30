@@ -21,6 +21,7 @@ type Host struct {
 	// Kept: the group has this entry from an earlier inventory source and the
 	// later one does not list the host. Entries of the host in other groups win.
 	Kept                  bool   `yaml:"-" json:"-"`
+	ImplicitLocalhost     bool   `yaml:"-" json:"-"`
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
@@ -56,6 +57,29 @@ type Host struct {
 	// Environment of the current task, set by the registry for the executor
 	Environment  map[string]string `yaml:"-" json:"-"`
 	BecomeMethod string            `yaml:"-" json:"-"`
+}
+
+// ConnectionType returns the short name of the explicit connection type, ""
+// if none is set. Another value connects over SSH; it is not returned as it
+// is, a wrong template could hold a secret.
+func (h Host) ConnectionType() string {
+	name, _ := h.Vars["onigirazu_connection"].(string)
+	if name == "" {
+		name, _ = h.Vars["ansible_connection"].(string)
+	}
+	switch name {
+	case "":
+		return ""
+	case "local", "ansible.builtin.local", "ansible.legacy.local":
+		return "local"
+	case "docker", "community.docker.docker":
+		return "docker"
+	case "podman", "containers.podman.podman":
+		return "podman"
+	case "winrm", "ansible.builtin.winrm", "ansible.legacy.winrm":
+		return "winrm"
+	}
+	return "ssh"
 }
 
 // UnmarshalYAML implements custom YAML unmarshaling for Host
@@ -866,6 +890,7 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 
 // Play represents a set of tasks to execute
 type Play struct {
+	Connection   string                 `yaml:"connection,omitempty" json:"connection,omitempty"`
 	Name         string                 `yaml:"name"`
 	Hosts        string                 `yaml:"hosts"`
 	Vars         map[string]interface{} `yaml:"vars,omitempty"`
@@ -954,6 +979,9 @@ func (pb *Playbook) UnmarshalYAML(unmarshal func(interface{}) error) error {
 
 // TaskResult represents the result of task execution
 type TaskResult struct {
+	// Target holds credentials. Only the name and connection type may be saved.
+	Target     *Host  `json:"-" yaml:"-"`
+	Connection string `json:"-" yaml:"-"` // saved type for orphan cleanup
 	// Before is what a file module found before changing it (for rollback);
 	// kept out of every output
 	Before   map[string]interface{} `json:"-" yaml:"-"`

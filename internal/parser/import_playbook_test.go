@@ -29,6 +29,7 @@ func TestImportPlaybook(t *testing.T) {
 	write("playbooks/base.yml", `
 - name: base
   hosts: web
+  connection: "{{ transport }}"
   vars: {level: 2}
   vars_files: [vars.yml]
   tasks:
@@ -51,6 +52,7 @@ func TestImportPlaybook(t *testing.T) {
 
 	base, extra, local := pb.Plays[0], pb.Plays[1], pb.Plays[2]
 	assert.Equal(t, "base", base.Name)
+	assert.Equal(t, "{{ transport }}", base.Connection)
 	assert.Equal(t, "prod", base.Vars["env"])
 	assert.Equal(t, 2, base.Vars["level"], "the play's own vars win")
 	assert.Equal(t, true, base.Vars["from_file"], "vars_files relative to the imported file")

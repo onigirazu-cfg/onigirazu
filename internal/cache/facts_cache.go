@@ -10,8 +10,17 @@ import (
 	"time"
 )
 
+// FactSource identifies the endpoint behind an inventory name.
+type FactSource struct {
+	Connection string `json:"connection"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+}
+
 // SystemFacts represents cached system facts for a host
 type SystemFacts struct {
+	Source *FactSource `json:"source,omitempty"`
+
 	// Operating System
 	OSFamily      string `json:"os_family"`
 	Distribution  string `json:"distribution"`

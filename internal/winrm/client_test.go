@@ -165,3 +165,14 @@ func TestRetryShell(t *testing.T) {
 		t.Errorf("other errors are not retried: %d calls", calls)
 	}
 }
+
+func TestWindowsSSHForward(t *testing.T) {
+	h := types.Host{Address: "localhost", Vars: map[string]any{"ansible_shell_type": "powershell"}}
+	if !IsWindowsSSH(h) {
+		t.Fatal("loopback can forward SSH")
+	}
+	h.Vars["ansible_connection"] = "ansible.builtin.local"
+	if IsWindowsSSH(h) {
+		t.Fatal("explicit local connection")
+	}
+}

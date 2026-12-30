@@ -264,3 +264,13 @@ address: [invalid yaml structure`
 		t.Error("Expected error for invalid YAML, got nil")
 	}
 }
+
+func TestConnectionTypeNames(t *testing.T) {
+	for name, want := range map[string]string{"": "", "secret-value": "ssh", "smart": "ssh", "ansible.legacy.ssh": "ssh",
+		"ansible.builtin.local": "local", "community.docker.docker": "docker", "containers.podman.podman": "podman", "ansible.builtin.winrm": "winrm"} {
+		h := Host{Vars: map[string]any{"ansible_connection": name}}
+		if got := h.ConnectionType(); got != want {
+			t.Errorf("%q: got %q, want %q", name, got, want)
+		}
+	}
+}

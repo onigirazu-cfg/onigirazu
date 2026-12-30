@@ -745,6 +745,7 @@ func (m *Manager) getAllHosts() []types.Host {
 // machine, with the variables of "all" and of host_vars/localhost
 func (m *Manager) implicitLocalhost() types.Host {
 	h := m.hostView(&types.Host{Name: "localhost", Vars: m.inventory.LocalhostVars})
+	h.ImplicitLocalhost = true
 	h.Address, h.Port = "127.0.0.1", 22
 	h.Vars["group_names"] = []any{}
 	if h.User == "" {
@@ -1428,7 +1429,9 @@ var connectionVarNames = func() []string {
 }()
 
 // IsConnectionVar reports whether a variable sets a scalar connection field.
-func IsConnectionVar(name string) bool { return slices.Contains(connectionVarNames, name) }
+func IsConnectionVar(name string) bool {
+	return name == "ansible_connection" || name == "onigirazu_connection" || slices.Contains(connectionVarNames, name)
+}
 
 // SetConnectionOverrides takes the connection variables of the extra vars
 // (-e ansible_user=deploy): as in Ansible they win over the inventory

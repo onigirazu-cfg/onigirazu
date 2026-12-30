@@ -15,6 +15,7 @@ func TestExtraVarsSetTheConnection(t *testing.T) {
 	log := logger.New(false)
 	m := inventory.NewManager(nil, log, nil)
 	host := &types.Host{Name: "app", AnsibleHost: true, Address: "192.0.2.1", User: "deploy", Vars: map[string]interface{}{
+		"ansible_connection": "{{ transport }}", "transport": "local",
 		"ansible_host": "192.0.2.1", "ansible_user": "deploy", "ansible_ssh_private_key_file": "/keys/app"}}
 	require.NoError(t, m.SetInventory(&types.Inventory{Hosts: []types.Host{*host}, Groups: map[string]*types.Group{"web": {Name: "web", Hosts: map[string]*types.Host{"app": host}}}}))
 	m.ApplyHostOverrides("flag", "")
@@ -34,6 +35,8 @@ func TestExtraVarsSetTheConnection(t *testing.T) {
 	require.NoError(t, got.Error)
 	require.Equal(t, "app", got.Host.User)
 
+	require.Equal(t, "local", got.Host.Vars["ansible_connection"])
+	require.Equal(t, "{{ transport }}", run("web", nil).Host.Vars["ansible_connection"])
 	require.Equal(t, "flag", run("web", nil).Host.User) // nothing stays from the runs before
 	require.Equal(t, "/keys/app", run("web", nil).Host.KeyFile)
 

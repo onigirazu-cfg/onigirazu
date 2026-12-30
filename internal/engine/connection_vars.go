@@ -12,6 +12,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -25,21 +26,35 @@ func connectionTemplate(name string, value interface{}) bool {
 	return hasTemplate(value)
 }
 
+// ResolveUndoConnection keeps the saved type, or the raw inventory type for old snapshots.
+func (e *ExecutionEngine) ResolveUndoConnection(ctx context.Context, host types.Host, saved string) (types.Host, error) {
+	if saved != "" {
+		host.Vars = e.mergeVariables(host.Vars)
+		host.Vars["ansible_connection"] = saved
+		if _, ok := host.Vars["onigirazu_connection"]; ok {
+			host.Vars["onigirazu_connection"] = saved
+		}
+	}
+	return e.resolveHostConnection(ctx, host, nil, "", true)
+}
+
 // resolveConnection freezes a host's connection settings before the play connects.
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
+	return e.resolvePlayConnection(ctx, host, playVars, "")
+}
+
+func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.Host, playVars map[string]interface{}, keyword string) (types.Host, error) {
+	return e.resolveHostConnection(ctx, host, playVars, keyword, false)
+}
+
+func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.Host, playVars map[string]any, keyword string, fixedType bool) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
-	ctx = e.lazyVariables(ctx, &host, vars, true, playVars)
+	ctx = e.lazyVariables(ctx, &host, vars, true, fixedType, playVars)
 	if pending := expression.Scope(ctx); len(pending) > 0 {
 		vars = e.mergeVariables(vars, pending)
 	}
-	// localhost over the local connection uses none of these settings: a login
-	// in group_vars/all that needs a variable of other hosts must not stop it
-	connection := host.Vars["onigirazu_connection"] // as ssh.IsLocal reads it
-	if connection == nil {
-		connection = host.Vars["ansible_connection"]
-	}
-	unused := host.Name == "localhost" && connection == "local"
+	unused := false
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
 		// -e wins whichever alias it is given under: -e ansible_user=x over
 		// an inventory onigirazu_user
@@ -74,6 +89,38 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 		}
 		return "", "", false, nil
 	}
+	connection := "local"
+	if fixedType {
+		connection = host.ConnectionType()
+	} else if !host.ImplicitLocalhost {
+		var err error
+		var alias string
+		connection, alias, _, err = resolve(false, "onigirazu_connection", "ansible_connection")
+		if err == nil && alias == "onigirazu_connection" && connection == "" {
+			connection, _, _, err = resolve(false, "ansible_connection")
+		}
+		if err != nil {
+			return host, err
+		}
+		if connection == "" {
+			connection = keyword
+			if hasTemplate(keyword) {
+				connection, err = e.renderEvaluation(ctx, keyword, vars)
+				if err != nil {
+					return host, fmt.Errorf("host %s: connection: %w", host.Name, err)
+				}
+			}
+		}
+	}
+	if !fixedType && connection != "" {
+		host.Vars = e.mergeVariables(host.Vars)
+		host.Vars["ansible_connection"] = connection
+		if _, ok := host.Vars["onigirazu_connection"]; ok {
+			host.Vars["onigirazu_connection"] = connection
+		}
+	}
+	// A local localhost does not need the login of the other hosts.
+	unused = host.Name == "localhost" && ssh.IsLocalConnection(connection)
 	fields := []struct {
 		target *string
 		secret bool
@@ -112,6 +159,8 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 			return host, fmt.Errorf("host %s: %s %q is not a port", host.Name, name, value)
 		}
 		host.Port = port
+	} else {
+		winrm.ApplyDefaultPort(&host)
 	}
 	var args []string
 	argsPresent := false

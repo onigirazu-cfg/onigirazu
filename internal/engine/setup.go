@@ -20,7 +20,7 @@ import (
 func (e *ExecutionEngine) runSetup(ctx context.Context, task *types.Task, host, target *types.Host,
 	args map[string]interface{}, playResult *types.PlayResult) error {
 	start := time.Now()
-	result := types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module,
+	result := types.TaskResult{TaskName: task.Name, Host: host.Name, Target: target, Module: task.Module,
 		Success: true, Timestamp: start, Output: map[string]interface{}{}}
 	factPath, _ := args["fact_path"].(string)
 	sf, err := e.factsGatherer.Regather(ctx, *target, factPath)
