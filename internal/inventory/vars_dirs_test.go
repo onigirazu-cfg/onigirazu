@@ -131,3 +131,28 @@ func TestVarsDirNextToPlaybookWins(t *testing.T) {
 	assert.Equal(t, "eu", hosts[0].Vars["region"], "the inventory's still apply")
 	assert.Equal(t, "primary", hosts[0].Vars["role"])
 }
+
+func TestImplicitLocalhostVarsFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"hosts.yml":               "groups:\n  web:\n    hosts:\n      example.com: {}\n",
+		"group_vars/all.yml":      "shared: true\nlevel: group\n",
+		"host_vars/localhost.yml": "level: host\nansible_user: deploy\n",
+	})
+	p := parser.NewEnhancedParser(nil, &mockLogger{})
+	path := filepath.Join(dir, "hosts.yml")
+	inv, err := NewMultiSourceLoader(p, &mockLogger{}, newMockCache(), 0).LoadFromMultipleSources(t.Context(), []string{path})
+	require.NoError(t, err)
+	m := NewManager(p, &mockLogger{}, newMockCache())
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("localhost")
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+	require.Equal(t, "host", hosts[0].Vars["level"])
+	require.Equal(t, true, hosts[0].Vars["shared"])
+	require.Equal(t, "deploy", hosts[0].User)
+	all, err := m.GetHosts("all")
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, "example.com", all[0].Name)
+}

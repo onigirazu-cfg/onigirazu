@@ -33,6 +33,13 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 	if pending := expression.Scope(ctx); len(pending) > 0 {
 		vars = e.mergeVariables(vars, pending)
 	}
+	// localhost over the local connection uses none of these settings: a login
+	// in group_vars/all that needs a variable of other hosts must not stop it
+	connection := host.Vars["onigirazu_connection"] // as ssh.IsLocal reads it
+	if connection == nil {
+		connection = host.Vars["ansible_connection"]
+	}
+	unused := host.Name == "localhost" && connection == "local"
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
 		// -e wins whichever alias it is given under: -e ansible_user=x over
 		// an inventory onigirazu_user
@@ -48,6 +55,12 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 		}
 		if name, v := pick(); name != "" {
 			value, err := expression.Finalize(v)
+			if err != nil && unused {
+				if e.logger != nil { // onigirazu run has none
+					e.logger.Debug("host localhost: %s cannot be rendered, it is left out", name)
+				}
+				return "", name, false, nil
+			}
 			if err != nil {
 				if secret {
 					return "", name, true, fmt.Errorf("host %s: %s: template rendering failed", host.Name, name)

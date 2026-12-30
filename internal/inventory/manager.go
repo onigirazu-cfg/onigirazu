@@ -168,7 +168,13 @@ func (m *Manager) hostsForPattern(pattern string) ([]types.Host, error) {
 	case "all":
 		return m.getAllHosts(), nil
 	case "localhost":
-		return []types.Host{m.getLocalhostHost()}, nil
+		// the key of a group may be another name
+		for _, h := range allEntries(m.inventory.Groups) {
+			if h.Name == "localhost" {
+				return []types.Host{m.hostView(h)}, nil
+			}
+		}
+		return []types.Host{m.implicitLocalhost()}, nil
 	}
 	if group := m.inventory.Groups[pattern]; group != nil {
 		return m.getGroupHosts(group), nil
@@ -201,7 +207,7 @@ func (m *Manager) hostsForPattern(pattern string) ([]types.Host, error) {
 		}
 	}
 	inv := hostpattern.Inventory{Hosts: names, Groups: groups}
-	// Only a literal localhost requests the local connection. Keep it out of all and globs.
+	// Only a literal localhost can add the implicit host.
 	local := strings.Contains(pattern, "localhost") && slices.Contains(inv.Parts(pattern), "localhost")
 	if local {
 		groups["localhost"] = []string{"localhost"}
@@ -228,8 +234,8 @@ func (m *Manager) hostsForPattern(pattern string) ([]types.Host, error) {
 	}
 	hosts := make([]types.Host, 0, len(selected))
 	for _, name := range selected {
-		if name == "localhost" && local {
-			hosts = append(hosts, m.getLocalhostHost())
+		if name == "localhost" && byName[name] == nil {
+			hosts = append(hosts, m.implicitLocalhost())
 		} else {
 			hosts = append(hosts, m.hostView(byName[name]))
 		}
@@ -696,6 +702,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 
 // processGroupVariables processes and merges group variables
 func (m *Manager) processGroupVariables(inventory *types.Inventory) {
+	redactPasswords(inventory.LocalhostVars)
 	for _, group := range inventory.Groups {
 		if group.Vars == nil {
 			group.Vars = make(map[string]interface{})
@@ -731,15 +738,19 @@ func (m *Manager) getAllHosts() []types.Host {
 	return hosts
 }
 
-// getLocalhostHost returns localhost host configuration
-func (m *Manager) getLocalhostHost() types.Host {
-	return types.Host{
-		Name:    "localhost",
-		Address: "127.0.0.1",
-		Port:    22,
-		User:    "root",
-		Vars:    map[string]interface{}{"onigirazu_connection": "local"},
+// implicitLocalhost is a localhost that is not in the inventory: always this
+// machine, with the variables of "all" and of host_vars/localhost
+func (m *Manager) implicitLocalhost() types.Host {
+	h := m.hostView(&types.Host{Name: "localhost", Vars: m.inventory.LocalhostVars})
+	h.Address, h.Port = "127.0.0.1", 22
+	h.Vars["group_names"] = []any{}
+	if h.User == "" {
+		h.User = "root"
 	}
+	// The engine resolves the address and port again from these variables.
+	h.Vars["onigirazu_host"], h.Vars["onigirazu_port"] = h.Address, h.Port
+	h.Vars["onigirazu_connection"], h.Vars["ansible_connection"] = "local", "local"
+	return h
 }
 
 // getGroupHosts returns all hosts from a specific group

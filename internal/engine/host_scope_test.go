@@ -9,6 +9,7 @@ import (
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -369,4 +370,39 @@ func TestDynamicMetaFlush(t *testing.T) {
 	task := types.Task{Module: types.DynamicAction, Args: map[string]any{"_action": "{{ selector }} flush_handlers"}}
 	require.NoError(t, e.executeTask(t.Context(), &task, hosts, map[string]any{"selector": "meta"}, &types.PlayResult{}))
 	require.Equal(t, true, e.getHostVar(hosts[0].Name, "ran"))
+}
+
+func TestImplicitLocalhostScope(t *testing.T) {
+	e, _ := becomeExprEngine(t)
+	inv := inventory.NewManager(nil, e.logger, nil)
+	e.inventoryMgr = inv
+	require.NoError(t, inv.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
+		"all": {Name: "all", Hosts: map[string]*types.Host{"example.com": {Name: "example.com"}},
+			Vars: map[string]any{"ansible_host": "192.0.2.9", "ansible_port": 2222, "ansible_connection": "ssh",
+				"ansible_user": "{{ login_of_other_hosts }}"}},
+	}, LocalhostVars: map[string]any{"ansible_become_password": "localhost-example-secret"}}))
+	require.NotContains(t, logger.Scrub("localhost-example-secret"), "example")
+	local, err := inv.GetHosts("localhost")
+	require.NoError(t, err)
+	h, err := e.resolveConnection(t.Context(), local[0], nil)
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1", h.Address)
+	require.Equal(t, 22, h.Port)
+	require.Equal(t, "local", h.Vars["onigirazu_connection"])
+	save := types.Task{Module: "set_fact", Args: map[string]any{"saved": "earlier"}}
+	require.NoError(t, e.executeTask(t.Context(), &save, local, nil, &types.PlayResult{}))
+	hosts, err := inv.GetHosts("all")
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+	for _, code := range []string{
+		"hostvars['localhost'] is defined",
+		"hostvars['localhost'].saved == 'earlier'",
+		"hostvars['localhost'].ansible_connection == 'local'",
+		"hostvars['localhost'].group_names == []",
+		"'localhost' not in hostvars.keys()",
+		"'localhost' not in groups.all",
+	} {
+		task := types.Task{Module: "assert", Args: map[string]any{"that": code}}
+		require.NoError(t, e.executeTask(t.Context(), &task, hosts, nil, &types.PlayResult{}), code)
+	}
 }

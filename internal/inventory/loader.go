@@ -159,8 +159,9 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 
 	// Build final inventory with merged data
 	inventory := &types.Inventory{
-		Hosts:  msl.buildHostsList(),
-		Groups: msl.groupMap,
+		Hosts:         msl.buildHostsList(),
+		LocalhostVars: msl.hostVarsFiles["localhost"],
+		Groups:        msl.groupMap,
 	}
 
 	if msl.trackSources {
