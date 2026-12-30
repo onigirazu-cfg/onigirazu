@@ -59,9 +59,9 @@ func TestChangesAndMarkRolledBack(t *testing.T) {
 	assert.Equal(t, "web1", changes[0].Host)
 
 	e := &ExecutionEngine{}
-	e.markRolledBack(r, changes[:1])
+	e.markRolledBack(changes[:1], r)
 	assert.True(t, r.Hosts[0].Tasks[0].RolledBack)
 	assert.False(t, r.Hosts[0].Tasks[3].RolledBack)
-	e.markRolledBack(r, changes)
+	e.markRolledBack(changes, &types.PlayResult{}, r)
 	assert.False(t, r.Hosts[0].Tasks[4].RolledBack)
 }

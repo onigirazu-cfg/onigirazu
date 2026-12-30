@@ -201,6 +201,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 			reason = "tasks failed"
 		}
 
+		batchChanges := changesOf(batchResult)
 		// a healthy canary soaks, then is checked again
 		if len(unhealthy) == 0 && report.Canary && e.safe.CanaryPause > 0 && i < len(batches)-1 && len(play.HealthCheck) > 0 {
 			e.logger.Info("Canary healthy; checking again in %s", e.safe.CanaryPause)
@@ -210,13 +211,16 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 				finish()
 				return result, werr
 			}
-			again := e.recheck(ctx, play, &health, result)
+			var checks types.PlayResult
+			again := e.recheck(ctx, play, &health, &checks)
+			result.Hosts = append(result.Hosts, checks.Hosts...)
+			result.Tasks = append(result.Tasks, checks.Tasks...)
+			batchChanges = append(batchChanges, changesOf(&checks)...)
 			if len(again) > 0 {
 				unhealthy, reason = again, "health checks failed after the canary pause"
 			}
 		}
 
-		batchChanges := changesOf(batchResult)
 		if len(unhealthy) == 0 {
 			e.logger.Info("Play '%s': %s healthy", play.Name, label)
 			e.notifyBatch("healthy", report)
@@ -262,6 +266,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		}
 	}
 	finish()
+	e.rolloutPlays = append(e.rolloutPlays, result)
 	return result, nil
 }
 
@@ -295,7 +300,7 @@ func changesOf(r *types.PlayResult) []types.TaskResult {
 	var out []types.TaskResult
 	for _, h := range r.Hosts {
 		for _, t := range h.Tasks {
-			if t.Changed && !t.Failed && !t.Checked {
+			if t.ChangedHost() {
 				if t.Host == "" || t.Target != nil {
 					t.Host = h.Host
 				}
@@ -323,7 +328,11 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, h
 	report.Undone = rep.Undone
 	report.Irreversible = rep.Irreversible
 	report.RollbackErrors = rep.Failed
-	e.markRolledBack(result, undo)
+	if e.safe.Scope == "run" {
+		e.markRolledBack(undo, append(slices.Clone(e.rolloutPlays), result)...)
+	} else {
+		e.markRolledBack(undo, result)
+	}
 	if len(rep.Irreversible) > 0 {
 		e.logger.Warn("Kept (no previous state): %s", strings.Join(rep.Irreversible, "; "))
 	}
@@ -356,20 +365,22 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, h
 
 // markRolledBack flags the undone changes in the play result, so the run
 // snapshot does not undo them again
-func (e *ExecutionEngine) markRolledBack(result *types.PlayResult, undo []types.TaskResult) {
+func (e *ExecutionEngine) markRolledBack(undo []types.TaskResult, results ...*types.PlayResult) {
 	type key struct{ host, task string }
 	count := map[key]int{}
 	for _, t := range undo {
 		count[key{t.Host, t.TaskName}]++
 	}
-	for hi := range result.Hosts {
-		h := &result.Hosts[hi]
-		for ti := range h.Tasks {
-			t := &h.Tasks[ti]
-			k := key{h.Host, t.TaskName}
-			if t.Changed && !t.Failed && !t.Checked && count[k] > 0 {
-				t.RolledBack = true
-				count[k]--
+	for _, result := range results {
+		for hi := range result.Hosts {
+			h := &result.Hosts[hi]
+			for ti := range h.Tasks {
+				t := &h.Tasks[ti]
+				k := key{h.Host, t.TaskName}
+				if t.ChangedHost() && count[k] > 0 {
+					t.RolledBack = true
+					count[k]--
+				}
 			}
 		}
 	}

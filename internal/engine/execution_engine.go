@@ -179,6 +179,7 @@ type ExecutionEngine struct {
 	freeStrategy   bool   // the play runs with strategy: free
 	playThrottle   string // the play's throttle, for tasks without their own
 	rolloutApplied []types.TaskResult
+	rolloutPlays   []*types.PlayResult // finished plays, a rollback of the run marks them
 	rolloutReports []types.BatchReport
 }
 
@@ -528,8 +529,8 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.failedHosts = nil
 	e.hostsVersion++
 	e.inventoryView.reset(nil, false)
-	e.rolloutApplied = nil
-	defer func() { e.rolloutApplied = nil }()
+	e.rolloutApplied, e.rolloutPlays = nil, nil
+	defer func() { e.rolloutApplied, e.rolloutPlays = nil, nil }()
 	e.rolloutReports = nil
 	e.taskKeys = nil
 	e.declarations = nil
@@ -1657,6 +1658,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		return e.startAsyncJob(moduleCtx, task, moduleTask, host, target, taskVars, playResult)
 	}
 
+	var before map[string]any // found by the first attempt that changed the host
 	resultBound := false
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		// async: the task may run at most that many seconds (Ansible polls
@@ -1666,7 +1668,14 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			runCtx, cancelRun = context.WithTimeout(moduleCtx, limit)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
-		result.Checked = result.Checked || check
+		if module != "async_status" { // it says whether the job was checked
+			result.Checked = check
+		}
+		if before != nil {
+			result.Before, result.ChangedEarlier = before, true
+		} else if result.Changed && !result.Checked {
+			before = result.Before
+		}
 		applyDiffKeyword(task, &result)
 		err = taskOutcome(&result, err, runCtx, moduleCtx, task)
 		cancelRun()

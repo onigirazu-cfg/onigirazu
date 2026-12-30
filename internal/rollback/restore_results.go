@@ -21,7 +21,7 @@ type RestoreReport struct {
 func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.TaskResult) RestoreReport {
 	var report RestoreReport
 	for i, t := range slices.Backward(results) {
-		if !t.Changed || t.Failed {
+		if !t.ChangedHost() {
 			continue
 		}
 		res, ok := ResourceFromResult(t, t.Host, i+1)

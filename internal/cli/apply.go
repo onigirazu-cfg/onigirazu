@@ -1424,7 +1424,7 @@ func changedForReal(result *types.PlaybookResult) bool {
 	for _, play := range result.Plays {
 		for _, host := range play.Hosts {
 			for _, t := range host.Tasks {
-				if t.Changed && !t.Checked && !t.RolledBack {
+				if t.ChangedHost() && !t.RolledBack {
 					return true
 				}
 			}
@@ -1448,7 +1448,7 @@ func saveRunSnapshot(homeDir, playbookPath string, result *types.PlaybookResult,
 			for _, task := range host.Tasks {
 				seq++
 				// a rollback of an unhealthy batch undid it, or check mode only planned it
-				if !task.Changed || task.RolledBack || task.Checked {
+				if !task.Changed && !task.ChangedEarlier || task.RolledBack || task.Checked {
 					continue
 				}
 				if r, ok := rollback.ResourceFromResult(task, host.Host, seq); ok {
