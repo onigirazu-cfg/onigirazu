@@ -99,6 +99,10 @@ def inventory(name):
             return name + ".yml", json.dumps(tree)
         if form == "beside":  # some groups are next to all
             beside = {g: tree.pop(g) for g in list(tree) if R.random() < .5}
+            children = (beside.get("site") or tree.get("site") or {}).get("children", {})
+            for g in list(children):  # a child named under site, but written at the top
+                if R.random() < .5:
+                    beside[g], children[g] = children[g], None
             return name + ".yml", json.dumps(shuffled({"all": top, **beside}))
         return name + ".yml", json.dumps({"all": top})
     text = ""

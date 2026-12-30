@@ -126,3 +126,21 @@ note: text
 		}
 	}
 }
+
+func TestYAMLNumberAmongKeys(t *testing.T) {
+	m := loadFiles(t, [2]string{"a.yml", "all:\n  1: note\n  hosts:\n    app: {2: x, tier: one}\n    101:\nweb:\n  hosts:\n    other:\n"})
+	hosts, err := m.GetHosts("all")
+	require.NoError(t, err)
+	require.Len(t, hosts, 3)
+	hosts, err = m.GetHosts("app")
+	require.NoError(t, err)
+	require.Equal(t, "one", hosts[0].Vars["tier"])
+}
+
+func TestYAMLTopGroupThatIsAChild(t *testing.T) {
+	m := loadFiles(t, [2]string{"a.yml", "all:\n  children:\n    site:\n      children:\n        web:\n  vars: {x: 1}\nweb:\n  hosts:\n    app:\ndb:\n  hosts:\n    db1:\n"})
+	require.Equal(t, []string{"site", "db"}, m.inventory.Groups["all"].Children)
+	hosts, err := m.GetHosts("site")
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+}

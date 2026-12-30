@@ -1244,17 +1244,30 @@ func (w *ansibleWalk) ordered(path string, m map[string]interface{}) []string {
 // children, as in Ansible.
 func (w *ansibleWalk) top(groups map[string]interface{}) {
 	all := w.group("all", "", nil, 0)
+	var beside []string
 	for _, name := range w.ordered(topGroups, groups) {
 		if name == "all" {
 			w.group(name, groupPath("", name), groups[name], 0)
 			continue
 		}
-		switch groups[name].(type) {
-		case nil, map[string]interface{}:
-			w.group(name, groupPath("", name), groups[name], 1)
-			all.Children = appendUnique(all.Children, name)
-		default:
+		if _, ok := stringKeys(groups[name]); !ok && groups[name] != nil {
 			w.p.logger.Warn("inventory: %q is not a group, it is skipped", name)
+			continue
+		}
+		w.group(name, groupPath("", name), groups[name], 1)
+		beside = append(beside, name)
+	}
+	inner := make(map[string]bool)
+	for _, group := range w.inventory.Groups {
+		if group != all {
+			for _, child := range group.Children {
+				inner[child] = true
+			}
+		}
+	}
+	for _, name := range beside {
+		if !inner[name] {
+			all.Children = appendUnique(all.Children, name)
 		}
 	}
 }
@@ -1265,7 +1278,7 @@ func (w *ansibleWalk) group(name, path string, data interface{}, depth int) *typ
 		group = &types.Group{Name: name, Hosts: map[string]*types.Host{}, Children: []string{}, Vars: map[string]interface{}{}}
 		w.inventory.Groups[name] = group
 	}
-	m, ok := data.(map[string]interface{})
+	m, ok := stringKeys(data)
 	if !ok || depth > 32 {
 		return group
 	}
@@ -1278,12 +1291,16 @@ func (w *ansibleWalk) group(name, path string, data interface{}, depth int) *typ
 		}
 		settings = nil
 	}
-	if vars, ok := m["vars"].(map[string]interface{}); ok {
+	if vars, ok := stringKeys(m["vars"]); ok {
 		for k, v := range vars {
 			group.Vars[k] = v
 		}
 	}
-	switch children := m["children"].(type) {
+	children := m["children"]
+	if byName, ok := stringKeys(children); ok {
+		children = byName
+	}
+	switch children := children.(type) {
 	case map[string]interface{}:
 		for _, childName := range w.ordered(path+"/children", children) {
 			w.group(childName, groupPath(path, childName), children[childName], depth+1)
@@ -1305,7 +1322,7 @@ func (w *ansibleWalk) group(name, path string, data interface{}, depth int) *typ
 
 // hosts lists the hosts of a group and returns what adds their settings.
 func (w *ansibleWalk) hosts(group, path string, m map[string]interface{}) []func() {
-	hostsData, ok := m["hosts"].(map[string]interface{})
+	hostsData, ok := stringKeys(m["hosts"])
 	if !ok {
 		return nil
 	}
@@ -1323,7 +1340,7 @@ func (w *ansibleWalk) hosts(group, path string, m map[string]interface{}) []func
 				w.p.logger.Warn("inventory group %s, host %q: %v", group, key, err)
 			}
 		}
-		settings, _ := hostsData[key].(map[string]interface{})
+		settings, _ := stringKeys(hostsData[key])
 		for _, name := range names {
 			if !w.listed[name] {
 				w.listed[name] = true
@@ -1369,6 +1386,22 @@ func appendUnique(list []string, s string) []string {
 		}
 	}
 	return append(list, s)
+}
+
+// stringKeys is a YAML mapping with its keys as text: one number among the keys
+// (a host named 101) gives the whole mapping another type.
+func stringKeys(v interface{}) (map[string]interface{}, bool) {
+	switch m := v.(type) {
+	case map[string]interface{}:
+		return m, true
+	case map[interface{}]interface{}:
+		out := make(map[string]interface{}, len(m))
+		for k, item := range m {
+			out[fmt.Sprint(k)] = item
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 // isAnsibleScriptOutput tells the JSON of an Ansible inventory script
