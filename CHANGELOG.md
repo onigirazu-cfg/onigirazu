@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check runs that set a connection type outside the inventory:** `ansible_connection` in `-e` or in the variables of a play is used, and so is `connection:` of a play when no variable sets the type, as in Ansible. They were ignored without a message: with `ansible_connection: local` in the inventory, a run with `-e ansible_connection=ssh` ran its commands on the control machine.
 - **Check hosts and groups in separate inventory files:** a host listed by name in a native YAML, JSON or TOML group now uses the address and variables from the host list in another file. It was reached by its name, without its variables. In TOML the group lost the host. A name in a TOML group that no file defines is a host now, as in the other formats.
 - **Check TOML inventories:** `port` in the variables of a group applies to its hosts without a port of their own, as in YAML. They used port 22.
 - An Ansible YAML file can have groups without hosts when another file of the run has the hosts. It was refused.

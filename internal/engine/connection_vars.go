@@ -27,19 +27,17 @@ func connectionTemplate(name string, value interface{}) bool {
 
 // resolveConnection freezes a host's connection settings before the play connects.
 func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host, playVars map[string]interface{}) (types.Host, error) {
+	return e.resolvePlayConnection(ctx, host, playVars, "")
+}
+
+func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.Host, playVars map[string]interface{}, keyword string) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
 	ctx = e.lazyVariables(ctx, &host, vars, true, playVars)
 	if pending := expression.Scope(ctx); len(pending) > 0 {
 		vars = e.mergeVariables(vars, pending)
 	}
-	// localhost over the local connection uses none of these settings: a login
-	// in group_vars/all that needs a variable of other hosts must not stop it
-	connection := host.Vars["onigirazu_connection"] // as ssh.IsLocal reads it
-	if connection == nil {
-		connection = host.Vars["ansible_connection"]
-	}
-	unused := host.Name == "localhost" && connection == "local"
+	unused := false
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
 		// -e wins whichever alias it is given under: -e ansible_user=x over
 		// an inventory onigirazu_user
@@ -74,6 +72,32 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 		}
 		return "", "", false, nil
 	}
+	connection := "local"
+	if !host.ImplicitLocalhost {
+		var err error
+		connection, _, _, err = resolve(false, "onigirazu_connection", "ansible_connection")
+		if err != nil {
+			return host, err
+		}
+		if connection == "" {
+			connection = keyword
+			if hasTemplate(keyword) {
+				connection, err = e.renderEvaluation(ctx, keyword, vars)
+				if err != nil {
+					return host, fmt.Errorf("host %s: connection: %w", host.Name, err)
+				}
+			}
+		}
+	}
+	if connection != "" {
+		host.Vars = e.mergeVariables(host.Vars)
+		host.Vars["ansible_connection"] = connection
+		if _, ok := host.Vars["onigirazu_connection"]; ok {
+			host.Vars["onigirazu_connection"] = connection
+		}
+	}
+	// A local localhost does not need the login of the other hosts.
+	unused = host.Name == "localhost" && ssh.IsLocalConnection(connection)
 	fields := []struct {
 		target *string
 		secret bool

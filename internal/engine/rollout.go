@@ -139,6 +139,22 @@ func (e *ExecutionEngine) runHealthChecks(ctx context.Context, checks []types.Ta
 	return names
 }
 
+// RestoreHost uses the connection frozen for the rollout. Orphan cleanup
+// runs outside the playbook and uses the inventory and extra variables.
+func (e *ExecutionEngine) RestoreHost(ctx context.Context, name string) (types.Host, error) {
+	if h, ok := e.rolloutHosts[name]; ok {
+		return h, nil
+	}
+	hosts, err := e.inventoryMgr.GetHosts(name)
+	if err != nil {
+		return types.Host{}, err
+	}
+	if len(hosts) == 0 {
+		return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
+	}
+	return e.resolveConnection(ctx, hosts[0], nil)
+}
+
 // executeRollout runs a play batch by batch; after each batch its health is
 // checked, and an unhealthy batch is rolled back (or stops the rollout)
 func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, hosts []types.Host,
@@ -177,6 +193,12 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		}
 
 		unhealthy := e.batchUnhealthy(batch)
+		if e.rolloutHosts == nil || e.safe.Scope != "run" {
+			e.rolloutHosts = make(map[string]types.Host, len(e.rolloutBatch))
+		}
+		for _, h := range e.rolloutBatch {
+			e.rolloutHosts[h.Name] = h
+		}
 		reason := ""
 		switch {
 		case err != nil:
@@ -198,7 +220,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 				return result, werr
 			}
 			leave := e.enterPlay(play)
-			again := e.runHealthChecks(ctx, play.HealthCheck, batch, e.rolloutVars, result)
+			again := e.runHealthChecks(ctx, play.HealthCheck, e.rolloutBatch, e.rolloutVars, result)
 			leave()
 			if len(again) > 0 {
 				unhealthy, reason = again, "health checks failed after the canary pause"
@@ -237,7 +259,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 				undo = append(append([]types.TaskResult{}, e.rolloutApplied...), batchChanges...)
 			}
 			e.notifyBatch("rolling_back", report)
-			e.rollbackBatch(ctx, play, batch, undo, result, &report)
+			e.rollbackBatch(ctx, play, e.rolloutBatch, undo, result, &report)
 			e.rolloutReports = append(e.rolloutReports, report)
 			e.notifyBatch("rolled_back", report)
 			finish()

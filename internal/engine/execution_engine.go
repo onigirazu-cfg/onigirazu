@@ -171,6 +171,8 @@ type ExecutionEngine struct {
 	safe             SafeApply
 	restorer         Restorer
 	rolloutVars      map[string]interface{}
+	rolloutHosts     map[string]types.Host
+	rolloutBatch     []types.Host
 	verifyOnly       bool   // run only the plays' verify: checks (onigirazu verify)
 	skipVerify       bool   // the plays' verify: checks do not run (serve check runs)
 	freeStrategy     bool   // the play runs with strategy: free
@@ -527,6 +529,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.hostsVersion++
 	e.inventoryView.reset(nil, false)
 	e.rolloutApplied = nil
+	defer func() { e.rolloutHosts, e.rolloutBatch = nil, nil }()
 	e.rolloutReports = nil
 	e.taskKeys = nil
 	e.declarations = nil
@@ -842,12 +845,15 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 	resolved := make([]types.Host, 0, len(hosts))
 	connectionErrors := make(map[string]error)
 	for _, host := range hosts {
-		h, err := e.resolveConnection(ctx, host, playVars0)
+		h, err := e.resolvePlayConnection(ctx, host, playVars0, play.Connection)
 		if err != nil {
 			connectionErrors[host.Name] = err
 		} else {
 			resolved = append(resolved, h)
 		}
+	}
+	if e.rolloutEnabled(play) {
+		e.rolloutBatch = resolved
 	}
 	e.mutex.Lock()
 	e.policy.anyErrorsFatal = play.AnyErrorsFatal

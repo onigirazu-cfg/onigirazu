@@ -389,6 +389,9 @@ func TestImplicitLocalhostScope(t *testing.T) {
 	require.Equal(t, "127.0.0.1", h.Address)
 	require.Equal(t, 22, h.Port)
 	require.Equal(t, "local", h.Vars["onigirazu_connection"])
+	forced, err := AdhocConnection(t.Context(), e.templateEngine, inv, local[0], map[string]any{"ansible_connection": "ssh"})
+	require.NoError(t, err)
+	require.Equal(t, "local", forced.Vars["ansible_connection"])
 	save := types.Task{Module: "set_fact", Args: map[string]any{"saved": "earlier"}}
 	require.NoError(t, e.executeTask(t.Context(), &save, local, nil, &types.PlayResult{}))
 	hosts, err := inv.GetHosts("all")

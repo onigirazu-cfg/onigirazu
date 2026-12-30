@@ -21,6 +21,7 @@ type Host struct {
 	// Kept: the group has this entry from an earlier inventory source and the
 	// later one does not list the host. Entries of the host in other groups win.
 	Kept                  bool   `yaml:"-" json:"-"`
+	ImplicitLocalhost     bool   `yaml:"-" json:"-"`
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
@@ -866,6 +867,7 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 
 // Play represents a set of tasks to execute
 type Play struct {
+	Connection   string                 `yaml:"connection,omitempty" json:"connection,omitempty"`
 	Name         string                 `yaml:"name"`
 	Hosts        string                 `yaml:"hosts"`
 	Vars         map[string]interface{} `yaml:"vars,omitempty"`

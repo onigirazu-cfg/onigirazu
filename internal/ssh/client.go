@@ -330,14 +330,21 @@ func Container(host types.Host) (runtime, name string, ok bool) {
 	return "", "", false
 }
 
+// IsLocalConnection recognizes the local connection plugin.
+func IsLocalConnection(name string) bool {
+	return name == "local" || name == "ansible.builtin.local" || name == "ansible.legacy.local"
+}
+
 // IsLocal checks if the host is localhost
 func IsLocal(host types.Host) bool {
 	// An explicit connection type wins
 	for _, key := range []string{"onigirazu_connection", "ansible_connection"} {
-		switch host.Vars[key] {
-		case "local":
+		name, _ := host.Vars[key].(string)
+		if IsLocalConnection(name) {
 			return true
-		case "ssh":
+		}
+		switch name {
+		case "ssh", "ansible.builtin.ssh", "ansible.legacy.ssh":
 			return false
 		}
 	}

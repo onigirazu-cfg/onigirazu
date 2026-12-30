@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
+	"github.com/onigirazu-cfg/onigirazu/internal/engine"
 	"github.com/onigirazu-cfg/onigirazu/internal/executor"
 	"github.com/onigirazu-cfg/onigirazu/internal/importer"
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
@@ -158,7 +159,11 @@ func importHosts(ctx context.Context, patterns []string) ([]types.Host, map[stri
 		for _, h := range found {
 			if !seen[h.Name] {
 				seen[h.Name] = true
-				hosts = append(hosts, h)
+				resolved, err := engine.AdhocConnection(ctx, tmpl, mgr, h, nil)
+				if err != nil {
+					return nil, nil, fmt.Errorf("connection variables: %w", err)
+				}
+				hosts = append(hosts, resolved)
 			}
 		}
 	}

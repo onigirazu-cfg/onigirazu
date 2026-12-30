@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,12 +11,109 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/stretchr/testify/mock"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/template"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestConnectionType(t *testing.T) {
+	for _, kind := range []string{"local", "ssh"} {
+		address, other := "192.0.2.10", "ssh"
+		if kind == "ssh" {
+			address, other = "localhost", "local"
+		}
+		for _, tt := range []struct {
+			name                   string
+			inventory, play, extra map[string]any
+			keyword                string
+		}{
+			{"inventory", map[string]any{"ansible_connection": kind}, nil, nil, other},
+			{"aliases", map[string]any{"onigirazu_connection": kind, "ansible_connection": "docker"}, nil, nil, ""},
+			{"extra", map[string]any{"onigirazu_connection": other, "ansible_connection": "winrm"}, nil, map[string]any{"ansible_connection": kind}, ""},
+			{"extra template", map[string]any{"ansible_connection": other}, nil, map[string]any{"onigirazu_connection": "{{ transport }}", "transport": kind}, ""},
+			{"play", nil, map[string]any{"ansible_connection": kind}, nil, other},
+			{"play template", map[string]any{"transport": kind}, map[string]any{"ansible_connection": "{{ transport }}"}, nil, ""},
+			{"keyword", nil, nil, nil, kind},
+			{"keyword template", map[string]any{"transport": kind, "ansible_connection": "{{ '' }}"}, nil, nil, "{{ transport }}"},
+		} {
+			t.Run(tt.name+"/"+kind, func(t *testing.T) {
+				e := adhocEngine(template.NewEngine(), nil, tt.extra)
+				before := maps.Clone(tt.inventory)
+				h := types.Host{Name: "app", Address: address, Vars: tt.inventory}
+				got, err := e.resolvePlayConnection(t.Context(), h, tt.play, tt.keyword)
+				require.NoError(t, err)
+				require.Equal(t, kind == "local", ssh.IsLocal(got))
+				_, _, container := ssh.Container(got)
+				require.False(t, container)
+				require.False(t, winrm.IsWinRM(got))
+				got.Vars["probe"] = true
+				require.Equal(t, before, h.Vars)
+			})
+		}
+	}
+}
+
+func TestPlayConnectionAndDelegate(t *testing.T) {
+	e, config, _, inv, registry, _ := createTestEngine()
+	config.On("GetDryRun").Return(false)
+	e.templateEngine = template.NewEngine()
+	inv.hosts = []types.Host{{Name: "web1", Address: "192.0.2.11"}}
+	var targets []types.Host
+	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		targets = append(targets, args.Get(2).(types.Host))
+	}).Return(types.TaskResult{Success: true}, nil)
+	play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: there
+      command: echo
+      delegate_to: web1
+  health_check:
+    - name: here
+      command: echo
+`})
+	e.SetSafeApply(SafeApply{Canary: "1", CanaryPause: 1, Scope: "run"})
+	hosts := []types.Host{{Name: "app", Address: "192.0.2.10"}, {Name: "app2", Address: "192.0.2.12"}}
+	result, err := e.executeRollout(t.Context(), play, hosts, []int{1, 1}, true)
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Len(t, targets, 5)
+	for i, name := range []string{"web1", "app", "app", "web1", "app2"} {
+		require.Equal(t, name, targets[i].Name)
+		require.Equal(t, name != "web1", ssh.IsLocal(targets[i]))
+	}
+	restored, err := e.RestoreHost(t.Context(), "app")
+	require.NoError(t, err)
+	require.True(t, ssh.IsLocal(restored))
+	delegate, err := e.delegateHost(t.Context(), "web1", map[string]any{"ansible_connection": "docker"})
+	require.NoError(t, err)
+	runtime, _, ok := ssh.Container(delegate)
+	require.True(t, ok)
+	require.Equal(t, "docker", runtime)
+	e.extraVars = map[string]any{"ansible_connection": "winrm"}
+	delegate, err = e.delegateHost(t.Context(), "web1", nil)
+	require.NoError(t, err)
+	require.True(t, winrm.IsWinRM(delegate))
+	e.extraVars = map[string]any{"ansible_connection": "ssh"}
+	local, err := e.delegateHost(t.Context(), "localhost", nil)
+	require.NoError(t, err)
+	require.True(t, ssh.IsLocal(local))
+}
+
+func TestLocalConnectionIgnoresUnusedLogin(t *testing.T) {
+	e := adhocEngine(template.NewEngine(), nil, nil)
+	h := types.Host{Name: "localhost", Vars: map[string]any{"ansible_user": "{{ missing.login }}"}}
+	got, err := e.resolveConnection(t.Context(), h, map[string]any{"ansible_connection": "{{ 'ansible.builtin.local' }}"})
+	require.NoError(t, err)
+	require.True(t, ssh.IsLocal(got))
+	_, err = e.resolvePlayConnection(t.Context(), h, nil, "ssh")
+	require.ErrorContains(t, err, "ansible_user")
+}
 
 func TestResolveConnectionExtraVars(t *testing.T) {
 	e, _, _, _, _, _ := createTestEngine()
@@ -132,9 +230,16 @@ func TestDelegateConnectionUsesDelegateVars(t *testing.T) {
 	var target types.Host
 	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) { target = args.Get(2).(types.Host) }).Return(types.TaskResult{Success: true}, nil)
 	host := types.Host{Name: "source", Address: "192.0.2.10", Vars: map[string]interface{}{"endpoint": "192.0.2.30"}}
-	err := e.executeTaskOnHost(context.Background(), &types.Task{Name: "delegated", Module: "command", DelegateTo: "delegate"}, &host, nil, &types.PlayResult{})
-	require.NoError(t, err)
-	require.Equal(t, "192.0.2.20", target.Address)
+	for _, kind := range []string{"docker", "local", "winrm"} {
+		host.Vars["ansible_connection"] = kind
+		err := e.executeTaskOnHost(context.Background(), &types.Task{Name: "delegated", Module: "command", DelegateTo: "delegate"}, &host, nil, &types.PlayResult{})
+		require.NoError(t, err)
+		require.Equal(t, "192.0.2.20", target.Address)
+		require.False(t, ssh.IsLocal(target))
+		_, _, container := ssh.Container(target)
+		require.False(t, container)
+		require.False(t, winrm.IsWinRM(target))
+	}
 }
 
 func TestConnectionPreparationFatal(t *testing.T) {

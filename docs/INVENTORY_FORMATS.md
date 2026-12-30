@@ -403,6 +403,7 @@ each row wins. For example, `ansible_ssh_user` in `group_vars/all.yml` wins over
 
 | Setting | Names in order of priority, highest first |
 |---------|------------------------------------------|
+| Connection type | `onigirazu_connection`, `ansible_connection` |
 | Address | `onigirazu_host`, `ansible_ssh_host`, `ansible_host` |
 | Port | `onigirazu_port`, `ansible_ssh_port`, `ansible_port` |
 | User | `onigirazu_user`, `ansible_ssh_user`, `ansible_user` |
@@ -420,13 +421,16 @@ As in Ansible, these variables given with `-e` override the inventory for every 
 (`-e ansible_user=ansible`, `-e @bootstrap.yml` with `ansible_password` and
 `ansible_become_password`).
 
-Connection address, user, port, password, private key and become password variables listed
+Connection type, address, user, port, password, private key and become password variables listed
 above, plus `ansible_ssh_common_args` and `ansible_ssh_extra_args`, may be templates.
 They are rendered per host before connecting, with the same precedence as task variables:
 play vars, then inventory vars (group vars < host vars), then `set_fact` from earlier plays,
 and `-e` extra vars last; `-e` wins. Plain strings are used as they are; a template that
 fails to render fails that host with `connection variables: ...`. With `delegate_to`, the
 delegate's own connection variables are used, rendered when the delegated task runs.
+The play keyword `connection:` accepts a string or template and supplies the type for
+the play's own hosts only when no variable sets it.
+On a task, neither `connection` nor `ansible_connection` sets the connection type.
 A play's own hosts are resolved once at play start, so task `vars:` and `set_fact` within
 that play do not change their connection. A template may use other templated variables
 (`ansible_user: "{{ login }}"` with `login: "{{ deploy_user }}"`).

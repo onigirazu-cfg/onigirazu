@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
+	"github.com/onigirazu-cfg/onigirazu/internal/engine"
 	"github.com/onigirazu-cfg/onigirazu/internal/healthcheck"
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
@@ -104,6 +105,15 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 	}
 	if len(hosts) == 0 {
 		return fmt.Errorf("no hosts found in inventory")
+	}
+
+	for i, host := range hosts {
+		resolved, err := engine.AdhocConnection(ctx, templateEngine, invManager, host, nil)
+		if err != nil { // the other hosts are still checked
+			log.Warn("connection variables: %v", err)
+			continue
+		}
+		hosts[i] = resolved
 	}
 
 	log.Info("Starting health check on %d hosts", len(hosts))

@@ -10,9 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/engine"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/internal/rollback"
+	"github.com/onigirazu-cfg/onigirazu/internal/template"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -135,6 +137,7 @@ func runRollback(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	tmpl := template.NewEngine()
 	executor.WithHosts(func(name string) (types.Host, error) {
 		hosts, err := invManager.GetHosts(name)
 		if err != nil {
@@ -143,7 +146,7 @@ func runRollback(cmd *cobra.Command, args []string) error {
 		if len(hosts) == 0 {
 			return types.Host{}, fmt.Errorf("not in the inventory")
 		}
-		return hosts[0], nil
+		return engine.AdhocConnection(context.Background(), tmpl, invManager, hosts[0], nil)
 	})
 
 	return performRollback(executor, rollbackSnapshotID)
