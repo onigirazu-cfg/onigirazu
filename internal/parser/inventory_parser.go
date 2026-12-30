@@ -495,7 +495,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
 	if all != nil {
-		w := &ansibleWalk{p: p, inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w := &ansibleWalk{p: p, inventory: inventory, raw: map[string]map[string]interface{}{}, namePort: map[string]bool{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
 		// a host may be listed in several groups: its settings from all of
 		// them are merged, then it is parsed once
@@ -506,6 +506,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 				data = raw
 			}
 			if host := p.parseAnsibleHost(name, data); host != nil {
+				host.PortInName = w.namePort[name]
 				hosts[name] = host
 				inventory.Hosts = append(inventory.Hosts, *host)
 			}
@@ -1010,7 +1011,7 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 
 	hostSpec := parts[0]
 	var user, name string
-	port := 22
+	port, namePort := 22, false
 	own := map[string]interface{}{}
 	lineOf := 0 // the line of the host the word is on
 	setOn := map[string]int{}
@@ -1051,6 +1052,7 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 			port = 22
 		} else if port > 0 {
 			own["ansible_port"] = port
+			namePort = true
 		}
 	}
 
@@ -1071,6 +1073,8 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 		User:     user,
 		Vars:     make(map[string]interface{}),
 		HostLine: own,
+
+		PortInName: namePort,
 	}
 
 	words := parts[1:]
@@ -1110,6 +1114,9 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 						replaceEarlier(key)
 						own[key] = n
 					}
+					if key == "ansible_port" && own[key] != nil && setOn[key] == lineOf {
+						host.PortInName = false
+					}
 					continue
 				}
 				switch setting {
@@ -1119,11 +1126,13 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 				case "ansible_port":
 					if isTemplate(value) {
 						setOwn(key, value)
+						host.PortInName = host.PortInName && key != "ansible_port"
 					} else if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 						host.Port = port
 						replaceEarlier(key)
 						if _, err := strconv.Atoi(value); err == nil && port > 0 {
 							own[key] = port
+							host.PortInName = host.PortInName && key != "ansible_port"
 						}
 					}
 				case "ansible_user":
@@ -1147,6 +1156,11 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 					host.Vars[key] = value
 				}
 			}
+		}
+	}
+	for name := range setOn {
+		if _, set := own[name]; !set && name != types.LoginInName {
+			host.Emptied = append(host.Emptied, name)
 		}
 	}
 
@@ -1196,6 +1210,7 @@ type ansibleWalk struct {
 	p         *InventoryParser
 	inventory *types.Inventory
 	raw       map[string]map[string]interface{} // host -> merged settings
+	namePort  map[string]bool                   // hosts with a port only in the name
 	members   map[string][]string               // group -> host names
 	order     []string                          // hosts as they first appear
 	// keyOrder: the order of the keys under "<group>/hosts" and
@@ -1250,13 +1265,18 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 			}
 			settings, _ := hostsData[key].(map[string]interface{})
 			for _, hostName := range names {
-				if w.raw[hostName] == nil {
+				known := w.raw[hostName] != nil
+				if !known {
 					w.raw[hostName] = map[string]interface{}{}
 					w.order = append(w.order, hostName)
 				}
 				raw := w.raw[hostName]
-				if port != 0 {
+				if port != 0 && !known {
 					raw["ansible_port"] = port
+					w.namePort[hostName] = true
+				}
+				if _, set := settings["ansible_port"]; set {
+					delete(w.namePort, hostName)
 				}
 				for k, v := range settings {
 					if len(names) > 1 {

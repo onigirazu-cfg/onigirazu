@@ -92,7 +92,7 @@ func TestIniHostLineAndOtherSources(t *testing.T) {
 		got[r.Name] = types.Host{User: r.User, Password: r.Password, Port: r.Port}
 	}
 	require.Equal(t, types.Host{User: "rescue", Password: "rotated", Port: 2205}, got["node"])
-	require.Equal(t, types.Host{User: "boss", Password: "pa{ss", Port: 2203}, got["brace"])
+	require.Equal(t, types.Host{User: "other", Password: "pa{ss", Port: 2204}, got["brace"])
 }
 
 // A group's sudo password template sees the winning SSH password.

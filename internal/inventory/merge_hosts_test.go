@@ -179,7 +179,7 @@ func TestMergeKeptHostComesLast(t *testing.T) {
 		{"parent", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: {address: 192.0.2.2}}}}"},
 			map[string]string{"parent": "192.0.2.2"}},
 		{"kept child", "ini", []string{"[alpha:children]\nzeta\n[zeta]\napp ansible_host=192.0.2.1\n", "[alpha:children]\nempty\n[empty]\n[beta]\napp ansible_host=192.0.2.2\n"},
-			map[string]string{"all": "192.0.2.2", "alpha": "192.0.2.1"}},
+			map[string]string{"all": "192.0.2.2", "alpha": "192.0.2.2"}},
 		{"bare in a kept child", "yml", []string{"groups: {root: {children: [middle, zeta]}, middle: {children: [bare]}, bare: {hosts: {app: }}, alpha: {hosts: {app: {address: 192.0.2.1}}}, zeta: {}}", "groups: {zeta: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {middle: {children: []}}"},
 			map[string]string{"root": "192.0.2.2", "middle": "192.0.2.1"}},
 		{"listed again", "yml", []string{"groups: {parent: {hosts: {app: }}, alpha: {hosts: {app: {address: 192.0.2.1}}}}", "groups: {parent: {hosts: {}}}", "groups: {parent: {hosts: {app: }, children: [zeta]}, zeta: {hosts: {app: {address: 192.0.2.2}}}}"},
@@ -187,7 +187,7 @@ func TestMergeKeptHostComesLast(t *testing.T) {
 		{"bare in a child", "yml", []string{"groups: {parent: {children: [kid], hosts: {app: {address: 192.0.2.1}}}, kid: {}}", "groups: {parent: {hosts: {other: {}}}, kid: {hosts: {app: }}}"},
 			map[string]string{"parent": "192.0.2.1", "kid": "192.0.2.1"}},
 		{"ungrouped", "ini", []string{"app ansible_host=192.0.2.1\n", "[zeta]\napp ansible_host=192.0.2.2\n"},
-			map[string]string{"all": "192.0.2.1", "zeta": "192.0.2.2"}},
+			map[string]string{"all": "192.0.2.2", "zeta": "192.0.2.2"}},
 		{"without settings", "yml", []string{"groups: {blue: {hosts: {app: }}, green: {hosts: {app: {address: 192.0.2.2}}}}", "groups: {blue: {hosts: {other: {}}}}"},
 			map[string]string{"blue": "192.0.2.2", "all": "192.0.2.2"}},
 	} {
@@ -241,5 +241,40 @@ func TestMergeKeptHostAtRuntime(t *testing.T) {
 			require.Len(t, hosts, 1)
 			assert.Equal(t, user, hosts[0].User, group)
 		}
+	}
+}
+
+func TestJoinedHostSources(t *testing.T) {
+	inv, _, files := loadMergedHosts(t, "ini",
+		"[web]\napp ansible_user=ops tier=edge zone=a\n",
+		"[db]\napp zone=b ansible_port=2201\n[db:vars]\nansible_user=group\nansible_port=22\n")
+	assert.Equal(t, "first.ini", files["tier"])
+	assert.Equal(t, "second.ini", files["zone"])
+	assert.Equal(t, "first.ini", files["ansible_user"])
+	assert.Equal(t, "second.ini", files["ansible_port"])
+	for _, group := range []string{"web", "db"} {
+		vars := inv.Groups[group].Hosts["app"].Vars
+		assert.Equal(t, []any{"edge", "b"}, []any{vars["tier"], vars["zone"]}, "%s: %v", group, vars)
+	}
+}
+
+// a range of Ansible YAML gives a port only to the hosts it lists first
+func TestYamlRangePortOfKnownHost(t *testing.T) {
+	inv, _, _ := loadMergedHosts(t, "yml",
+		`all: {children: {web: {hosts: {app: {}, "s[1:2]:2201": {}}}, zed: {hosts: {"s[1:2]:2202": {}}}}}`,
+		`all: {children: {web: {hosts: {"s[1:3]:2203": {}}}}}`)
+	ports := map[string]int{}
+	for _, h := range inv.Hosts {
+		ports[h.Name] = h.Port
+	}
+	assert.Equal(t, map[string]int{"app": 0, "s1": 2201, "s2": 2201, "s3": 2203}, ports)
+}
+
+func TestJoinedHostSourceOfWeakerName(t *testing.T) {
+	for range 20 {
+		_, _, files := loadMergedHosts(t, "ini",
+			"[web]\napp onigirazu_ssh_private_key_file=/keys/first\n",
+			"[db]\napp ansible_ssh_private_key_file=/keys/second\n[db:vars]\nansible_private_key_file=/keys/group\n")
+		require.Equal(t, "second.ini", files["ansible_private_key_file"])
 	}
 }

@@ -1,0 +1,238 @@
+package inventory
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
+)
+
+// joinedHost is one host with its settings from all inventory sources.
+type joinedHost struct {
+	host    *types.Host
+	sources int
+	// native: a source of the native formats describes the host. There a host may
+	// differ from group to group, so its entries stay as they are.
+	native bool
+	labels map[string]string // the source of each setting
+}
+
+type joinedHosts struct {
+	hosts map[string]*joinedHost
+}
+
+// ansibleStyle tells whether the settings of a host are Ansible variables.
+func ansibleStyle(host *types.Host) bool {
+	return host != nil && (host.AnsibleHost || host.HostLine != nil)
+}
+
+// joinHosts adds the hosts of one source to those of the earlier ones. In INI and
+// Ansible YAML a host is the same in all groups of a file.
+func (msl *MultiSourceLoader) joinHosts(inv *types.Inventory, source string) {
+	if inv == nil {
+		return
+	}
+	seen := make(map[string]bool)
+	entry := func(name string) *joinedHost {
+		if msl.joined.hosts[name] == nil {
+			msl.joined.hosts[name] = &joinedHost{labels: make(map[string]string)}
+		}
+		return msl.joined.hosts[name]
+	}
+	for i := range inv.Hosts {
+		host := &inv.Hosts[i]
+		name := host.Name
+		if name == "" {
+			name = host.Address
+		}
+		if name == "" {
+			continue
+		}
+		joined := entry(name)
+		if !ansibleStyle(host) {
+			joined.native = true
+			continue
+		}
+		if seen[name] { // INI lists it once for each group
+			continue
+		}
+		seen[name] = true
+		joined.sources++
+		if joined.host == nil {
+			joined.host = host
+		} else {
+			if port := settingOf(host, "ansible_port"); host.PortInName && fmt.Sprint(port) != fmt.Sprint(settingOf(joined.host, "ansible_port")) {
+				msl.logger.Warn("host %s: port %v in the name is ignored in %s, an earlier inventory lists the host; use ansible_port", name, port, source)
+			}
+			joined.host = joinHost(joined.host, host)
+		}
+		for name := range settingNames(host) {
+			if name == "ansible_port" && host.PortInName && joined.sources > 1 ||
+				name == types.LoginInName && joined.host.HostLine[name] != host.HostLine[name] {
+				continue // not used
+			}
+			joined.labels[name] = source
+		}
+		left := settingNames(joined.host)
+		maps.DeleteFunc(joined.labels, func(name, _ string) bool { return !left[name] })
+	}
+	for _, group := range inv.Groups {
+		if group == nil {
+			continue
+		}
+		for name, host := range group.Hosts {
+			if !ansibleStyle(host) || !seen[name] {
+				entry(name).native = true
+			}
+		}
+	}
+}
+
+// finishJoined gives a host from several sources all its settings in every group.
+func (msl *MultiSourceLoader) finishJoined() {
+	for name, joined := range msl.joined.hosts {
+		if joined.native || joined.sources < 2 {
+			continue
+		}
+		msl.hostMap[name] = joined.host
+		if msl.trackSources {
+			maps.Copy(msl.sources.hostLabels(joined.host), joined.labels)
+			msl.sources.lineLabels[name] = joined.labels
+		}
+		for _, group := range msl.groupMap {
+			if _, member := group.Hosts[name]; member {
+				entry := *joined.host
+				group.Hosts[name] = &entry
+				if msl.trackSources {
+					msl.sources.hostLabels(&entry)
+				}
+			}
+		}
+	}
+}
+
+func settingNames(host *types.Host) map[string]bool {
+	names := make(map[string]bool)
+	for _, settings := range []map[string]interface{}{host.Vars, host.HostLine, host.ConnectionSecrets} {
+		for name := range settings {
+			names[name] = true
+		}
+	}
+	return names
+}
+
+// settingOf is the value of a setting under this name, nil when it is not set
+// or empty.
+func settingOf(host *types.Host, name string) interface{} {
+	for _, settings := range []map[string]interface{}{host.HostLine, host.ConnectionSecrets, host.Vars} {
+		if value := settings[name]; value != nil && value != "" {
+			return value
+		}
+	}
+	return nil
+}
+
+// joinHost is the host with the settings of both sources, a setting of the later
+// one replaces the setting of the same name.
+func joinHost(earlier, later *types.Host) *types.Host {
+	host := *earlier
+	host.AnsibleHost = earlier.AnsibleHost || later.AnsibleHost
+	host.Vars = maps.Clone(earlier.Vars)
+	host.HostLine = maps.Clone(earlier.HostLine)
+	host.ConnectionSecrets = maps.Clone(earlier.ConnectionSecrets)
+	drop := func(name string) {
+		delete(host.Vars, name)
+		delete(host.HostLine, name)
+		delete(host.ConnectionSecrets, name)
+	}
+	for _, name := range later.Emptied {
+		drop(name)
+		if name == "ansible_user" {
+			drop(types.LoginInName)
+		}
+	}
+	// deploy@app is the same as ansible_user, a stronger name keeps its value
+	_, login := later.HostLine[types.LoginInName]
+	if login && (settingOf(later, "onigirazu_user") != nil || settingOf(later, "ansible_ssh_user") != nil ||
+		settingOf(&host, "onigirazu_user") != nil || settingOf(&host, "ansible_ssh_user") != nil) {
+		login = false
+	}
+	add := func(to *map[string]interface{}, from map[string]interface{}) {
+		for name, value := range from {
+			if name == "ansible_port" && later.PortInName || name == types.LoginInName && !login {
+				continue
+			}
+			if *to == nil {
+				*to = make(map[string]interface{})
+			}
+			(*to)[name] = value
+		}
+	}
+	for name := range settingNames(later) {
+		if name == "ansible_port" {
+			if later.PortInName {
+				continue
+			}
+			host.PortInName = false
+		}
+		if name == types.LoginInName {
+			if login {
+				drop("ansible_user")
+			}
+			continue
+		}
+		if setting, _ := types.ConnectionSetting(name); setting == "ansible_user" && settingOf(later, name) != nil {
+			delete(host.HostLine, types.LoginInName)
+		}
+		drop(name)
+	}
+	add(&host.Vars, later.Vars)
+	add(&host.HostLine, later.HostLine)
+	add(&host.ConnectionSecrets, later.ConnectionSecrets)
+	setConnectionFields(&host)
+	return &host
+}
+
+// setConnectionFields reads the fields of a host from its settings. Templates
+// are rendered later, in the view of the host.
+func setConnectionFields(host *types.Host) {
+	host.Address, host.Port, host.User = host.Name, 0, ""
+	if host.HostLine != nil {
+		host.Port = 22
+	}
+	host.Password, host.KeyFile, host.BecomePassword = "", "", ""
+	if login, ok := host.HostLine[types.LoginInName]; ok {
+		host.User = fmt.Sprint(login)
+	}
+	for setting, names := range ConnectionNames {
+		i := slices.IndexFunc(names, func(name string) bool { return settingOf(host, name) != nil })
+		if i < 0 {
+			continue
+		}
+		value := settingOf(host, names[i])
+		if _, nameOnly := value.(types.InventoryNameOnly); nameOnly || isTemplate(value) {
+			continue
+		}
+		text := fmt.Sprint(value)
+		switch setting {
+		case "ansible_host":
+			host.Address = text
+		case "ansible_port":
+			var port int
+			if _, err := fmt.Sscanf(text, "%d", &port); err == nil && port > 0 {
+				host.Port = port
+			}
+		case "ansible_user":
+			host.User = text
+		case "ansible_password":
+			host.Password = text
+		case "ansible_ssh_private_key_file":
+			host.KeyFile = text
+		case "ansible_become_password":
+			host.BecomePassword = text
+		}
+	}
+	check, ok := host.Vars["ansible_ssh_host_key_checking"].(bool)
+	host.InsecureIgnoreHostKey = ok && !check
+}
