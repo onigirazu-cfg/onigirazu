@@ -90,6 +90,9 @@ func (p *EnhancedParser) ParsePlaybook(ctx context.Context, filePath string) (*t
 		return nil, fmt.Errorf("failed to parse YAML in playbook %s: %w", filePath, err)
 	}
 	for i := range playbook.Plays {
+		for _, warning := range playbook.Plays[i].Warnings {
+			p.logger.Warn("%s", warning)
+		}
 		playbook.Plays[i].BaseDir = filepath.Dir(filePath)
 		if i < len(playDirs) {
 			playbook.Plays[i].BaseDir = playDirs[i]
@@ -536,6 +539,7 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 			if !task.IncludeStatic {
 				included[i].IncludeGroups = append(included[i].IncludeGroups, includeID)
 			}
+			included[i].InheritDefaults(&task)
 			// the include's become; the included task's own settings win
 			if (task.BecomeSet || task.Become) && !included[i].BecomeSet {
 				included[i].Become, included[i].BecomeExpr, included[i].BecomeSet = task.Become, task.BecomeExpr, task.BecomeSet

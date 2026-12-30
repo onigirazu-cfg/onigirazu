@@ -145,7 +145,8 @@ Existing Ansible content runs as it is in most cases; the reference is the curre
 YAML is read as Ansible reads it: unquoted `yes`/`no`/`on`/`off` values are booleans (YAML 1.1); quote them to keep text.
 
 - **Playbooks**: plays with `pre_tasks`, `tasks`, `post_tasks`, `handlers`, `roles`,
-  `vars`, `vars_files`, `connection`, `environment`, `gather_facts`, `serial`, `strategy` (`linear`, `free`),
+  `vars`, `vars_files`, `connection`, `environment`, `gather_facts`,
+  `check_mode`, `no_log`, `ignore_unreachable`, `timeout`, `serial`, `strategy` (`linear`, `free`),
   `throttle`, `max_fail_percentage`, `any_errors_fatal`, `force_handlers`, `verify:` checks
   ([docs/VERIFY.md](docs/VERIFY.md)); `import_playbook`, `include_tasks`/`import_tasks` (with `vars`, `when`,
   `tags` and `loop`; a loop runs each included task over the items in turn, not the whole file per

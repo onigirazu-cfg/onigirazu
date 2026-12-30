@@ -7,7 +7,7 @@ plays:
   # =============================================================================
   - name: "Phase 1: Connectivity Verification"
     hosts: "all"
-    max_parallel: 9
+    throttle: 9
     tasks:
       - name: "Verify host connectivity with simple command"
         command:

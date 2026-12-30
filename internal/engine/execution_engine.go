@@ -34,6 +34,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/security"
 	"github.com/onigirazu-cfg/onigirazu/internal/tagfilter"
 	"github.com/onigirazu-cfg/onigirazu/internal/validator"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -142,8 +143,9 @@ type ExecutionEngine struct {
 	// handlers and meta state of the play being run, see handlers.go
 	handlers *playHandlers
 
-	// become settings of the play being executed; plays run one at a time
-	playBecome becomeSettings
+	// Task defaults for the current play. Plays run one at a time.
+	playDefaults types.Task
+	playBecome   becomeSettings
 	// environment of the play being executed
 	playEnvironment any
 	playVariables   map[string]any
@@ -872,7 +874,17 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 
 	// Gather facts if enabled (before setting play variables so they can use facts)
 	if play.GatherFacts {
-		if err := e.hostsLeftAfterFacts(e.gatherFacts(ctx, hosts), hosts, result); err != nil {
+		failed := e.gatherFacts(ctx, hosts)
+		if play.IgnoreUnreachable {
+			maps.DeleteFunc(failed, func(name string, err error) bool {
+				skip := isUnreachableError(err.Error())
+				if skip {
+					e.logger.Warn("host %s is unreachable, continuing without facts (ignore_unreachable)", name)
+				}
+				return skip
+			})
+		}
+		if err := e.hostsLeftAfterFacts(failed, hosts, result); err != nil {
 			result.EndTime = time.Now()
 			return result, err
 		}
@@ -1191,6 +1203,9 @@ func (e *ExecutionEngine) executeTaskList(ctx context.Context, tasks []types.Tas
 // executeTask executes a single task on multiple hosts
 func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hosts []types.Host,
 	variables map[string]interface{}, playResult *types.PlayResult) error {
+	effective := *task
+	effective.InheritDefaults(&e.playDefaults)
+	task = &effective
 	// Static batch shortcuts. Dynamic actions make these decisions after
 	// rendering the selector in the host or loop item's scope.
 	dynamic := task.Module == types.DynamicAction
@@ -1496,6 +1511,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 	// Perform security validation
 	taskForValidation := types.Task{
+		Timeout:     task.Timeout,
 		Environment: environment,
 		Name:        task.Name,
 		Module:      task.Module,
@@ -1521,6 +1537,11 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target.Environment = taskForValidation.CommandEnvironment()
 		target.Become, target.BecomeUser, target.BecomeMethod = become.Become, become.User, become.Method
+		if task.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, task.Timeout)
+			defer cancel()
+		}
 		return e.runSetup(ctx, task, host, &target, renderedArgs, playResult)
 	}
 
@@ -1609,17 +1630,19 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	moduleTask := &types.Task{
-		Name:         task.Name,
-		Module:       task.Module,
-		Args:         renderedArgs,
-		Become:       become.Become,
-		BecomeUser:   become.User,
-		BecomeMethod: become.Method,
-		CheckMode:    &check,
-		Environment:  environment,
-		Diff:         e.showDiff,
-		Capture:      e.adopt,
-		NoLog:        task.NoLog,
+		Name:              task.Name,
+		Module:            task.Module,
+		Args:              renderedArgs,
+		Become:            become.Become,
+		BecomeUser:        become.User,
+		BecomeMethod:      become.Method,
+		CheckMode:         &check,
+		Timeout:           task.Timeout,
+		IgnoreUnreachable: task.IgnoreUnreachable,
+		Environment:       environment,
+		Diff:              e.showDiff,
+		Capture:           e.adopt,
+		NoLog:             task.NoLog,
 	}
 
 	// async with poll: 0 starts the task in the background; async_status
@@ -1633,13 +1656,11 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		// async: the task may run at most that many seconds (Ansible polls
 		// it every poll seconds; here the connection waits for it)
 		runCtx, cancelRun := moduleCtx, context.CancelFunc(func() {})
-		if task.Async > 0 {
-			runCtx, cancelRun = context.WithTimeout(moduleCtx, time.Duration(task.Async)*time.Second)
+		if limit := taskLimit(task); limit > 0 {
+			runCtx, cancelRun = context.WithTimeout(moduleCtx, limit)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
-		if task.Async > 0 {
-			err = asyncOutcome(&result, err, runCtx, ctx, task.Async)
-		}
+		err = taskOutcome(&result, err, runCtx, moduleCtx, task)
 		cancelRun()
 		// refused by the policy, as before the run: no retry, no failed_when
 		if refused := (modules.PathCheckError{}); errors.As(err, &refused) {
@@ -1737,7 +1758,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			task = &copy
 		}
 	}
-	if task.IgnoreUnreachable && result.Failed && isUnreachableError(result.Error) {
+	if task.IgnoreUnreachable && result.Failed && taskUnreachable(&result, target) {
 		copy := *task
 		copy.IgnoreErrors = true
 		task = &copy
@@ -2208,6 +2229,11 @@ func (e *ExecutionEngine) gatherFacts(ctx context.Context, hosts []types.Host) m
 			defer wg.Done()
 			ctx, release := e.hostSlot(ctx)
 			defer release()
+			if limit := e.playDefaults.Timeout; limit > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, limit)
+				defer cancel()
+			}
 			// Gather system facts using the facts gatherer (with caching)
 			systemFacts, err := e.factsGatherer.GatherFacts(ctx, host)
 			if err != nil {
@@ -2676,6 +2702,7 @@ func (e *ExecutionEngine) executeRoleWithDependencies(ctx context.Context, role 
 				for i := range inherited {
 					if parentTask != nil {
 						inheritBecome(parentTask, &inherited[i])
+						inherited[i].InheritDefaults(parentTask)
 					}
 					inherited[i].Environment = inheritEnvironment(env, inherited[i].Environment)
 				}
@@ -3296,6 +3323,7 @@ func inheritBlock(block *types.Task, tasks []types.Task, rescuable bool) []types
 		}
 		t.Tags = append(append([]string{}, block.Tags...), t.Tags...)
 		inheritBecome(block, &t)
+		t.InheritDefaults(block)
 		// environment and vars of the block, overridden by the task's own
 		t.Environment = inheritEnvironment(block.Environment, t.Environment)
 		t.Vars = mergeMaps(block.Vars, t.Vars)
@@ -3318,7 +3346,15 @@ const noLogMessage = "the output has been hidden due to no_log: true"
 
 // censored is a task result without anything the task could have leaked
 func censored(result types.TaskResult) types.TaskResult {
-	result.Output = map[string]interface{}{"censored": noLogMessage}
+	output := map[string]interface{}{"censored": noLogMessage}
+	if result.Module == "verify" { // the numbers tell nothing about the checks
+		for _, name := range []string{"passed", "failed"} {
+			if n, ok := result.Output[name].(int); ok {
+				output[name] = n
+			}
+		}
+	}
+	result.Output = output
 	result.Before = nil // no content of a no_log task goes into a snapshot
 	if len(result.Resources) > 0 {
 		kept := make([]types.ManagedResource, len(result.Resources))
@@ -3480,12 +3516,12 @@ func (e *ExecutionEngine) taskTags(task *types.Task) []string {
 	return append(append([]string{}, e.inheritedTags...), task.Tags...)
 }
 
-// enterPlay sets the play's become and environment for its tasks and
-// returns the function that clears them
+// enterPlay sets task defaults for the duration of a play.
 func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 	e.mutex.Lock()
 	e.playBecome = becomeSettings{Become: play.Become, Expr: play.BecomeExpr, User: play.BecomeUser, Method: play.BecomeMethod}
 	e.playEnvironment = play.Environment
+	e.playDefaults = play.TaskDefaults()
 	e.playVariables = play.Vars
 	if e.forceBecome {
 		// --become forces the play's become, a templated one too; a task's
@@ -3500,6 +3536,7 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 		e.mutex.Lock()
 		e.playBecome = becomeSettings{}
 		e.playEnvironment = nil
+		e.playDefaults = types.Task{}
 		e.playVariables = nil
 		e.mutex.Unlock()
 	}
@@ -3615,6 +3652,18 @@ func isUnreachableError(msg string) bool {
 		}
 	}
 	return false
+}
+
+// taskUnreachable tells a lost host from a task that ran and failed with such
+// words in its own output ("connection refused" of a curl).
+func taskUnreachable(result *types.TaskResult, target types.Host) bool {
+	if rc, ran := result.Output["rc"].(int); winrm.IsWinRM(target) {
+		return (!ran || rc == 0) && isUnreachableError(result.Error)
+	}
+	msg := strings.ToLower(result.Error)
+	// the pool, a direct client, and ssh of the Ansible bridge
+	return slices.ContainsFunc([]string{"failed to create ssh connection", "failed to create ssh client", "failed to connect to the host via ssh"},
+		func(sign string) bool { return strings.Contains(msg, sign) })
 }
 
 // hostsLeftAfterFacts takes the hosts whose facts could not be gathered

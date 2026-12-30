@@ -820,8 +820,12 @@ func (sv *SecurityValidator) validatePlay(play types.Play) ValidationResult {
 		Metadata:   make(map[string]interface{}),
 	}
 
-	// Validate each task in the play
+	for _, warning := range play.Warnings {
+		result.addWarning("play_keyword", warning, play.Name, "Remove the unsupported keyword")
+	}
+	defaults := play.TaskDefaults()
 	for _, task := range play.Tasks {
+		task.InheritDefaults(&defaults)
 		taskResult := sv.ValidateTask(task)
 		result.merge(taskResult)
 	}

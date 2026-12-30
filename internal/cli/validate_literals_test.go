@@ -83,3 +83,13 @@ import_playbook: ../play.yml`,
 	require.NotContains(t, out.String(), "outside.yml")
 	require.NotContains(t, out.String(), "link.yml")
 }
+
+func TestValidatePlayKeywordWarning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "play.yml")
+	require.NoError(t, os.WriteFile(path, []byte("- name: demo\n  hosts: all\n  order: sorted\n  tasks: [{debug: {msg: ok}}]\n"), 0600))
+	var buf bytes.Buffer
+	cmd := newValidateCmd()
+	cmd.SetErr(&buf)
+	require.NoError(t, runValidate(cmd, []string{path}))
+	require.Equal(t, 1, bytes.Count(buf.Bytes(), []byte(`play "demo": order is not supported and has no effect`)))
+}
