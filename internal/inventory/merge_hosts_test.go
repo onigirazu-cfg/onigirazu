@@ -411,3 +411,15 @@ func TestBareEntryRegressions(t *testing.T) {
 		})
 	}
 }
+
+func TestLaterPortBeatsTheGroup(t *testing.T) {
+	for _, files := range [][][2]string{
+		{{"a.toml", "[hosts.app]"}, {"b.toml", "[hosts.app]\nport = 2222\n[groups.web]\nhosts = ['app']\n[groups.web.vars]\nport = 2201"}},
+		{{"a.yml", "hosts: [{name: app}]"}, {"b.yml", "hosts: [{name: app, port: 2222}]\ngroups: {all: {vars: {port: 2201}}}"}},
+	} {
+		hosts, err := loadFiles(t, files...).GetHosts("app")
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		require.Equal(t, 2222, hosts[0].Port)
+	}
+}

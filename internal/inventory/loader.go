@@ -626,6 +626,9 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			if host.Port != 0 && host.Port != existingHost.Port {
 				existingHost.Port = host.Port
 			}
+			if _, marked := host.Vars["_original_port"]; !marked && host.Port != 0 {
+				delete(existingHost.Vars, "_original_port") // the port is set now
+			}
 			if host.User != "" && host.User != existingHost.User {
 				existingHost.User = host.User
 			}
