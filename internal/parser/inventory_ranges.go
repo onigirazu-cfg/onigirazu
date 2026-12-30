@@ -68,12 +68,12 @@ func expandHostRange(pattern string) ([]string, error) {
 			}
 			return nil, nil
 		}
-		// Check the product before allocating, even for multiple ranges.
+		// Check the product before building names, even for multiple ranges.
 		if (end-start)/step >= maxRangeNames/len(names) {
 			return nil, fmt.Errorf("host range expands to more than %d names", maxRangeNames)
 		}
 		count := (end-start)/step + 1
-		expanded := make([]string, 0, len(names)*count)
+		var expanded []string
 		for _, name := range names {
 			for n := range count {
 				i := start + n*step
