@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check playbooks for play keywords that had no effect:** `check_mode`, `no_log`, `ignore_unreachable` and `timeout` of a play are the defaults of its tasks. They were ignored without a message: a play with `check_mode: true` made real changes, and one with `no_log: true` printed secrets. `timeout` of a task was ignored too, it limits each attempt now. A template in `no_log` hides the output, before it hid nothing.
+- Plays now use `remote_user` and `port` when the inventory and connection variables leave them unset. `apply -u` takes precedence over `remote_user`.
+- An unknown key of a play, such as a typo, stops the run, as in Ansible. `apply` and `validate` warn about keywords of Ansible that have no effect here.
 - **Check runs that set a connection type outside the inventory:** `ansible_connection` in `-e` or in the variables of a play is used, and so is `connection:` of a play when no variable sets the type, as in Ansible. They were ignored without a message: with `ansible_connection: local` in the inventory, a run with `-e ansible_connection=ssh` ran its commands on the control machine. Rollback now uses the connection type and delegate of each change.
 - **Check hosts and groups in separate inventory files:** a host listed by name in a native YAML, JSON or TOML group now uses the address and variables from the host list in another file. It was reached by its name, without its variables. In TOML the group lost the host. A name in a TOML group that no file defines is a host now, as in the other formats.
 - **Check TOML inventories:** `port` in the variables of a group applies to its hosts without a port of their own, as in YAML. They used port 22.

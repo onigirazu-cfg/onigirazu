@@ -313,6 +313,9 @@ func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index 
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
+	if address == hostSpec {
+		host.Vars["_original_port"] = 0
+	}
 	// "localhost," is also the inventory of a run without one: this machine,
 	// whatever port or connection group_vars has for the other hosts
 	if hostSpec == "localhost" && user == "" {

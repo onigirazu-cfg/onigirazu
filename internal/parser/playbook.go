@@ -43,7 +43,7 @@ func (p *Parser) ParsePlaybook(ctx context.Context, filePath string) (*types.Pla
 
 	var playbook types.Playbook
 	if err := yaml.Unmarshal(data, &playbook); err != nil {
-		return nil, fmt.Errorf("error parsing playbook: %w", err)
+		return nil, fmt.Errorf("error parsing playbook %s: %w", filePath, err)
 	}
 
 	// Validate playbook

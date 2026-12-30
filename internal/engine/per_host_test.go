@@ -9,6 +9,7 @@ import (
 
 	"github.com/onigirazu-cfg/onigirazu/internal/asyncjob"
 	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
+	"github.com/onigirazu-cfg/onigirazu/internal/template"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -643,4 +644,77 @@ func TestInvalidLimitStopsPlaybook(t *testing.T) {
 	require.ErrorContains(t, err, "~[")
 	require.True(t, result.Failed)
 	inv.AssertNumberOfCalls(t, "GetHosts", 2)
+}
+
+func TestPlayTaskDefaults(t *testing.T) {
+	e, config, _, _, registry, _ := createTestEngine()
+	config.On("GetDryRun").Return(false)
+	e.templateEngine = template.NewEngine()
+	play := parseRolePlay(t, e, map[string]string{
+		"play.yml": `- hosts: all
+  gather_facts: false
+  check_mode: yes
+  no_log: on
+  ignore_unreachable: true
+  timeout: 5s
+  roles: [demo]
+  tasks:
+    - import_tasks: imported.yml
+    - name: own
+      debug: {msg: ok}
+      check_mode: false
+      no_log: no
+      ignore_unreachable: false
+      timeout: 0
+    - block:
+        - name: nested
+          debug: {msg: ok}
+      check_mode: no
+      no_log: false
+      ignore_unreachable: no
+      timeout: 0
+  handlers:
+    - name: reload
+      debug: {msg: ok}`,
+		"imported.yml":              "- name: imported\n  debug: {msg: ok}\n",
+		"roles/demo/tasks/main.yml": "- name: role task\n  debug: {msg: ok}\n  notify: reload\n",
+	})
+	seen := map[string]bool{}
+	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+		task := a.Get(1).(*types.Task)
+		seen[task.Name] = true
+		want := task.Name != "own" && task.Name != "nested"
+		assert.Equal(t, want, *task.CheckMode)
+		assert.Equal(t, want, task.NoLog)
+		assert.Equal(t, want, task.IgnoreUnreachable)
+		_, deadline := a.Get(0).(context.Context).Deadline()
+		assert.Equal(t, want, deadline)
+	}).Return(types.TaskResult{Success: true, Changed: true}, nil)
+	_, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"own": true, "nested": true, "role task": true, "reload": true, "imported": true}, seen)
+}
+
+func TestPlayCheckOverrideAndHiddenFailure(t *testing.T) {
+	e, config, _, _, registry, _ := createTestEngine()
+	config.On("GetDryRun").Return(true)
+	e.templateEngine = template.NewEngine()
+	play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
+  gather_facts: false
+  check_mode: false
+  ignore_unreachable: yes
+  no_log: true
+  tasks:
+    - command: echo
+`})
+	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+		assert.False(t, *a.Get(1).(*types.Task).CheckMode)
+	}).Return(types.TaskResult{Failed: true, Error: "connection refused", Output: map[string]any{"diff": "private"}}, nil)
+	result, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	task := result.Hosts[0].Tasks[0]
+	require.True(t, task.Ignored)
+	require.Equal(t, noLogMessage, task.Error)
+	require.Equal(t, map[string]any{"censored": noLogMessage}, task.Output)
 }

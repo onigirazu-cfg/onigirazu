@@ -54,7 +54,7 @@ This directory contains automated test playbooks for validating Onigirazu functi
 
 **Key Features**:
 
-- Tests max_parallel=9 (all containers simultaneously)
+- Tests throttle=9 (all containers simultaneously)
 - Verifies each task maintains isolated state
 - Validates facts aren't shared between concurrent tasks
 - Stress test with 5+ concurrent file operations
@@ -328,13 +328,13 @@ make docker-test-quick -- --verbose
 
 ### Parallel Execution
 
-All playbooks support `max_parallel` setting:
+Use `throttle` to limit how many hosts run a task at once.
 
 ```yaml
 plays:
   - name: "Test"
     hosts: "all"
-    max_parallel: 9  # Run on all 9 containers simultaneously
+    throttle: 9  # Run on up to 9 containers at once
     tasks: []
 ```
 
@@ -428,7 +428,7 @@ description: "What is being tested"
 plays:
   - name: "Phase N: Description"
     hosts: "all"  # or specific group
-    max_parallel: 9  # optional
+    throttle: 9  # optional
 
     tasks:
       - name: "Task description"

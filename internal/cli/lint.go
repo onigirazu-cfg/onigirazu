@@ -198,6 +198,11 @@ func lintFile(filename string, enabledRules, disabledRules map[string]bool) *Lin
 		return result
 	}
 
+	for _, play := range playbook.Plays {
+		for _, warning := range play.Warnings {
+			result.addWarning("play-keyword", warning, filename, 0, play.Name, "")
+		}
+	}
 	// Run linting rules
 	if shouldRunRule("required-fields", enabledRules, disabledRules) {
 		checkRequiredFields(&playbook, filename, result)

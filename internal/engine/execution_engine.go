@@ -142,8 +142,9 @@ type ExecutionEngine struct {
 	// handlers and meta state of the play being run, see handlers.go
 	handlers *playHandlers
 
-	// become settings of the play being executed; plays run one at a time
-	playBecome becomeSettings
+	// Task defaults for the current play. Plays run one at a time.
+	playDefaults types.Task
+	playBecome   becomeSettings
 	// environment of the play being executed
 	playEnvironment any
 	playVariables   map[string]any
@@ -852,7 +853,7 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 	resolved := make([]types.Host, 0, len(hosts))
 	connectionErrors := make(map[string]error)
 	for _, host := range hosts {
-		h, err := e.resolvePlayConnection(ctx, host, playVars0, play.Connection)
+		h, err := e.resolveHostConnection(ctx, host, playVars0, play, false)
 		if err != nil {
 			connectionErrors[host.Name] = err
 			health.unresolved = append(health.unresolved, host.Name)
@@ -1191,6 +1192,9 @@ func (e *ExecutionEngine) executeTaskList(ctx context.Context, tasks []types.Tas
 // executeTask executes a single task on multiple hosts
 func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hosts []types.Host,
 	variables map[string]interface{}, playResult *types.PlayResult) error {
+	effective := *task
+	effective.InheritDefaults(&e.playDefaults)
+	task = &effective
 	// Static batch shortcuts. Dynamic actions make these decisions after
 	// rendering the selector in the host or loop item's scope.
 	dynamic := task.Module == types.DynamicAction
@@ -1496,6 +1500,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 	// Perform security validation
 	taskForValidation := types.Task{
+		Timeout:     task.Timeout,
 		Environment: environment,
 		Name:        task.Name,
 		Module:      task.Module,
@@ -1521,6 +1526,11 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target.Environment = taskForValidation.CommandEnvironment()
 		target.Become, target.BecomeUser, target.BecomeMethod = become.Become, become.User, become.Method
+		if task.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, task.Timeout)
+			defer cancel()
+		}
 		return e.runSetup(ctx, task, host, &target, renderedArgs, playResult)
 	}
 
@@ -1609,17 +1619,19 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 
 	moduleTask := &types.Task{
-		Name:         task.Name,
-		Module:       task.Module,
-		Args:         renderedArgs,
-		Become:       become.Become,
-		BecomeUser:   become.User,
-		BecomeMethod: become.Method,
-		CheckMode:    &check,
-		Environment:  environment,
-		Diff:         e.showDiff,
-		Capture:      e.adopt,
-		NoLog:        task.NoLog,
+		Name:              task.Name,
+		Module:            task.Module,
+		Args:              renderedArgs,
+		Become:            become.Become,
+		BecomeUser:        become.User,
+		BecomeMethod:      become.Method,
+		CheckMode:         &check,
+		Timeout:           task.Timeout,
+		IgnoreUnreachable: task.IgnoreUnreachable,
+		Environment:       environment,
+		Diff:              e.showDiff,
+		Capture:           e.adopt,
+		NoLog:             task.NoLog,
 	}
 
 	// async with poll: 0 starts the task in the background; async_status
@@ -1633,13 +1645,11 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		// async: the task may run at most that many seconds (Ansible polls
 		// it every poll seconds; here the connection waits for it)
 		runCtx, cancelRun := moduleCtx, context.CancelFunc(func() {})
-		if task.Async > 0 {
-			runCtx, cancelRun = context.WithTimeout(moduleCtx, time.Duration(task.Async)*time.Second)
+		if limit := taskLimit(task); limit > 0 {
+			runCtx, cancelRun = context.WithTimeout(moduleCtx, limit)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
-		if task.Async > 0 {
-			err = asyncOutcome(&result, err, runCtx, ctx, task.Async)
-		}
+		err = taskOutcome(&result, err, runCtx, moduleCtx, task)
 		cancelRun()
 		// refused by the policy, as before the run: no retry, no failed_when
 		if refused := (modules.PathCheckError{}); errors.As(err, &refused) {
@@ -2676,6 +2686,7 @@ func (e *ExecutionEngine) executeRoleWithDependencies(ctx context.Context, role 
 				for i := range inherited {
 					if parentTask != nil {
 						inheritBecome(parentTask, &inherited[i])
+						inherited[i].InheritDefaults(parentTask)
 					}
 					inherited[i].Environment = inheritEnvironment(env, inherited[i].Environment)
 				}
@@ -3296,6 +3307,7 @@ func inheritBlock(block *types.Task, tasks []types.Task, rescuable bool) []types
 		}
 		t.Tags = append(append([]string{}, block.Tags...), t.Tags...)
 		inheritBecome(block, &t)
+		t.InheritDefaults(block)
 		// environment and vars of the block, overridden by the task's own
 		t.Environment = inheritEnvironment(block.Environment, t.Environment)
 		t.Vars = mergeMaps(block.Vars, t.Vars)
@@ -3480,12 +3492,12 @@ func (e *ExecutionEngine) taskTags(task *types.Task) []string {
 	return append(append([]string{}, e.inheritedTags...), task.Tags...)
 }
 
-// enterPlay sets the play's become and environment for its tasks and
-// returns the function that clears them
+// enterPlay sets task defaults for the duration of a play.
 func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 	e.mutex.Lock()
 	e.playBecome = becomeSettings{Become: play.Become, Expr: play.BecomeExpr, User: play.BecomeUser, Method: play.BecomeMethod}
 	e.playEnvironment = play.Environment
+	e.playDefaults = play.TaskDefaults()
 	e.playVariables = play.Vars
 	if e.forceBecome {
 		// --become forces the play's become, a templated one too; a task's
@@ -3500,6 +3512,7 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 		e.mutex.Lock()
 		e.playBecome = becomeSettings{}
 		e.playEnvironment = nil
+		e.playDefaults = types.Task{}
 		e.playVariables = nil
 		e.mutex.Unlock()
 	}

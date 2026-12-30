@@ -12,6 +12,29 @@ Example playbooks for common tasks. Templates (`./templates/*.j2`), included tas
 
 ## Basic Examples
 
+### Play defaults
+
+Set `check_mode`, `no_log`, `ignore_unreachable` and `timeout` on a play to apply them to all tasks, including roles, handlers, health checks and verification. A task overrides its enclosing block, and a block overrides the play. Use `timeout: 0` to remove the play's time limit for a task. A timeout applies to each attempt and accepts seconds or a duration such as `30s`.
+
+```yaml
+- hosts: all
+  remote_user: deploy
+  port: 2222
+  check_mode: true
+  no_log: true
+  timeout: 30s
+  tasks:
+    - name: Preview the directory change
+      file: {path: /srv/app, state: directory}
+    - name: Show the target
+      no_log: false
+      debug: {msg: "{{ inventory_hostname }}"}
+```
+
+Even with `--check`, a play or task with `check_mode: false` can make real changes. A task with `no_log: false` can print values registered by earlier tasks.
+
+Like `connection`, `remote_user` and `port` accept templates and apply only to the play's own hosts. Inventory settings, connection variables and `apply -u` take precedence. Run `onigirazu validate play.yml` to find unknown play keys and warnings about unsupported ones.
+
 ### Simple Task Execution
 
 ```yaml

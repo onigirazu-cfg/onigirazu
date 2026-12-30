@@ -917,3 +917,37 @@ plays:
 	assert.Len(t, playbook.Plays, 1)
 	assert.Equal(t, "Test Play", playbook.Plays[0].Name)
 }
+
+func TestPlayKeywords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "play.yml")
+	log := &mockLogger{warnMessages: []string{}}
+	p := NewEnhancedParser(&mockTemplateEngine{}, log)
+	parse := func(src string) (*types.Playbook, error) {
+		require.NoError(t, os.WriteFile(path, []byte(src), 0600))
+		return p.ParsePlaybook(t.Context(), path)
+	}
+	book, err := parse(`- name: demo
+  vars:
+    defaults: &defaults {hosts: [all], check_mode: yes, timeout: 3, diff: true}
+  <<: *defaults
+  diff: false
+  debugger: never
+  collections: []
+  tasks: [{debug: {msg: ok}}]
+`)
+	require.NoError(t, err)
+	require.Equal(t, []string{`play "demo": diff is not supported and has no effect`}, book.Plays[0].Warnings)
+	require.Len(t, log.warnMessages, 1)
+	require.True(t, *book.Plays[0].CheckMode)
+	require.Equal(t, 3*time.Second, book.Plays[0].Timeout)
+	for _, key := range []string{"hots", "x-extra", "_private"} {
+		_, err := parse("- hosts: all\n  <<: {" + key + ": all}\n")
+		require.ErrorContains(t, err, "'"+key+"' is not a valid attribute for a play")
+		require.ErrorContains(t, err, path)
+		require.ErrorContains(t, err, "line 2")
+	}
+	for _, key := range []string{"check_mode", "ignore_unreachable", "timeout"} {
+		_, err := parse("- hosts: all\n  " + key + ": '{{ missing }}'\n")
+		require.ErrorContains(t, err, key)
+	}
+}
