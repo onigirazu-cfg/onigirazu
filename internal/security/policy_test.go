@@ -165,6 +165,18 @@ func TestPolicyDirectories(t *testing.T) {
 		assert.False(t, valid(allowed, path), "must be written in full")
 	}
 	assert.False(t, valid(blocked, "$NOPE/../etc/shadow"))
+	for _, task := range []types.Task{
+		{Module: "file", Args: map[string]any{"path": "$NOPE/x"}},
+		{Module: "file", Args: map[string]any{"path": "~nobody-here/x"}},
+	} {
+		assert.False(t, NewSecurityValidator(blocked).ValidateExpandedTask(task).Valid, "still relative on the host")
+	}
+	assert.False(t, NewSecurityValidator(blocked).ValidateTask(types.Task{Module: "config", Args: map[string]any{"path": "~/x"}}).Valid,
+		"config expands nothing")
+	for glob, ok := range map[string]bool{"/etc/shado*": false, "/etc/*": false, "/srv/.?/etc/x": false, "/srv/*.log": true, "/srv/.cache*": true} {
+		assert.Equal(t, ok, NewSecurityValidator(blocked).ValidateTask(types.Task{Module: "archive",
+			Args: map[string]any{"path": glob, "dest": "/srv/a.tgz", "remove": true}}).Valid, glob)
+	}
 	v := NewSecurityValidator(blocked)
 	assert.True(t, v.ValidatePlaybook(types.Playbook{FilePath: "play.yml"}).Valid)
 	assert.True(t, v.ValidateFile("local/x", "read").Valid)
@@ -186,5 +198,8 @@ func TestPolicyCommandWords(t *testing.T) {
 		}
 		assert.True(t, check(`echo "hello world"`).Valid)
 		assert.True(t, check(`r"m" -rf '`).Valid)
+		assert.Equal(t, module == "shell", check("echo rm\n-rf").Valid, "lines of a script are separate commands")
 	}
+	shell := types.Task{Module: "shell", Args: map[string]any{"cmd": "echo 'it\nis' ok\nr\"m\" \\\n-rf /x"}}
+	assert.False(t, v.ValidateTask(shell).Valid)
 }

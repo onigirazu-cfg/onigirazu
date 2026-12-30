@@ -2,7 +2,6 @@ package types
 
 import (
 	"maps"
-	"net/url"
 	"path"
 	"strings"
 )
@@ -47,7 +46,6 @@ func WritePaths(module string, args map[string]any) []string {
 	CanonicalArgs(module, args)
 	state, _ := args["state"].(string)
 	paths := pathStrings(args[key])
-	var src string
 	switch module {
 	case "archive":
 		value, set := args["remove"]
@@ -85,19 +83,20 @@ func WritePaths(module string, args map[string]any) []string {
 		if ok && action != "set" && action != "delete" && action != "merge" && action != "restore" && action != "backup" {
 			return nil
 		}
-	case "copy", "template":
-		src, _ = args["src"].(string)
-	case "get_url":
-		raw, _ := args["url"].(string)
-		if u, err := url.Parse(raw); err == nil {
-			src = u.Path
+	case "yum_repository":
+		file, _ := args["file"].(string)
+		if file == "" {
+			file, _ = args["name"].(string)
 		}
-	}
-
-	// The destination may be a directory.
-	if src != "" && !strings.HasSuffix(src, "/") {
-		for _, dest := range paths {
-			paths = append(paths, path.Join(dest, path.Base(src)))
+		for _, dir := range paths {
+			paths = append(paths, path.Join(dir, file+".repo"))
+		}
+	case "copy":
+		// dest may be a directory: the file keeps its name in there
+		if src, _ := args["src"].(string); src != "" && !strings.HasSuffix(src, "/") {
+			for _, dest := range paths {
+				paths = append(paths, path.Join(dest, path.Base(src)))
+			}
 		}
 	}
 	return paths

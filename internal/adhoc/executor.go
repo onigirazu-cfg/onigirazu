@@ -204,7 +204,7 @@ func (e *Executor) executeOnHost(
 			return result
 		}
 		ctx = modules.WithPathCheck(ctx, func(t types.Task) error {
-			if v := e.validator.ValidateTask(t); !v.Valid {
+			if v := e.validator.ValidateExpandedTask(t); !v.Valid {
 				return fmt.Errorf("security validation failed: %s", v.Error())
 			}
 			return nil

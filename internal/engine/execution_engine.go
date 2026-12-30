@@ -1355,7 +1355,7 @@ func (e *ExecutionEngine) executeTaskParallel(ctx context.Context, task *types.T
 // withPathPolicy has the modules apply the security policy to expanded paths
 func (e *ExecutionEngine) withPathPolicy(ctx context.Context) context.Context {
 	return modules.WithPathCheck(ctx, func(t types.Task) error {
-		if v := e.securityValidator.ValidateTask(t); !v.Valid {
+		if v := e.securityValidator.ValidateExpandedTask(t); !v.Valid {
 			return fmt.Errorf("security validation failed: %s", v.Error())
 		}
 		return nil

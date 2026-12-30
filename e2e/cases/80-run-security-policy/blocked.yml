@@ -4,4 +4,4 @@ plays:
     gather_facts: false
     tasks:
       - lineinfile: {path: "{{ item }}", line: added, create: true}
-        loop: [/tmp/onigirazu-e2e-policy-open/g, /tmp/onigirazu-e2e-policy/no/f]
+        loop: [/tmp/onigirazu-e2e-open/g, /tmp/onigirazu-e2e-policy/no/f]

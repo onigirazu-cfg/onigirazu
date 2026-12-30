@@ -64,8 +64,9 @@ The lists apply to the paths a task writes, creates, changes or deletes on the m
 - With either list a path must be absolute, because a relative one depends on where the host's shell starts.
 - A path with `~` or `$VAR` is checked as written and again as expanded on the host. Under `allowed_directories`
   write it out in full.
-- For `copy`, `template` and `get_url` the file name of the source is checked under `dest` as well, since `dest`
-  may be a directory.
+- For `copy` the file name of the source is checked under `dest` as well, since `dest` may be a directory.
+- `archive` with `remove` rejects a pattern that could match a blocked path, such as `/etc/*` when `/etc/shadow` is
+  blocked.
 
 Not covered: symbolic links on the host, what is inside archives and copied directories, deleting or changing a
 parent of a blocked directory, paths a module uses without being told (such as `/etc/fstab`), Windows modules and

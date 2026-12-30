@@ -1,1 +1,1 @@
-{"blocked_directories": ["/tmp/onigirazu-e2e-policy/", "/tmp/onigirazu-e2e-policy-open/f"], "blocked_commands": ["rm -rf"]}
+{"blocked_directories": ["/tmp/onigirazu-e2e-policy/", "/tmp/onigirazu-e2e-open/f"], "blocked_commands": ["rm -rf"]}

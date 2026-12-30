@@ -44,11 +44,12 @@ func TestWritePaths(t *testing.T) {
 		{"config", map[string]any{"path": "/x", "action": "get"}, nil},
 		{"config", map[string]any{"path": "/x", "action": "validate"}, nil},
 		{"copy", map[string]any{"dest": "/x", "src": "files/y"}, []string{"/x", "/x/y"}},
+		{"copy", map[string]any{"dest": "/x/", "src": "files/"}, []string{"/x/"}},
 		{"copy", map[string]any{"dest": "/x"}, []string{"/x"}},
-		{"template", map[string]any{"dest": "/x/", "src": "files/y"}, []string{"/x/", "/x/y"}},
-		{"template", map[string]any{"dest": "/x", "src": "files/"}, []string{"/x"}},
-		{"get_url", map[string]any{"dest": "/x", "url": "https://example.com/a/b%20c?q=d"}, []string{"/x", "/x/b c"}},
-		{"get_url", map[string]any{"dest": "/x", "url": "https://example.com/a/"}, []string{"/x"}},
+		{"template", map[string]any{"dest": "/x", "src": "files/y"}, []string{"/x"}},
+		{"yum_repository", map[string]any{"reposdir": "/x", "name": "n"}, []string{"/x", "/x/n.repo"}},
+		{"yum_repository", map[string]any{"reposdir": "/x", "name": "n", "file": "f"}, []string{"/x", "/x/f.repo"}},
+		{"yum_repository", map[string]any{"name": "n"}, nil},
 	} {
 		before := maps.Clone(tt.args)
 		assert.Equal(t, tt.want, WritePaths(tt.module, tt.args), "%s %v", tt.module, before)
