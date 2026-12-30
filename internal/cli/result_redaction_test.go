@@ -22,7 +22,7 @@ func TestPrintDiffsMasksRegisteredSecret(t *testing.T) {
 		}},
 	}}}}}
 	var out bytes.Buffer
-	printDiffs(&out, result)
+	printDiffs(&out, result, true)
 	assert.Contains(t, out.String(), "--- "+host+": copy ***\n")
 	assert.Contains(t, out.String(), "-old\n+***\n")
 }

@@ -236,7 +236,7 @@ func TestBlockKeywords(t *testing.T) {
 }
 
 func TestTaskKeywords(t *testing.T) {
-	for _, key := range strings.Fields("any_errors_fatal become_exe become_flags connection debugger diff module_defaults port remote_user") {
+	for _, key := range strings.Fields("any_errors_fatal become_exe become_flags connection debugger module_defaults port remote_user") {
 		var task Task
 		require.NoError(t, yaml.Unmarshal([]byte("name: demo\nping:\n"+key+": hidden"), &task))
 		require.Equal(t, "ping", task.Module)

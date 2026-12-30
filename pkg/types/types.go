@@ -269,6 +269,8 @@ type Task struct {
 	IncludeError error `yaml:"-" json:"-"`
 	// Diff asks modules for the before/after of what they change (--diff)
 	Diff bool `yaml:"-" json:"-"`
+	// ShowDiff is the keyword diff: it wins over --diff
+	ShowDiff *bool `yaml:"diff,omitempty"`
 	// RetriesExpr and DelayExpr are retries/delay given as templates,
 	// rendered per host
 	RetriesExpr string `yaml:"-" json:"-"`
@@ -340,7 +342,7 @@ func (t *Task) taskAction(fields map[string]any, reserved map[string]bool, line 
 		switch key {
 		case "collections":
 			continue
-		case "any_errors_fatal", "become_exe", "become_flags", "connection", "debugger", "diff", "module_defaults", "port", "remote_user":
+		case "any_errors_fatal", "become_exe", "become_flags", "connection", "debugger", "module_defaults", "port", "remote_user":
 			if v == nil || v == "" || key == "debugger" && v == "never" {
 				continue
 			}
@@ -428,6 +430,7 @@ func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 		"rescue":             true,
 		"always":             true,
 		"check_mode":         true,
+		"diff":               true,
 		"environment":        true,
 		"vars":               true,
 		"no_log":             true,
@@ -462,7 +465,7 @@ func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 	if vars, ok := taskMap["vars"].(map[string]interface{}); ok {
 		t.Vars = vars
 	}
-	for _, key := range []string{"no_log", "check_mode", "ignore_unreachable"} {
+	for _, key := range []string{"no_log", "check_mode", "diff", "ignore_unreachable"} {
 		raw := taskMap[key]
 		if raw == nil {
 			continue
@@ -474,6 +477,8 @@ func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 		switch key {
 		case "check_mode":
 			t.CheckMode = &v
+		case "diff":
+			t.ShowDiff = &v
 		case "no_log":
 			t.NoLog, t.NoLogSet = v, true
 		case "ignore_unreachable":
@@ -899,6 +904,9 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 	if t.CheckMode != nil {
 		result["check_mode"] = *t.CheckMode
 	}
+	if t.ShowDiff != nil {
+		result["diff"] = *t.ShowDiff
+	}
 	if t.TimeoutSet || t.Timeout > 0 {
 		result["timeout"] = t.Timeout.String()
 	}
@@ -940,6 +948,7 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 type Play struct {
 	Warnings          []string      `yaml:"-" json:"-"`
 	CheckMode         *bool         `yaml:"check_mode,omitempty"`
+	ShowDiff          *bool         `yaml:"diff,omitempty"`
 	NoLog             bool          `yaml:"no_log,omitempty"`
 	IgnoreUnreachable bool          `yaml:"ignore_unreachable,omitempty"`
 	Timeout           time.Duration `yaml:"timeout,omitempty"`
@@ -1033,6 +1042,8 @@ func (pb *Playbook) UnmarshalYAML(unmarshal func(interface{}) error) error {
 
 // TaskResult represents the result of task execution
 type TaskResult struct {
+	// ShowDiff: diff: true of the task, its change is printed without --diff
+	ShowDiff bool `yaml:"-" json:"-"`
 	// Target holds credentials. Only the name and connection type may be saved.
 	Target     *Host  `json:"-" yaml:"-"`
 	Connection string `json:"-" yaml:"-"` // saved type for orphan cleanup
@@ -1511,13 +1522,16 @@ type RoleReference struct {
 
 // TaskDefaults supplies the lowest precedence settings for this play.
 func (p *Play) TaskDefaults() Task {
-	return Task{CheckMode: p.CheckMode, NoLog: p.NoLog, IgnoreUnreachable: p.IgnoreUnreachable, Timeout: p.Timeout}
+	return Task{CheckMode: p.CheckMode, ShowDiff: p.ShowDiff, NoLog: p.NoLog, IgnoreUnreachable: p.IgnoreUnreachable, Timeout: p.Timeout}
 }
 
 // InheritDefaults preserves explicit false and zero on a task or nested block.
 func (t *Task) InheritDefaults(parent *Task) {
 	if t.CheckMode == nil {
 		t.CheckMode = parent.CheckMode
+	}
+	if t.ShowDiff == nil {
+		t.ShowDiff = parent.ShowDiff
 	}
 	if !t.NoLogSet && !t.NoLog {
 		t.NoLog, t.NoLogSet = parent.NoLog, parent.NoLogSet
@@ -1530,12 +1544,16 @@ func (t *Task) InheritDefaults(parent *Task) {
 	}
 }
 
-// keywordBool also takes 0 and 1. Templates of no_log are not rendered, the
-// output is hidden whatever they would say.
+// keywordBool also takes 0 and 1. Templates of no_log and diff are not
+// rendered, the output is hidden whatever they would say.
 func keywordBool(key string, raw any) (bool, bool) {
 	s := fmt.Sprint(raw)
-	if s == "0" || s == "1" || key == "no_log" && strings.Contains(s, "{{") {
+	templated := strings.Contains(s, "{{") || strings.Contains(s, "{%")
+	if s == "0" || s == "1" || key == "no_log" && templated {
 		return s != "0", true
+	}
+	if key == "diff" && templated {
+		return false, true
 	}
 	return yamlBool(raw)
 }
@@ -1582,7 +1600,7 @@ func (p *Play) UnmarshalYAML(value *yaml.Node) error {
 		switch key {
 		case "collections":
 			continue
-		case "become_exe", "become_flags", "debugger", "diff", "fact_path", "gather_subset", "gather_timeout", "module_defaults", "order", "port", "remote_user", "run_once", "validate_argspec", "vars_prompt":
+		case "become_exe", "become_flags", "debugger", "fact_path", "gather_subset", "gather_timeout", "module_defaults", "order", "port", "remote_user", "run_once", "validate_argspec", "vars_prompt":
 			// "never" and "inventory" are what happens anyway
 			if (key != "debugger" || val.Value != "never") && (key != "order" || val.Value != "inventory") {
 				unsupported = append(unsupported, key)
@@ -1607,7 +1625,7 @@ func (p *Play) UnmarshalYAML(value *yaml.Node) error {
 			}
 			p.Timeout = d
 			continue
-		case "become", "check_mode", "no_log", "ignore_unreachable":
+		case "become", "check_mode", "diff", "no_log", "ignore_unreachable":
 			var raw any
 			if err := val.Decode(&raw); err != nil {
 				return err
