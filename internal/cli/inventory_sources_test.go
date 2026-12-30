@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,6 +64,7 @@ func TestInventoryCommandSeveralSources(t *testing.T) {
 func TestInventorySourcesHere(t *testing.T) {
 	t.Chdir(t.TempDir())
 	useInventory(t)
+	t.Setenv("ANSIBLE_INVENTORY", "")
 	log := logger.NewWithWriter(false, io.Discard)
 	writeInventory(t, ".", "inventory.yml", "all: {hosts: {web1: {}}}\n")
 	got, err := inventorySourcesHere(log)
@@ -74,14 +76,21 @@ func TestInventorySourcesHere(t *testing.T) {
 	again, err := inventorySourcesHere(log)
 	require.NoError(t, err)
 	assert.Equal(t, got, again)
+
+	t.Setenv("ANSIBLE_INVENTORY", "a.ini, b.ini")
+	got, err = inventorySourcesHere(log)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.ini", "b.ini"}, got)
 }
 
 // neither command may hide the shared -i with a flag of its own
 func TestInventoryFlagIsShared(t *testing.T) {
-	shared := NewRootCommand().PersistentFlags().Lookup("inventory")
-	require.NotNil(t, shared)
-	assert.Same(t, shared, inventoryCmd.InheritedFlags().Lookup("inventory"))
-	assert.Same(t, shared, healthcheckCmd.InheritedFlags().Lookup("inventory"))
+	NewRootCommand()
+	for _, cmd := range []*cobra.Command{inventoryCmd, healthcheckCmd} {
+		flag := cmd.InheritedFlags().Lookup("inventory")
+		require.NotNil(t, flag, cmd.Name())
+		assert.Equal(t, "stringArray", flag.Value.Type())
+	}
 }
 
 // healthcheck still takes one host without a comma

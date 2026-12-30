@@ -35,14 +35,17 @@ func inventorySources(log interfaces.Logger, playbook string, paths []string) []
 	return []string{"localhost,"}
 }
 
-// inventorySourcesHere is the -i sources, else an inventory file in the
-// current directory
+// inventorySourcesHere is the -i sources, else $ANSIBLE_INVENTORY, else an
+// inventory file in the current directory
 func inventorySourcesHere(log interfaces.Logger) ([]string, error) {
 	var paths []string
 	for _, p := range inventoryPaths {
 		if strings.TrimSpace(p) != "" { // `-i ""` stands for no -i
 			paths = append(paths, p)
 		}
+	}
+	if len(paths) == 0 {
+		paths = envInventory()
 	}
 	if len(paths) > 0 {
 		return paths, nil
