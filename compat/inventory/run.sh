@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Reads random inventories with ansible-core and with onigirazu and compares the
+# groups, connection settings and variables of every host.
+# Needs go and the Python of ansible-core: PYTHON=..., or found by ansible-playbook.
+# Usage: compat/inventory/run.sh [count] [seed]
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(dirname "$(dirname "$HERE")")"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+if [ -z "${PYTHON:-}" ]; then
+  tool="$(command -v ansible-playbook)" || { echo "ansible-playbook not found" >&2; exit 1; }
+  PYTHON="$(sed -n '1s/^#! *//p' "$tool")"
+fi
+count="${1:-1000}"
+seed="${2:-$RANDOM}"
+echo "$count inventories, seed $seed"
+"$PYTHON" "$HERE/gen.py" "$count" "$seed" > "$WORK/cases.json"
+cd "$ROOT"
+ONIGIRAZU_INVENTORY_CASES="$WORK/cases.json" go test -count=1 -v -run '^TestInventoryLikeAnsible$' ./internal/engine/ > "$WORK/out" 2>&1 ||
+  { grep -v '\[INFO\]' "$WORK/out" | head -100; exit 1; }
+grep 'inventories agree' "$WORK/out"

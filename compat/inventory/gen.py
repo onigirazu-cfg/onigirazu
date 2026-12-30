@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Random inventories and what ansible-core makes of them, as JSON on stdout.
+
+Usage: gen.py [count] [seed]. The connection settings are those the ssh and sudo
+plugins get. Differences that onigirazu has on purpose (docs/INVENTORY_FORMATS.md)
+are not generated.
+"""
+import json
+import os
+import random
+import sys
+import tempfile
+
+from ansible import constants as C
+from ansible.inventory.manager import InventoryManager
+from ansible.parsing.dataloader import DataLoader
+from ansible.playbook.play_context import PlayContext
+from ansible.plugins.loader import become_loader, connection_loader, init_plugin_loader
+from ansible.vars.manager import VariableManager
+
+COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
+SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+R = random.Random(SEED)
+
+NAMES = {
+    "address": ["ansible_host"] * 3 + ["ansible_ssh_host"],
+    "port": ["ansible_port"] * 3 + ["ansible_ssh_port"],
+    "user": ["ansible_user"] * 3 + ["ansible_ssh_user"],
+    "password": ["ansible_password"] * 2 + ["ansible_ssh_pass"],
+    "key": ["ansible_ssh_private_key_file"],
+    "become": ["ansible_become_password", "ansible_become_pass"],
+    "tier": ["tier"],
+}
+OPTIONS = {
+    "address": ("connection", "ssh", "host"),
+    "port": ("connection", "ssh", "port"),
+    "user": ("connection", "ssh", "remote_user"),
+    "password": ("connection", "ssh", "password"),
+    "key": ("connection", "ssh", "private_key_file"),
+    "become": ("become", "sudo", "become_pass"),
+}
+# values of the variable "value", as written in INI
+VALUES = ["5", "-3", "0", "1.5", "0755", "True", "False", "None", "true", "yes", "null", "text",
+          "[1, 'a']", "[]", "(1, 2)", "{}", "{'k': 'v'}", "{'k': [1, {'z': None}]}", "[True, False]",
+          "a,b", "192.0.2.1", "1+2", "[1", "'5'", '"quoted text"', "'a # b'", "2 words"]
+serial = 0
+
+
+def value(field):
+    global serial
+    serial = serial % 200 + 1
+    return {"address": f"192.0.2.{serial}", "port": 2200 + serial, "key": f"/keys/{serial}"}.get(field, f"{field}{serial}")
+
+
+def settings(chance, share):
+    if R.random() >= share:
+        return {}
+    return {R.choice(names): value(field) for field, names in NAMES.items() if R.random() < chance}
+
+
+def host_name():
+    return R.choice(["app", "app", "other", "n[1:2]", "n[2:3]:2222", "app:2201", "app:2202"])
+
+
+def inventory(name):
+    """One file: groups with hosts, their settings and variables."""
+    groups = {}
+    for group in R.sample(["web", "db", "edge"], R.randint(1, 2)):
+        hosts = {host_name(): settings(.35, .7) for _ in range(R.randint(1, 2))}
+        groups[group] = (hosts, settings(.2, .25))
+    common = settings(.2, .15)
+    if R.random() < .5:
+        # names with a port are read as they are in YAML, only a range has one
+        tree = {g: {"hosts": {h if "[" in h else h.split(":")[0]: v for h, v in hosts.items()}, "vars": own}
+                for g, (hosts, own) in groups.items()}
+        return name + ".yml", json.dumps({"all": {"vars": common, "children": tree}})
+    text = ""
+    for group, (hosts, own) in groups.items():
+        text += f"[{group}]" + R.choice(["", "", " # note"]) + "\n"
+        for host, words in hosts.items():
+            text += host + "".join(f" {k}={v}" for k, v in words.items()) + "\n"
+        lines = [f"{k}={v}" for k, v in own.items()]
+        if R.random() < .5:
+            lines.append("value" + R.choice(["=", " = "]) + R.choice(VALUES))
+        if lines:
+            text += f"[{group}:vars]\n" + "\n".join(lines) + "\n"
+    if common:
+        text += "[all:vars]\n" + "".join(f"{k}={v}\n" for k, v in common.items())
+    return name + ".ini", text
+
+
+def option(field, variables):
+    kind, plugin, name = OPTIONS[field]
+    got, _ = C.config.get_config_value_and_origin(name, plugin_type=kind, plugin_name=plugin, variables=variables)
+    return "" if got is None else str(got)
+
+
+def main():
+    init_plugin_loader()
+    connection_loader.get("ssh", PlayContext(), "/dev/null")
+    become_loader.get("sudo")
+    cases = []
+    with tempfile.TemporaryDirectory() as root:
+        for number in range(COUNT):
+            files = [inventory(chr(97 + i)) for i in range(R.randint(1, 3))]
+            paths = []
+            for name, text in files:
+                path = os.path.join(root, str(number), name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as out:
+                    out.write(text)
+                paths.append(path)
+            loader = DataLoader()
+            manager = InventoryManager(loader=loader, sources=paths)
+            reader = VariableManager(loader=loader, inventory=manager)
+            want = {}
+            for host in manager.get_hosts():
+                variables = reader.get_vars(host=host)
+                want[host.name] = {field: option(field, variables) for field in OPTIONS}
+                want[host.name]["tier"] = variables.get("tier", "")
+                want[host.name]["value"] = variables.get("value", "unset")
+                want[host.name]["groups"] = sorted(g.name for g in host.get_groups() if g.name != "all")
+            cases.append({"files": files, "want": want})
+    json.dump(cases, sys.stdout)
+
+
+main()

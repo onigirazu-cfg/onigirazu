@@ -51,3 +51,7 @@ jobs:
         run: |
           ansible-playbook --version | head -1
           compat/run.sh
+
+      # fixed seed: a pull request does not fail on a case it has nothing to do with
+      - name: Compare random inventories
+        run: compat/inventory/run.sh 1500 1
