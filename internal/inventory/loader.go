@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -679,9 +680,15 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 	}
 
+	// the hosts this source describes itself
 	defined := make(map[string]bool, len(inv.Hosts))
 	for i := range inv.Hosts {
-		defined[inv.Hosts[i].Name] = true
+		defined[cmp.Or(inv.Hosts[i].Name, inv.Hosts[i].Address)] = true
+	}
+	for _, group := range inv.Groups {
+		for name, host := range group.Hosts {
+			defined[name] = defined[name] || !bareHost(name, host)
+		}
 	}
 
 	// Merge groups: the hosts and children of every source, the later entry of
@@ -737,7 +744,7 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		for _, child := range existing.Children {
 			if !slices.Contains(children, child) {
 				children = append(children, child)
-				if group.Children != nil {
+				if group.Children != nil && (len(group.Children) > 0 || !inv.AnsibleGroupsOnly) {
 					kept[child] = true
 				}
 			}

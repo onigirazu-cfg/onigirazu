@@ -695,14 +695,15 @@ func (p *InventoryParser) parseTomlInventory(data []byte) (*types.Inventory, err
 		}
 
 		// Set defaults
+		if host.Vars == nil {
+			host.Vars = make(map[string]interface{})
+		}
 		if host.Port == 0 {
 			host.Port = 22
+			host.Vars["_original_port"] = 0 // a group may set the port
 		}
 		if host.Address == "" {
 			host.Address = name
-		}
-		if host.Vars == nil {
-			host.Vars = make(map[string]interface{})
 		}
 
 		inventory.Hosts = append(inventory.Hosts, host)
