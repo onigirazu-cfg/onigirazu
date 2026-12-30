@@ -388,6 +388,11 @@ func TestBareEntryRegressions(t *testing.T) {
 			{"c.toml", "[groups.web]\nhosts = ['app']"}}, "web", "192.0.2.1", 22},
 		"entry under another key": {[][2]string{{"a.yml", "groups: {z: {hosts: {alias: {name: app, address: 192.0.2.1}}}}"},
 			{"b.toml", "[groups.a]\nhosts = ['app']"}}, "all", "192.0.2.1", 22},
+		"later file defines the host again": {[][2]string{{"a.yml", "groups: {web: {hosts: {app: {address: 192.0.2.1, port: 2201}}}}"},
+			{"b.yml", "hosts: [{name: app}]\ngroups: {web: {hosts: {app: {}}, vars: {address: 192.0.2.2, port: 2222}}}"}}, "web", "192.0.2.2", 2222},
+		"later file lists another member": {[][2]string{{"a.yml", "groups: {web: {hosts: {app: null}}, backend: {hosts: {app: {address: 192.0.2.2}}}}"},
+			{"b.yml", "hosts: [{name: app, address: 192.0.2.1}]\ngroups: {web: {hosts: {other: {}}}}"}}, "web:&backend", "192.0.2.2", 22},
+		"same name under another key": {[][2]string{{"a.yml", "groups: {web: {hosts: {app: {}}}, vpn: {hosts: {private: {name: app, address: 192.0.2.3}}}}"}}, "web", "app", 22},
 		"group variables in a later file": {[][2]string{{"a.yml", "groups: {site: {children: [web], hosts: {app: {address: 192.0.2.1}}}, web: {hosts: {app: {address: 192.0.2.2}}}}"},
 			{"b.yml", "site: {vars: {tier: edge}}"}}, "site", "192.0.2.1", 22},
 	} {

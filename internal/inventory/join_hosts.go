@@ -127,7 +127,7 @@ func (msl *MultiSourceLoader) linkBareHosts() {
 				continue // the manager takes the entry of the other group
 			}
 			base := msl.hostMap[name]
-			if base == nil {
+			if base == nil && host == nil {
 				base = msl.entryNamed(name)
 			}
 			if base == nil {

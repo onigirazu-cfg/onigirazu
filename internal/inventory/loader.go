@@ -679,6 +679,11 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 	}
 
+	defined := make(map[string]bool, len(inv.Hosts))
+	for i := range inv.Hosts {
+		defined[inv.Hosts[i].Name] = true
+	}
+
 	// Merge groups: the hosts and children of every source, the later entry of
 	// a host and the later value of a variable.
 	for groupName, group := range inv.Groups {
@@ -703,7 +708,7 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 					if host == nil {
 						msl.bareKept[groupMember{groupName, name}] = true
 					}
-				} else if bareHost(name, hosts[name]) && !bareHost(name, host) {
+				} else if !defined[name] && bareHost(name, hosts[name]) && !bareHost(name, host) {
 					named := *host // the later source only names it
 					named.Kept = false
 					hosts[name] = &named
@@ -764,10 +769,6 @@ func (msl *MultiSourceLoader) finishKept() {
 			continue
 		}
 		entry := &types.Host{Kept: true}
-		if msl.hostMap[m.host] != nil {
-			filled[m] = entry // linkBareHosts uses the host list first
-			continue
-		}
 		for host := range hostEntries(msl.groupMap, m.host) {
 			entry = msl.keepHost(host)
 			entry.Vars = maps.Clone(entry.Vars)
