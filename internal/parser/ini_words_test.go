@@ -71,7 +71,8 @@ func TestIniQuotedHostLines(t *testing.T) {
 		require.Equal(t, " a b ", h.Vars["label"])
 		require.Equal(t, "2", h.Vars["n"])
 	}
-	require.Len(t, log.warnings, 1)
+	require.Len(t, log.warnings, 2)
+	require.Contains(t, log.warnings[1], "port 2201 in the name is ignored")
 	require.Contains(t, log.warnings[0], "line 4")
 	require.NotContains(t, log.warnings[0], "zone")
 }

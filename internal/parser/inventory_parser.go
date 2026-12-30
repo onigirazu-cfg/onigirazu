@@ -879,13 +879,6 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			if hostLines[host.Name] == nil {
 				hostLines[host.Name] = &iniHostLines{}
 			}
-			if known := hostLines[host.Name]; len(known.lines) > 0 {
-				if _, text, ok := splitIniHostPort(iniHostField(expanded)); ok {
-					if port, err := strconv.Atoi(text); err == nil {
-						known.laterPorts = append(known.laterPorts, port)
-					}
-				}
-			}
 			hostLines[host.Name].lines = append(hostLines[host.Name].lines, expanded)
 			hostLines[host.Name].lineNum = lineNum
 		}
@@ -903,9 +896,8 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 
 // iniHostLines are all lines of one host in a file, the number is of the last.
 type iniHostLines struct {
-	lines      []string
-	lineNum    int
-	laterPorts []int // ports in the name on further lines
+	lines   []string
+	lineNum int
 }
 
 // joinIniHostLines gives a host that has several lines, usually one in each of
@@ -920,8 +912,12 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 		// The entries share one map of variables: the loader puts the values of
 		// later files into it, and they have to reach every group.
 		joined := p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
-		for _, port := range host.laterPorts {
-			if port != joined.Port {
+		used := iniNamePort(host.lines[0])
+		if _, set := joined.HostLine["ansible_port"]; set {
+			used = joined.Port
+		}
+		for _, line := range host.lines[1:] {
+			if port := iniNamePort(line); port != 0 && port != used {
 				p.logger.Warn("INI host %s: port %d in the name is ignored, the host is already listed above; use ansible_port", name, port)
 			}
 		}
@@ -959,6 +955,25 @@ func splitIniHostPort(spec string) (host, port string, hasPort bool) {
 		return spec, "", false
 	}
 	return strings.Cut(spec, ":")
+}
+
+// iniNamePort is the port in the name on a host line, 0 without one.
+func iniNamePort(line string) int {
+	words, _ := iniWords(line)
+	if len(words) == 0 {
+		return 0
+	}
+	_, spec, hasUser := strings.Cut(words[0], "@")
+	if !hasUser {
+		spec = words[0]
+	}
+	var port int
+	if _, text, ok := splitIniHostPort(spec); ok {
+		if _, err := fmt.Sscanf(text, "%d", &port); err != nil || port < 0 {
+			return 0
+		}
+	}
+	return port
 }
 
 // laterIniHostWords are the words of a further line of a host. First come those
