@@ -165,7 +165,7 @@ def main():
             files = [(R.choice(folders) + name, text) for name, text in files]
             sources = [name for name, _ in files]
             if R.random() < .5:
-                for folder in {os.path.dirname(name) for name in sources}:
+                for folder in sorted({os.path.dirname(name) for name in sources}):
                     files += vars_files(folder and folder + "/")
             files += vars_files("play/")  # next to the playbook
             paths = [os.path.join(root, str(number), name) for name in sources]

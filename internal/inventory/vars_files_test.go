@@ -102,3 +102,29 @@ func TestPlaybookGroupVarsWinOverInventoryOnes(t *testing.T) {
 	vars, _ := m.AnsibleHostVars("app")
 	require.Equal(t, []any{"parent", "child", "child"}, []any{vars["x"], vars["y"], vars["z"]})
 }
+
+func TestVarsDirLinkLoop(t *testing.T) {
+	dir := t.TempDir()
+	web := filepath.Join(dir, "group_vars", "web")
+	require.NoError(t, os.MkdirAll(filepath.Join(web, "sub"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(web, "sub", "one.yml"), []byte("x: 1\n"), 0o600))
+	require.NoError(t, os.Symlink(".", filepath.Join(web, "sub", "loop")))
+	require.NoError(t, os.Symlink("..", filepath.Join(web, "sub", "up")))
+	require.NoError(t, os.Symlink("gone", filepath.Join(web, "sub", "broken.d")))
+	files, err := varsFilesIn(web, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+}
+
+func TestVarsFileOfAHostInAGroupOnly(t *testing.T) {
+	m, _ := loadVarsTree(t, map[string]string{
+		"a.yml":                       "groups:\n  web:\n    hosts:\n      db.example.com: {address: 192.0.2.1}\n",
+		"host_vars/db.example.com":    "x: 1\n",
+		"group_vars/web~":             "not: [variables\n",
+		"group_vars/stage.prod/a.yml": "y: 1\n",
+	}, "a.yml")
+	vars, _ := m.AnsibleHostVars("db.example.com")
+	require.Equal(t, 1, vars["x"])
+	require.Contains(t, m.inventory.Groups, "stage.prod") // for group_by
+	require.NotContains(t, m.inventory.Groups, "web~")
+}

@@ -39,7 +39,12 @@ func (msl *MultiSourceLoader) loadVarsDirs(dir string) error {
 			return err
 		}
 		labels := msl.varsSources.Hosts
-		known := func(name string) bool { return msl.hostMap[name] != nil }
+		known := func(name string) bool {
+			for range hostEntries(msl.groupMap, name) { // a host may be written only in a group
+				return true
+			}
+			return msl.hostMap[name] != nil
+		}
 		if kind == "group_vars" {
 			labels = msl.varsSources.Groups
 			known = func(name string) bool { return msl.groupMap[name] != nil }
@@ -47,7 +52,7 @@ func (msl *MultiSourceLoader) loadVarsDirs(dir string) error {
 		found := make(map[string]map[string]string) // name -> form -> path
 		for _, e := range entries {
 			file := e.Name()
-			if strings.HasPrefix(file, ".") {
+			if strings.HasPrefix(file, ".") || strings.HasSuffix(file, "~") {
 				continue
 			}
 			path := filepath.Join(dir, kind, file)
@@ -55,7 +60,7 @@ func (msl *MultiSourceLoader) loadVarsDirs(dir string) error {
 			// "db.example.com" is a name, "note.txt" is not one of ours
 			if ext != "" && slices.Contains(varsFileExts, ext) && !isDir(path) {
 				name = strings.TrimSuffix(file, ext)
-			} else if ext = ""; filepath.Ext(file) != "" && !known(name) {
+			} else if ext = ""; filepath.Ext(file) != "" && !known(name) && !isDir(path) {
 				continue
 			}
 			if found[name] == nil {
@@ -74,7 +79,7 @@ func (msl *MultiSourceLoader) loadVarsDirs(dir string) error {
 					msl.logger.Warn("%s is not read, %s is there, as in Ansible", path, used)
 				case isDir(path):
 					used = path
-					if files, err = varsFilesIn(path); err != nil {
+					if files, err = varsFilesIn(path, nil); err != nil {
 						return err
 					}
 				default:
@@ -116,8 +121,17 @@ func isDir(path string) bool {
 }
 
 // varsFilesIn are the files of a directory such as group_vars/web and of the
-// directories in it, in name order.
-func varsFilesIn(dir string) ([]string, error) {
+// directories in it, in name order. above are the directories on the way here: a
+// link back to one of them is not followed.
+func varsFilesIn(dir string, above []string) ([]string, error) {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(above, real) {
+		return nil, nil
+	}
+	above = append(slices.Clone(above), real)
 	entries, err := os.ReadDir(dir) // sorted by name
 	if err != nil {
 		return nil, err
@@ -138,7 +152,7 @@ func varsFilesIn(dir string) ([]string, error) {
 		if ext != "" {
 			continue
 		}
-		inner, err := varsFilesIn(path)
+		inner, err := varsFilesIn(path, above)
 		if err != nil {
 			return nil, err
 		}
