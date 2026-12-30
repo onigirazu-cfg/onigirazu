@@ -123,7 +123,9 @@ Hosts before the first section are in the group `ungrouped`, as in Ansible. A gr
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
 A host may stand in several groups. Its lines in one file count as one: it is enough to
-write the settings once, a later line replaces the settings it names.
+write the settings once, a later line replaces the settings it names. A port in the name
+(`web1:2222`) counts only on the first line of a host, as in Ansible. On later lines use
+`ansible_port`.
 
 ```ini
 [webservers]

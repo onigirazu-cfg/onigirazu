@@ -912,6 +912,20 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 		// The entries share one map of variables: the loader puts the values of
 		// later files into it, and they have to reach every group.
 		joined := p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
+		used := iniNamePort(host.lines[0])
+		for _, alias := range types.ConnectionNames["ansible_port"] {
+			if value, set := joined.HostLine[alias]; set {
+				if used = joined.Port; isTemplate(fmt.Sprint(value)) {
+					used = -1 // known only later
+				}
+				break
+			}
+		}
+		for _, line := range host.lines[1:] {
+			if port := iniNamePort(line); port != 0 && port != used {
+				p.logger.Warn("INI host %s: port %d in the name is ignored, the host is already listed above; use ansible_port", name, port)
+			}
+		}
 		for _, group := range inventory.Groups {
 			if group.Hosts[name] != nil {
 				entry := *joined
@@ -948,19 +962,31 @@ func splitIniHostPort(spec string) (host, port string, hasPort bool) {
 	return strings.Cut(spec, ":")
 }
 
-// laterIniHostWords are the words of a further line of a host. First come those
-// of user@host:port at its start, as settings that replace the earlier ones.
-func laterIniHostWords(parts []string) (words []string) {
-	spec := parts[0]
-	if user, rest, ok := strings.Cut(spec, "@"); ok {
-		words = append(words, types.LoginInName+"="+user)
-		spec = rest
+// iniNamePort is the port in the name on a host line, 0 without one.
+func iniNamePort(line string) int {
+	words, _ := iniWords(line)
+	if len(words) == 0 {
+		return 0
 	}
-	if _, value, ok := splitIniHostPort(spec); ok {
-		var port int
-		if _, err := fmt.Sscanf(value, "%d", &port); err == nil && port > 0 {
-			words = append(words, "ansible_port="+strconv.Itoa(port))
+	_, spec, hasUser := strings.Cut(words[0], "@")
+	if !hasUser {
+		spec = words[0]
+	}
+	var port int
+	if _, text, ok := splitIniHostPort(spec); ok {
+		if _, err := fmt.Sscanf(text, "%d", &port); err != nil || port < 0 {
+			return 0
 		}
+	}
+	return port
+}
+
+// laterIniHostWords are the words of a further line of a host. First come those
+// of user@host at its start, as a setting that replaces the earlier one. A port
+// in the name counts only on the first line of a host, as in Ansible.
+func laterIniHostWords(parts []string) (words []string) {
+	if user, _, ok := strings.Cut(parts[0], "@"); ok {
+		words = append(words, types.LoginInName+"="+user)
 	}
 	return append(words, parts[1:]...)
 }
