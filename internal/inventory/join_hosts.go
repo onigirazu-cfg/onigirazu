@@ -125,15 +125,14 @@ func (msl *MultiSourceLoader) finishUngrouped() {
 		}
 	}
 	ungrouped := msl.groupMap["ungrouped"]
+	if ungrouped != nil {
+		maps.DeleteFunc(ungrouped.Hosts, func(name string, host *types.Host) bool {
+			return grouped[name] && ansibleStyle(host)
+		})
+	}
 	for name, joined := range msl.joined.hosts {
 		host := msl.hostMap[name]
-		if joined.native || host == nil {
-			continue
-		}
-		if grouped[name] {
-			if ungrouped != nil {
-				delete(ungrouped.Hosts, name)
-			}
+		if joined.native || host == nil || grouped[name] {
 			continue
 		}
 		if ungrouped == nil {

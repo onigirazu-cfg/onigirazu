@@ -49,6 +49,11 @@ func TestUngroupedOverAllSources(t *testing.T) {
 	m = loadFiles(t, [2]string{"a.ini", "[ungrouped]\napp\n[web]\napp\n"})
 	require.Empty(t, names(m, "ungrouped"))
 
+	// also when the group comes from a file in the onigirazu format
+	m = loadFiles(t, [2]string{"a.yml", "all:\n  hosts:\n    app:\n"}, [2]string{"b.yml", "groups:\n  web:\n    hosts:\n      app: {address: 192.0.2.1}\n"})
+	require.Empty(t, names(m, "ungrouped"))
+	require.Equal(t, []string{"app"}, names(m, "web"))
+
 	// an own group with this name in the onigirazu format stays as written
 	m = loadFiles(t, [2]string{"a.yml", "groups:\n  ungrouped:\n    hosts:\n      app: {address: 192.0.2.1}\n  web:\n    hosts:\n      app: {address: 192.0.2.1}\n"})
 	require.Equal(t, []string{"app"}, names(m, "ungrouped"))
@@ -68,4 +73,31 @@ func TestYAMLSettingWrittenBelowWins(t *testing.T) {
 			require.Equal(t, user, got[0].User, head+body)
 		}
 	}
+}
+
+// site stands in two places with a different order of keys, and an alias
+// stands for its hosts.
+func TestYAMLOrderOfRepeatedAndAliasedGroups(t *testing.T) {
+	m := loadFiles(t, [2]string{"a.yml", `all:
+  vars:
+    shared: &shared
+      app: {ansible_user: last}
+  children:
+    one:
+      children:
+        site:
+          hosts: {}
+          children: {}
+    two:
+      children:
+        site:
+          children:
+            web:
+              hosts:
+                app: {ansible_user: child}
+          hosts: *shared
+`})
+	got, err := m.GetHosts("app")
+	require.NoError(t, err)
+	require.Equal(t, "last", got[0].User)
 }
