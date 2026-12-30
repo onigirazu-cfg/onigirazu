@@ -190,9 +190,10 @@ func statRemoteFile(ctx context.Context, host types.Host, args map[string]interf
 const maxInlineFile = 48 << 10
 
 // wantedOwner is the owner and group the task asks for when path is its
-// target, not a backup or a temporary file; "" is not asked for
+// target, not a backup or a temporary file; "" is not asked for. copy and
+// template name the file themselves (_dest): their dest may be a directory.
 func wantedOwner(args map[string]interface{}, path string) (owner, group string) {
-	if before, ok := args["_before"].(map[string]interface{}); !ok || before["path"] != path {
+	if before, ok := args["_before"].(map[string]interface{}); args["_dest"] != path && (!ok || before["path"] != path) {
 		return "", ""
 	}
 	// read by a variable name: gen_modargs would add both to every module
@@ -237,7 +238,7 @@ func installScript(args map[string]interface{}, tmp, path string, existing remot
 	if group != "" {
 		want += ":" + group
 	}
-	return "{ o=$(mktemp) && { chown " + shellQuote(want) + " \"$o\"; r=$?; rm -f \"$o\"; [ $r = 0 ]; } && " + script + "; }"
+	return "{ o=$(mktemp /tmp/.onigirazu-XXXXXX) && { chown " + shellQuote(want) + " \"$o\"; r=$?; rm -f \"$o\"; [ $r = 0 ]; } && " + script + "; }"
 }
 
 // inlineInstallScript writes data to tmp from the command line and installs

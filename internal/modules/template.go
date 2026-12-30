@@ -379,6 +379,7 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 				return result, err
 			}
 		}
+		args["_dest"] = dest
 		if err := installRemoteFile(ctx, host, args, client, dest, []byte(renderedContent), writeMode, current); err != nil {
 			result.Error = err.Error()
 			result.Duration = time.Since(startTime)

@@ -94,6 +94,7 @@ def write(request):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+        os.chmod(tmp, m)
         if uid != -1 or gid != -1:
             try:
                 os.chown(tmp, uid, gid)
@@ -102,7 +103,8 @@ def write(request):
                 # gets the file, only what was asked for must be set
                 if owner != b"-" or group != b"-":
                     os.chown(tmp, uid if owner != b"-" else -1, gid if group != b"-" else -1)
-        os.chmod(tmp, m)  # after chown, which clears setuid and setgid
+            if m & 0o6000:
+                os.chmod(tmp, m)  # chown clears setuid and setgid
         os.rename(tmp, path)
     except BaseException:
         try:
