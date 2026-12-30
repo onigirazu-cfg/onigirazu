@@ -1482,3 +1482,14 @@ func TestAnsibleYAMLEmptyGroupAtTheTop(t *testing.T) {
 	}
 	require.False(t, isAnsibleYaml([]byte("db:\n")))
 }
+
+func TestAnsibleGroupsOnlyWarning(t *testing.T) {
+	log := &mockLogger{warnMessages: []string{}}
+	p := NewInventoryParser(log)
+	inv, err := p.parseYamlInventory([]byte("web: {vars: {tier: edge}}"))
+	require.NoError(t, err)
+	require.True(t, inv.AnsibleGroupsOnly)
+	require.Contains(t, log.warnMessages, "Ansible YAML inventory has no hosts")
+	_, err = p.parseYamlInventory([]byte("all: {vars: {tier: edge}}"))
+	require.ErrorContains(t, err, "no valid hosts found in Ansible inventory")
+}

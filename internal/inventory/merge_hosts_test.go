@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -276,5 +277,99 @@ func TestJoinedHostSourceOfWeakerName(t *testing.T) {
 			"[web]\napp onigirazu_ssh_private_key_file=/keys/first\n",
 			"[db]\napp ansible_ssh_private_key_file=/keys/second\n[db:vars]\nansible_private_key_file=/keys/group\n")
 		require.Equal(t, "second.ini", files["ansible_private_key_file"])
+	}
+}
+
+func TestNativeGroupInAnotherFile(t *testing.T) {
+	for _, tc := range []struct{ ext, hosts, groups string }{
+		{"yml", "hosts: [{name: app, address: 192.0.2.1, vars: {tier: edge}}]", "groups: {web: {hosts: {app: {}}}}"},
+		{"json", `{"hosts":[{"name":"app","address":"192.0.2.1","vars":{"tier":"edge"}}]}`, `{"groups":{"web":{"hosts":{"app":null}}}}`},
+		{"toml", "[hosts.app]\naddress = '192.0.2.1'\n[hosts.app.vars]\ntier = 'edge'", "[groups.web]\nhosts = ['app']"},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			for _, order := range [][3]string{{tc.hosts, tc.groups, "first"}, {tc.groups, tc.hosts, "second"}} {
+				inv, m, files := loadMergedHosts(t, tc.ext, order[0], order[1])
+				hosts, err := m.GetHosts("web")
+				require.NoError(t, err)
+				require.Len(t, hosts, 1)
+				require.Equal(t, "192.0.2.1", hosts[0].Address)
+				require.Equal(t, "edge", hosts[0].Vars["tier"])
+				require.Equal(t, order[2]+"."+tc.ext, files["tier"])
+				inv.Groups["web"].Hosts["app"].Vars["tier"] = "changed"
+				require.Equal(t, "edge", inv.Hosts[0].Vars["tier"])
+			}
+		})
+	}
+}
+
+func TestUndefinedTOMLHost(t *testing.T) {
+	m := loadFiles(t, [2]string{"web.toml", "[groups.web]\nhosts = ['app']"})
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	require.Len(t, hosts, 1)
+	require.Equal(t, "app", hosts[0].Address)
+}
+
+func TestNativeGroupSettingsStayLocal(t *testing.T) {
+	for _, entry := range []string{"user: deploy", "port: 2201", "vars: {tier: local}"} {
+		m := loadFiles(t, [2]string{"a.yml", "hosts: [{name: app, address: 192.0.2.1}]"},
+			[2]string{"b.yml", "groups: {web: {hosts: {app: {" + entry + "}}}}"})
+		require.Equal(t, "app", m.inventory.Groups["web"].Hosts["app"].Address, entry)
+	}
+}
+
+func TestKeptTOMLHost(t *testing.T) {
+	inv, _, files := loadMergedHosts(t, "toml", "[groups.web]\nhosts = ['app']",
+		"[hosts.app]\naddress = '192.0.2.1'\nvars = {tier = 'edge'}\n[groups.web]\nhosts = ['other']")
+	entry := inv.Groups["web"].Hosts["app"]
+	require.NotNil(t, entry)
+	require.True(t, entry.Kept)
+	require.Equal(t, "192.0.2.1", entry.Address)
+	require.Equal(t, "second.toml", files["tier"])
+}
+
+func TestBareEntryKeepsTheDefinition(t *testing.T) {
+	native := [2]string{"a.yml", "groups: {web: {hosts: {app: {name: edge.example.com, address: 192.0.2.1, vars: {tier: edge}}}}}"}
+	name := [2]string{"b.toml", "[groups.web]\nhosts = ['app']"}
+	for _, files := range [][][2]string{{native, name}, {name, native}} {
+		hosts, err := loadFiles(t, files...).GetHosts("web")
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		require.Equal(t, "192.0.2.1", hosts[0].Address)
+		require.Equal(t, "edge", hosts[0].Vars["tier"])
+	}
+	// the settings of the INI files are still joined
+	m := loadFiles(t, [2]string{"a.ini", "[web]\napp:2201\n"}, [2]string{"b.ini", "[web]\napp:2202 ansible_user=deploy\n"},
+		[2]string{"c.toml", "[groups.extra]\nhosts = ['app']"})
+	for _, group := range []string{"web", "extra"} {
+		hosts, err := m.GetHosts(group)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		require.Equal(t, 2201, hosts[0].Port, group)
+		require.Equal(t, "deploy", hosts[0].User, group)
+	}
+	m = loadFiles(t, [2]string{"a.yml", "hosts: [{name: app, port: 2201}]"}, [2]string{"b.yml", "groups: {web: {hosts: {app: {port: 22}}}}"})
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	require.Equal(t, 22, hosts[0].Port, "a port of its own")
+}
+
+func TestTOMLNamesWithoutDefinition(t *testing.T) {
+	dir, log := t.TempDir(), logger.New(false)
+	writeFiles(t, dir, map[string]string{"a.toml": "[groups.web]\nhosts = ['app']", "b.toml": "[groups.web]\nhosts = ['other']",
+		"host_vars/app.yml": "tier: edge\n"})
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "a.toml"), filepath.Join(dir, "b.toml")})
+	require.NoError(t, err)
+	m := NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	hosts, err := m.GetHosts("web")
+	require.NoError(t, err)
+	require.Len(t, hosts, 2)
+	for _, h := range hosts {
+		require.Equal(t, h.Name, h.Address)
+		if h.Name == "app" {
+			require.Equal(t, "edge", h.Vars["tier"])
+		}
 	}
 }

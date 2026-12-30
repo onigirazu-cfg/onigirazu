@@ -533,13 +533,18 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(top map[string]interface{}, ke
 				}
 			}
 		}
+		// Only YAML supplies key order. Script output keeps its own validation.
+		if len(inventory.Hosts) == 0 && keyOrder != nil && len(inventory.Groups) > 1 {
+			inventory.AnsibleGroupsOnly = true
+			p.logger.Warn("Ansible YAML inventory has no hosts")
+		}
 		// "all" is implicit; it is kept as a group only to carry its vars
 		if !p.preserveStructure && len(inventory.Groups["all"].Vars) == 0 {
 			delete(inventory.Groups, "all")
 		}
 	}
 
-	if len(inventory.Hosts) == 0 {
+	if len(inventory.Hosts) == 0 && !inventory.AnsibleGroupsOnly {
 		return nil, fmt.Errorf("no valid hosts found in Ansible inventory")
 	}
 
@@ -718,7 +723,7 @@ func (p *InventoryParser) parseTomlInventory(data []byte) (*types.Inventory, err
 
 		// Link hosts to group
 		for _, hostName := range tomlGroup.Hosts {
-			// Find host in inventory
+			group.Hosts[hostName] = nil // another file may define it
 			for i := range inventory.Hosts {
 				if inventory.Hosts[i].Name == hostName {
 					group.Hosts[hostName] = &inventory.Hosts[i]

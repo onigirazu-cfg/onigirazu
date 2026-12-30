@@ -34,6 +34,7 @@ type MultiSourceLoader struct {
 	hostMap      map[string]*types.Host
 	groupMap     map[string]*types.Group
 	bareKept     map[groupMember]bool // hosts kept without settings
+	groupsOnly   string               // Ansible YAML source waiting for hosts
 	joined       joinedHosts
 	hostOrder    []string // Track insertion order for last-occurrence-wins
 	loadingMutex sync.Mutex
@@ -108,6 +109,7 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	}
 
 	// Reset state
+	msl.groupsOnly = ""
 	msl.hostMap = make(map[string]*types.Host)
 	msl.groupMap = make(map[string]*types.Group)
 	msl.hostOrder = make([]string, 0)
@@ -137,8 +139,12 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 		}
 	}
 
+	if msl.groupsOnly != "" && len(msl.joined.hosts) == 0 {
+		return nil, fmt.Errorf("%s: no valid hosts found in Ansible inventory", msl.groupsOnly)
+	}
 	msl.finishKept()
 	msl.finishJoined()
+	msl.linkBareHosts()
 	msl.finishUngrouped()
 
 	for _, dir := range msl.varsDirs {
@@ -345,7 +351,9 @@ func (msl *MultiSourceLoader) loadStaticFile(ctx context.Context, filePath strin
 		return fmt.Errorf("failed to parse inventory file: %w", err)
 	}
 
-	// Merge the loaded inventory
+	if inventory != nil && inventory.AnsibleGroupsOnly {
+		msl.groupsOnly = filePath
+	}
 	msl.mergeInventorySource(inventory, filePath)
 
 	return nil
@@ -694,6 +702,8 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 					if host == nil {
 						msl.bareKept[groupMember{groupName, name}] = true
 					}
+				} else if bareHost(name, hosts[name]) && !bareHost(name, host) && !ansibleStyle(host) {
+					hosts[name] = host // the later source only names it
 				}
 			}
 			existing.Hosts = hosts
@@ -748,6 +758,10 @@ func (msl *MultiSourceLoader) finishKept() {
 			continue
 		}
 		entry := &types.Host{Kept: true}
+		if msl.hostMap[m.host] != nil {
+			filled[m] = entry // linkBareHosts uses the host list first
+			continue
+		}
 		for host := range hostEntries(msl.groupMap, m.host) {
 			entry = msl.keepHost(host)
 			entry.Vars = maps.Clone(entry.Vars)
