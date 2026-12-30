@@ -51,8 +51,9 @@ func TestRestoreTarget(t *testing.T) {
 		got = append(got, h.Name, h.ConnectionType(), h.Address)
 		return types.TaskResult{Success: true}, nil
 	}})
-	vars := map[string]any{"onigirazu_connection": "ssh"}
-	ex := NewRollbackExecutor(sm, registry, &mockLogger{}).WithHosts(func(name string) (types.Host, error) {
+	vars := map[string]any{"ansible_connection": "local"}
+	ex := NewRollbackExecutor(sm, registry, &mockLogger{}).WithHosts(func(name, connection string) (types.Host, error) {
+		require.Equal(t, "local", connection)
 		return types.Host{Name: name, Vars: vars, Address: "192.0.2.11"}, nil
 	})
 	task := types.TaskResult{Host: "app", Module: "copy", Changed: true, Delegate: "delegate",
@@ -79,5 +80,5 @@ func TestRestoreTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, []string{"delegate", "local", "192.0.2.10", "delegate", "local", "192.0.2.10", "delegate", "local", "192.0.2.11", "app", "local", "192.0.2.11"}, got)
-	require.Equal(t, map[string]any{"onigirazu_connection": "ssh"}, vars)
+	require.Equal(t, map[string]any{"ansible_connection": "local"}, vars)
 }

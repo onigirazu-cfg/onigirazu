@@ -27,7 +27,7 @@ func IsWindowsSSH(host types.Host) bool {
 	for _, key := range []string{"onigirazu_shell_type", "ansible_shell_type"} {
 		switch strings.ToLower(strings.TrimSpace(fmt.Sprint(host.Vars[key]))) {
 		case "powershell", "cmd":
-			return !ssh.IsLocal(host)
+			return !ssh.IsLocalConnection(host.ConnectionType())
 		}
 	}
 	return false

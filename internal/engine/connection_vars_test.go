@@ -43,7 +43,7 @@ func TestConnectionType(t *testing.T) {
 			{"keyword template", map[string]any{"transport": kind, "ansible_connection": "{{ '' }}"}, nil, nil, "{{ transport }}"},
 		} {
 			t.Run(tt.name+"/"+kind, func(t *testing.T) {
-				e := adhocEngine(template.NewEngine(), nil, tt.extra)
+				e := NewAdhocEngine(template.NewEngine(), nil, tt.extra)
 				before := maps.Clone(tt.inventory)
 				h := types.Host{Name: "app", Address: address, Vars: tt.inventory}
 				got, err := e.resolvePlayConnection(t.Context(), h, tt.play, tt.keyword)
@@ -106,7 +106,7 @@ func TestPlayConnectionAndDelegate(t *testing.T) {
 }
 
 func TestLocalConnectionIgnoresUnusedLogin(t *testing.T) {
-	e := adhocEngine(template.NewEngine(), nil, nil)
+	e := NewAdhocEngine(template.NewEngine(), nil, nil)
 	h := types.Host{Name: "localhost", Vars: map[string]any{"ansible_user": "{{ missing.login }}"}}
 	got, err := e.resolveConnection(t.Context(), h, map[string]any{"ansible_connection": "{{ 'ansible.builtin.local' }}"})
 	require.NoError(t, err)
@@ -441,7 +441,7 @@ func TestWinRMPlayPort(t *testing.T) {
 		{vars, nil, "", 0, 5986}, {nil, vars, "", 0, 5986}, {nil, nil, "winrm", 0, 5986},
 		{nil, nil, "winrm", 22, 22}, {map[string]any{"ansible_port": 5985}, nil, "winrm", 0, 5985},
 	} {
-		e := adhocEngine(template.NewEngine(), nil, tt.extra)
+		e := NewAdhocEngine(template.NewEngine(), nil, tt.extra)
 		h, err := e.resolvePlayConnection(t.Context(), types.Host{Name: "app", Port: 22, User: "admin", Password: "example", Vars: map[string]any{"_original_port": tt.original}}, tt.play, tt.keyword)
 		require.NoError(t, err)
 		settings, err := winrm.SettingsFor(h)
@@ -453,4 +453,25 @@ func TestWinRMPlayPort(t *testing.T) {
 		h := types.Host{Address: "192.0.2.10", Vars: map[string]any{"ansible_connection": kind, "ansible_shell_type": "powershell"}}
 		require.Equal(t, kind == "ssh", winrm.IsWindowsSSH(h))
 	}
+}
+
+func TestUndoConnection(t *testing.T) {
+	e := NewAdhocEngine(template.NewEngine(), nil, map[string]any{"ansible_connection": "ssh", "ansible_user": "{{ ansible_connection }}"})
+	h := types.Host{Name: "localhost", Port: 22, Vars: map[string]any{"_original_port": 0, "onigirazu_connection": "{{ missing }}"}}
+	got, err := e.ResolveUndoConnection(t.Context(), h, "winrm")
+	require.NoError(t, err)
+	require.Equal(t, "winrm", got.User)
+	require.Equal(t, 5986, got.Port)
+	e.extraVars["ansible_user"] = "deploy"
+	got, err = e.ResolveUndoConnection(t.Context(), h, "")
+	require.NoError(t, err)
+	require.Equal(t, "deploy", got.User)
+	require.Equal(t, "{{ missing }}", got.Vars["onigirazu_connection"])
+	require.Empty(t, got.ConnectionType())
+	require.Equal(t, 22, got.Port)
+	h.Vars["ansible_password"] = "{{ missing.login }}"
+	_, err = e.ResolveUndoConnection(t.Context(), h, "local")
+	require.NoError(t, err)
+	_, err = e.ResolveUndoConnection(t.Context(), h, "ssh")
+	require.Error(t, err)
 }

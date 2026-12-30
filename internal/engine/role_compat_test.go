@@ -10,6 +10,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/facts"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm/winrmtest"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -382,39 +383,28 @@ func TestNestedDependencyEnvironment(t *testing.T) {
 	}
 }
 
-type cachedProbe struct {
-	*facts.Gatherer
-	cached *cache.SystemFacts
-	calls  int
-}
-
-func (p *cachedProbe) GatherFacts(ctx context.Context, h types.Host) (*cache.SystemFacts, error) {
-	if p.cached == nil {
-		return p.Regather(ctx, h, "")
-	}
-	return p.cached, nil
-}
-
-func (p *cachedProbe) Regather(_ context.Context, h types.Host, _ string) (*cache.SystemFacts, error) {
-	p.calls++
-	p.cached = &cache.SystemFacts{Hostname: h.ConnectionType() + h.Address}
-	return p.cached, nil
-}
-
 func TestFactsAcrossPlays(t *testing.T) {
-	e, hosts := roleTestEngine(t)
-	p := &cachedProbe{Gatherer: facts.NewGatherer()}
-	e.factsGatherer = p
-	for _, tt := range []struct {
-		kind, address string
-		calls         int
-	}{
-		{"local", "192.0.2.10", 1}, {"ssh", "192.0.2.10", 2}, {"ssh", "192.0.2.10", 2}, {"ssh", "192.0.2.11", 3},
-	} {
-		play := &types.Play{Connection: tt.kind, GatherFacts: true, Vars: map[string]any{"ansible_host": tt.address}}
-		_, err := e.executePlayOn(t.Context(), play, hosts[:1])
+	e, _ := roleTestEngine(t)
+	dir := t.TempDir()
+	fc := cache.NewFactsCache(0)
+	fc.UseDir(dir)
+	e.factsGatherer = facts.NewGathererWithCache(fc)
+	for _, name := range []string{"first", "second"} {
+		addr, port := winrmtest.Start(t, &winrmtest.Server{Handle: func(string, string) (string, string, int) {
+			return `{"hostname":"` + name + `"}`, "", 0
+		}})
+		h := winrmtest.Host("app", addr, port)
+		play := &types.Play{GatherFacts: true}
+		_, err := e.executePlayOn(t.Context(), play, []types.Host{h})
 		require.NoError(t, err)
-		require.Equal(t, tt.calls, p.calls)
-		require.Equal(t, tt.kind+tt.address, e.hostVariables(&hosts[0], nil)["ansible_nodename"])
+		vars := e.hostVariables(&h, nil)
+		require.Equal(t, name, vars["ansible_nodename"])
+		require.NotContains(t, vars["ansible_facts"], "source")
+		disk := cache.NewFactsCache(0)
+		disk.UseDir(dir)
+		sf, ok := disk.Get(h.Name)
+		require.True(t, ok)
+		require.Equal(t, &cache.FactSource{Connection: "winrm", Address: addr, Port: port}, sf.Source)
+		e.factsGatherer = facts.NewGathererWithCache(disk)
 	}
 }

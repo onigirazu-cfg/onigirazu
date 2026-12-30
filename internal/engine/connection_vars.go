@@ -26,9 +26,13 @@ func connectionTemplate(name string, value interface{}) bool {
 	return hasTemplate(value)
 }
 
-// ResolveInventoryConnection applies the run's overrides outside a play.
-func (e *ExecutionEngine) ResolveInventoryConnection(ctx context.Context, host types.Host) (types.Host, error) {
-	return e.resolveConnection(ctx, host, nil)
+// ResolveUndoConnection keeps the saved type, or the raw inventory type for old snapshots.
+func (e *ExecutionEngine) ResolveUndoConnection(ctx context.Context, host types.Host, saved string) (types.Host, error) {
+	if saved != "" {
+		host.Vars = e.mergeVariables(host.Vars)
+		host.Vars["ansible_connection"], host.Vars["onigirazu_connection"] = saved, saved
+	}
+	return e.resolveHostConnection(ctx, host, nil, "", true)
 }
 
 // resolveConnection freezes a host's connection settings before the play connects.
@@ -37,9 +41,13 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 }
 
 func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.Host, playVars map[string]interface{}, keyword string) (types.Host, error) {
+	return e.resolveHostConnection(ctx, host, playVars, keyword, false)
+}
+
+func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.Host, playVars map[string]any, keyword string, fixedType bool) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
-	ctx = e.lazyVariables(ctx, &host, vars, true, playVars)
+	ctx = e.lazyVariables(ctx, &host, vars, true, fixedType, playVars)
 	if pending := expression.Scope(ctx); len(pending) > 0 {
 		vars = e.mergeVariables(vars, pending)
 	}
@@ -79,7 +87,9 @@ func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.
 		return "", "", false, nil
 	}
 	connection := "local"
-	if !host.ImplicitLocalhost {
+	if fixedType {
+		connection = host.ConnectionType()
+	} else if !host.ImplicitLocalhost {
 		var err error
 		var alias string
 		connection, alias, _, err = resolve(false, "onigirazu_connection", "ansible_connection")
@@ -99,7 +109,7 @@ func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.
 			}
 		}
 	}
-	if connection != "" {
+	if !fixedType && connection != "" {
 		host.Vars = e.mergeVariables(host.Vars)
 		host.Vars["ansible_connection"] = connection
 		if _, ok := host.Vars["onigirazu_connection"]; ok {

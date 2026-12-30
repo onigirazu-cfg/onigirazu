@@ -11,9 +11,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/engine"
+	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/internal/rollback"
+	"github.com/onigirazu-cfg/onigirazu/internal/secrets"
 	"github.com/onigirazu-cfg/onigirazu/internal/template"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -82,7 +84,8 @@ func runRollback(cmd *cobra.Command, args []string) error {
 	sm := rollback.NewSnapshotManager(snapshotDir)
 
 	// known_hosts and host key settings from the configuration
-	if err := setupSSHFromConfig("."); err != nil {
+	cfg, err := loadConfigAndSetupSSH(".")
+	if err != nil {
 		return err
 	}
 
@@ -137,19 +140,33 @@ func runRollback(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	resolver := secrets.NewResolver(cfg.Secrets)
+	defer func() { _ = resolver.Close() }()
+	tmpl := rollbackTemplates(resolver.Get)
+	defer tmpl.Close()
+	e := engine.NewAdhocEngine(tmpl, invManager, nil)
+	executor.WithHosts(undoHosts(context.Background(), invManager, e.ResolveUndoConnection))
+	return performRollback(executor, rollbackSnapshotID)
+}
+
+func rollbackTemplates(lookup func(string, string, string) (string, error)) *template.Engine {
 	tmpl := template.NewEngine()
-	executor.WithHosts(func(name string) (types.Host, error) {
-		hosts, err := invManager.GetHosts(name)
+	tmpl.SetSecretLookup(lookup)
+	return tmpl
+}
+
+func undoHosts(ctx context.Context, inv *inventory.Manager, resolve func(context.Context, types.Host, string) (types.Host, error)) func(string, string) (types.Host, error) {
+	ctx = context.WithoutCancel(ctx)
+	return func(name, connection string) (types.Host, error) {
+		hosts, err := inv.GetHosts(name)
 		if err != nil {
 			return types.Host{}, err
 		}
 		if len(hosts) == 0 {
-			return types.Host{}, fmt.Errorf("not in the inventory")
+			return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
 		}
-		return engine.AdhocConnection(context.Background(), tmpl, invManager, hosts[0], nil)
-	})
-
-	return performRollback(executor, rollbackSnapshotID)
+		return resolve(ctx, hosts[0], connection)
+	}
 }
 
 func listSnapshots(executor *rollback.RollbackExecutor) error {

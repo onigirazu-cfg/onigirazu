@@ -56,10 +56,14 @@ func NewGathererWithCache(fc *cache.FactsCache) *Gatherer {
 	return &Gatherer{cache: fc}
 }
 
+func factSource(host types.Host) cache.FactSource {
+	return cache.FactSource{Connection: host.ConnectionType(), Address: host.Address, Port: host.Port}
+}
+
 // GatherFacts collects system facts from a host
 func (g *Gatherer) GatherFacts(ctx context.Context, host types.Host) (*cache.SystemFacts, error) {
 	// Check cache first
-	if facts, found := g.cache.Get(host.Name); found {
+	if facts, found := g.cache.Get(host.Name); found && (facts.Source == nil || *facts.Source == factSource(host)) {
 		return facts, nil
 	}
 	return g.gather(ctx, host, DefaultFactPath)
@@ -76,11 +80,13 @@ func (g *Gatherer) Regather(ctx context.Context, host types.Host, factPath strin
 }
 
 func (g *Gatherer) gather(ctx context.Context, host types.Host, factPath string) (*cache.SystemFacts, error) {
+	source := factSource(host)
 	if winrm.IsWindows(host) {
 		facts, err := gatherWindows(ctx, host)
 		if err != nil {
 			return nil, err
 		}
+		facts.Source = &source
 		g.cache.Set(host.Name, facts)
 		return facts, nil
 	}
@@ -96,7 +102,7 @@ func (g *Gatherer) gather(ctx context.Context, host types.Host, factPath string)
 		client = sshClient
 	}
 
-	facts := &cache.SystemFacts{}
+	facts := &cache.SystemFacts{Source: &source}
 
 	// Gather OS information
 	if err := g.gatherOSInfo(client, facts); err != nil {

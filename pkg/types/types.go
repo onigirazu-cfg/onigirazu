@@ -61,11 +61,18 @@ type Host struct {
 
 // ConnectionType returns the explicit connection plugin, if any.
 func (h Host) ConnectionType() string {
-	if name, _ := h.Vars["onigirazu_connection"].(string); name != "" {
+	name, _ := h.Vars["onigirazu_connection"].(string)
+	if name == "" {
+		name, _ = h.Vars["ansible_connection"].(string)
+	}
+	switch name {
+	case "local", "ansible.builtin.local", "ansible.legacy.local",
+		"ssh", "ansible.builtin.ssh", "ansible.legacy.ssh",
+		"docker", "community.docker.docker", "podman", "containers.podman.podman",
+		"winrm", "ansible.builtin.winrm", "ansible.legacy.winrm":
 		return name
 	}
-	name, _ := h.Vars["ansible_connection"].(string)
-	return name
+	return ""
 }
 
 // UnmarshalYAML implements custom YAML unmarshaling for Host

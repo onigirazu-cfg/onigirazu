@@ -51,7 +51,7 @@ type Record struct {
 	TaskName string                 `json:"task_name,omitempty"`
 	Origin   string                 `json:"origin"`
 	Before   map[string]interface{} `json:"before,omitempty"`
-	// A former delegated claim can still refer to a shared resource.
+	// Delegation or a change of connection can mean a different machine.
 	HadDelegation  bool      `json:"had_delegation,omitempty"`
 	PreventDestroy bool      `json:"prevent_destroy,omitempty"`
 	FirstApplied   time.Time `json:"first_applied"`
@@ -482,7 +482,7 @@ func (hr *hostRun) add(t types.TaskResult) {
 func (s *State) claim(host string, c claim, now time.Time) {
 	r := s.Find(host, c.res.Type, c.res.ID)
 	if r == nil {
-		r = &Record{Host: host, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
+		r = &Record{Host: host, Connection: c.connection, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
 			Before: c.res.Before, FirstApplied: now}
 		s.Resources = append(s.Resources, r)
 		if s.index != nil {
@@ -494,7 +494,7 @@ func (s *State) claim(host string, c claim, now time.Time) {
 	if !slices.Contains(r.Tasks, c.key) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
-	r.HadDelegation = r.HadDelegation || c.delegated
+	r.HadDelegation = r.HadDelegation || c.delegated || r.Connection != c.connection
 	r.Connection = c.connection
 	r.TaskName = c.task
 	r.LastApplied = now

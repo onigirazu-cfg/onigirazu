@@ -208,4 +208,5 @@ func TestOrphanConnection(t *testing.T) {
 	orphans := st.Update(run(true, nil, nil))
 	require.Len(t, orphans, 1)
 	require.Equal(t, "local", UndoResult(orphans[0]).Connection)
+	require.Equal(t, ActionForget, orphans[0].Action())
 }

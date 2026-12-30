@@ -120,7 +120,6 @@ type ExecutionEngine struct {
 	metricsManager    *metrics.Metrics
 	securityValidator *security.SecurityValidator
 	factsGatherer     factGatherer
-	factSources       map[string]factSource
 	roleLoader        *parser.RoleLoader
 	tagFilter         *tagfilter.Filter
 
@@ -526,7 +525,6 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.hostsVersion++
 	e.inventoryView.reset(nil, false)
 	e.rolloutApplied = nil
-	e.factSources = nil
 	defer func() { e.rolloutApplied = nil }()
 	e.rolloutReports = nil
 	e.taskKeys = nil
@@ -662,7 +660,14 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	for _, play := range result.Plays {
 		// Tasks are stored in Hosts[].Tasks, not in play.Tasks
 		for _, host := range play.Hosts {
-			for _, task := range host.Tasks {
+			for i, task := range host.Tasks {
+				if target := task.Target; target != nil {
+					h := &types.Host{Name: target.Name}
+					if connection := target.ConnectionType(); connection != "" {
+						h.Vars = map[string]any{"ansible_connection": connection}
+					}
+					host.Tasks[i].Target = h
+				}
 				totalTasks++
 				if task.Failed && task.Ignored {
 					successCount++ // handled failures do not count as failed
@@ -2204,13 +2209,7 @@ func (e *ExecutionEngine) gatherFacts(ctx context.Context, hosts []types.Host) m
 			ctx, release := e.hostSlot(ctx)
 			defer release()
 			// Gather system facts using the facts gatherer (with caching)
-			var systemFacts *cache.SystemFacts
-			var err error
-			if e.factSourceChanged(host) {
-				systemFacts, err = e.factsGatherer.Regather(ctx, host, "")
-			} else {
-				systemFacts, err = e.factsGatherer.GatherFacts(ctx, host)
-			}
+			systemFacts, err := e.factsGatherer.GatherFacts(ctx, host)
 			if err != nil {
 				failedMu.Lock()
 				failed[host.Name] = err

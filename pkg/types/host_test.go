@@ -264,3 +264,16 @@ address: [invalid yaml structure`
 		t.Error("Expected error for invalid YAML, got nil")
 	}
 }
+
+func TestConnectionTypeAllowlist(t *testing.T) {
+	h := Host{Vars: map[string]any{"ansible_connection": "unexpected-value"}}
+	if h.ConnectionType() != "" {
+		t.Fatal("unknown connection could be saved")
+	}
+	for _, name := range []string{"ansible.builtin.local", "ansible.legacy.ssh", "community.docker.docker", "containers.podman.podman", "ansible.builtin.winrm"} {
+		h.Vars["onigirazu_connection"] = name
+		if h.ConnectionType() != name {
+			t.Errorf("lost %s", name)
+		}
+	}
+}

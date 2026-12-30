@@ -490,16 +490,8 @@ Examples:
 			}
 			executionEngine.SetSafeApply(engine.SafeApply{Canary: canary, CanaryPause: canaryPause,
 				AutoRollback: autoRollback, Scope: rollbackScope})
-			restorer := rollback.NewRollbackExecutor(nil, moduleRegistry, log).WithHosts(func(name string) (types.Host, error) {
-				hosts, err := inventoryManager.GetHosts(name)
-				if err != nil {
-					return types.Host{}, err
-				}
-				if len(hosts) == 0 {
-					return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
-				}
-				return executionEngine.ResolveInventoryConnection(ctx, hosts[0])
-			})
+			restorer := rollback.NewRollbackExecutor(nil, moduleRegistry, log).WithHosts(
+				undoHosts(ctx, inventoryManager, executionEngine.ResolveUndoConnection))
 			executionEngine.SetRestorer(restorer.RestoreResults)
 
 			policy, policySource, err := security.LoadPolicy(securityPolicyPath)

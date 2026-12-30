@@ -3,12 +3,10 @@ package rollback
 import (
 	"context"
 	"fmt"
-	"maps"
 	"sort"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
-	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -19,11 +17,11 @@ type RollbackExecutor struct {
 	logger          interfaces.Logger
 	maxConcurrency  int
 	// hosts resolves a host name of the snapshot to how to reach it
-	hosts func(name string) (types.Host, error)
+	hosts func(name, connection string) (types.Host, error)
 }
 
 // WithHosts sets how host names are resolved (from the inventory)
-func (re *RollbackExecutor) WithHosts(resolve func(name string) (types.Host, error)) *RollbackExecutor {
+func (re *RollbackExecutor) WithHosts(resolve func(name, connection string) (types.Host, error)) *RollbackExecutor {
 	re.hosts = resolve
 	return re
 }
@@ -145,16 +143,9 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		host = *target
 	} else if re.hosts != nil {
 		var err error
-		if host, err = re.hosts(resource.Host); err != nil {
+		if host, err = re.hosts(resource.Host, resource.Connection); err != nil {
 			return fmt.Errorf("host %s: %w", resource.Host, err)
 		}
-	}
-	if target == nil && resource.Connection != "" {
-		vars := map[string]any{}
-		maps.Copy(vars, host.Vars)
-		vars["onigirazu_connection"], vars["ansible_connection"] = resource.Connection, resource.Connection
-		host.Vars = vars
-		winrm.ApplyDefaultPort(&host)
 	}
 	// the escalation the task had, for modules that take it from the host
 	if become, _ := resource.RollbackOp.Args["_become"].(bool); become {
