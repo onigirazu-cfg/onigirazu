@@ -99,7 +99,7 @@ onigirazu run all -m ping -i inventory.yml -o json | jq -r '.results[] | select(
 | `-u, --user` | SSH user for all hosts |
 | `-k, --key-file` | SSH private key for all hosts |
 | `-b, --become`, `--become-user` | run the module with sudo (as root, or the given user) |
-| `-e, --extra-vars` | variables: `key=value ...`, JSON/YAML, or `@file`; usable in `{{ }}` in the arguments |
+| `-e, --extra-vars` | variables: `key=value ...`, JSON/YAML, or `@file`; usable in `{{ }}` in the arguments. Connection variables such as `ansible_user` win over the inventory and the flags |
 | `--check`, `--diff`, `--timeout` | check mode (modules without it are skipped), file diffs, per-host timeout |
 | `-V, --verbose-mode` | detailed results |
 | `--lenient` | skip invalid inventory entries |
