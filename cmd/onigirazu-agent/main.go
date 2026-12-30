@@ -307,7 +307,7 @@ func writeFile(request []byte) error {
 		id, err := lookupID(f[1], func(n string) (string, error) {
 			u, err := user.Lookup(n)
 			if err != nil {
-				return "", err
+				return getent("passwd", n, err)
 			}
 			return u.Uid, nil
 		})
@@ -320,7 +320,7 @@ func writeFile(request []byte) error {
 		id, err := lookupID(f[2], func(n string) (string, error) {
 			g, err := user.LookupGroup(n)
 			if err != nil {
-				return "", err
+				return getent("group", n, err)
 			}
 			return g.Gid, nil
 		})
@@ -375,6 +375,16 @@ func writeFile(request []byte) error {
 	}
 	ok = true
 	return nil
+}
+
+// getent finds the id of a name from a directory service such as SSSD: the
+// agent is built without cgo and reads only /etc/passwd and /etc/group
+func getent(database, name string, lookupErr error) (string, error) {
+	out, err := exec.Command("getent", database, name).Output() // #nosec G204 -- no shell, the name is one argument
+	if f := strings.Split(string(out), ":"); err == nil && len(f) > 2 {
+		return f[2], nil
+	}
+	return "", lookupErr
 }
 
 // lookupID is a numeric id as it is, else the id of the name

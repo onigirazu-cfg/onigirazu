@@ -165,8 +165,8 @@ func statRemoteFile(ctx context.Context, host types.Host, args map[string]interf
 	}
 	q := shellQuote(path)
 	out, err := runShellOnHost(ctx, host, args, fmt.Sprintf(
-		// GNU stat/sha256sum, with BSD fallbacks (a local macOS host)
-		"if [ -e %s ]; then (stat -c '%%a %%U %%G' %s 2>/dev/null || stat -f '%%Lp %%Su %%Sg' %s) && "+
+		// -L: a link has the mode 0777, its target counts. GNU stat/sha256sum, with BSD fallbacks (a local macOS host)
+		"if [ -e %s ]; then (stat -L -c '%%a %%U %%G' %s 2>/dev/null || stat -L -f '%%Lp %%Su %%Sg' %s) && "+
 			"(sha256sum %s 2>/dev/null || shasum -a 256 %s) | cut -d' ' -f1; else echo absent; fi", q, q, q, q, q))
 	if err != nil {
 		return remoteFile{}, fmt.Errorf("failed to stat %s: %w", path, err)
@@ -226,7 +226,8 @@ func installScript(args map[string]interface{}, tmp, path string, existing remot
 	if !existing.Exists {
 		return install("", "")
 	}
-	return "{ " + install(existing.Owner, existing.Group) + " 2>/dev/null || " + install(wantedOwner(args, path)) + "; }"
+	owner, group := wantedOwner(args, path)
+	return "{ " + install(cmp.Or(owner, existing.Owner), cmp.Or(group, existing.Group)) + " 2>/dev/null || " + install(owner, group) + "; }"
 }
 
 // inlineInstallScript writes data to tmp from the command line and installs
@@ -367,9 +368,9 @@ m=%s
 wo=%s
 wg=%s
 if [ -e "$p" ]; then
-  [ -n "$m" ] || m=$(stat -c %%a "$p" 2>/dev/null || stat -f %%Lp "$p")
-  o=$(stat -c %%U "$p" 2>/dev/null || stat -f %%Su "$p")
-  g=$(stat -c %%G "$p" 2>/dev/null || stat -f %%Sg "$p")
+  [ -n "$m" ] || m=$(stat -L -c %%a "$p" 2>/dev/null || stat -L -f %%Lp "$p")
+  o=${wo:-$(stat -L -c %%U "$p" 2>/dev/null || stat -L -f %%Su "$p")}
+  g=${wg:-$(stat -L -c %%G "$p" 2>/dev/null || stat -L -f %%Sg "$p")}
 fi
 [ -n "$m" ] || m=0644
 mkdir -p "$(dirname "$p")"

@@ -50,4 +50,12 @@ func TestCopyKeepsMode(t *testing.T) {
 		st, _ := os.Stat(dest)
 		require.Equal(t, want, st.Mode().Perm())
 	}
+	// written over a link the file has the mode of the target, not 0777
+	link := dest + "-link"
+	require.NoError(t, os.Symlink(dest, link))
+	require.NoError(t, os.Chmod(dest, 0o600))
+	_, err := (&CopyModule{}).executeRemote(t.Context(), host, map[string]any{}, link, []byte("newer"), false, true, false, "", "", "y", types.TaskResult{Output: map[string]any{}})
+	require.NoError(t, err)
+	st, _ := os.Stat(link)
+	require.Equal(t, os.FileMode(0o600), st.Mode().Perm())
 }
