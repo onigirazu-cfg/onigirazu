@@ -157,7 +157,8 @@ func ExpandHome(p string) string {
 func proxyCommandConn(command string, host types.Host, address string) (net.Conn, error) {
 	h, p, _ := net.SplitHostPort(address)
 	for name, value := range map[string]string{"%h": h, "%r": host.User} {
-		if strings.Contains(command, name) && !safeInCommand(value) {
+		// %%h is a literal %h
+		if strings.Contains(strings.ReplaceAll(command, "%%", ""), name) && !safeInCommand(value) {
 			return nil, fmt.Errorf("ProxyCommand: host %s: the value of %s has characters that a shell would run", host.Name, name)
 		}
 	}
@@ -180,9 +181,10 @@ func proxyCommandConn(command string, host types.Host, address string) (net.Conn
 }
 
 // safeInCommand reports whether a host or login can stand in a shell command
-// as one word. ssh refuses such names too.
+// as one word. ssh refuses such names too. A backslash (DOMAIN\login) is
+// harmless unless it is the last character.
 func safeInCommand(s string) bool {
-	return !strings.HasPrefix(s, "-") && !strings.ContainsAny(s, "'`\"$\\;&<>|(){}*?[]#~!") &&
+	return !strings.HasPrefix(s, "-") && !strings.HasSuffix(s, `\`) && !strings.ContainsAny(s, "'`\"$;&<>|(){}*?[]#~!") &&
 		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 

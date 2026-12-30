@@ -161,14 +161,17 @@ func (e *Executor) executeOnHost(
 		Task: task,
 	}
 
-	// -e ansible_user=deploy wins over the inventory, as in a playbook run
-	host, err := engine.AdhocConnection(ctx, e.templates, e.inventoryMgr, host, opts.Variables)
-	if err != nil {
-		result.Error = err
-		result.Duration = time.Since(startTime)
-		return result
+	// -e ansible_user=deploy wins over the inventory, as in a playbook run;
+	// without -e the inventory has resolved the host already
+	if len(opts.Variables) > 0 {
+		resolved, err := engine.AdhocConnection(ctx, e.templates, e.inventoryMgr, host, opts.Variables)
+		if err != nil {
+			result.Error = err
+			result.Duration = time.Since(startTime)
+			return result
+		}
+		host, result.Host = resolved, resolved
 	}
-	result.Host = host
 
 	module, err := e.moduleRegistry.GetModule(task.Module)
 	if err != nil {
