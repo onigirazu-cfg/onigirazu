@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -23,6 +24,14 @@ func ParseBool(val interface{}) (bool, bool) {
 	}
 	return false, false
 }
+
+// PathVariable is $NAME or ${NAME} in a path. An unclosed ${ takes the rest of
+// the value, which then stays as written.
+var PathVariable = regexp.MustCompile(`\$(\w+|\{[^}]*\}?)`)
+
+// NeedsPathLookup reports whether a path has a ~ or a variable to expand on
+// the host
+func NeedsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || PathVariable.MatchString(p) }
 
 // writePathArgs name the path a module writes, creates or deletes; the
 // conditions are in WritePaths
@@ -84,12 +93,22 @@ func WritePaths(module string, args map[string]any) []string {
 		if ok && action != "set" && action != "delete" && action != "merge" && action != "restore" && action != "backup" {
 			return nil
 		}
+	case "tempfile":
+		// a prefix may name a directory under path
+		if prefix, _ := args["prefix"].(string); strings.Contains(prefix, "/") {
+			if len(paths) == 0 {
+				paths = []string{"/tmp"}
+			}
+			paths = append(paths, path.Join(paths[0], prefix+"X"))
+		}
 	case "yum_repository":
 		file, ok := args["file"].(string)
 		if !ok {
 			file, _ = args["name"].(string)
 		}
-		if len(paths) == 0 && strings.Contains(file, "/") {
+		if args["reposdir"] == "" {
+			paths = []string{"/"}
+		} else if len(paths) == 0 && strings.Contains(file, "/") {
 			paths = []string{"/etc/yum.repos.d"}
 		}
 		for _, dir := range paths {

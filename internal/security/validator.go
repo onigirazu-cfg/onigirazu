@@ -545,11 +545,11 @@ func (sv *SecurityValidator) validateKeyFile(keyFile string) error {
 }
 
 // dotGlob is a pattern that can match ".." (/srv/.?/etc)
-var dotGlob = regexp.MustCompile(`(^|/)\.[*?\[]`)
+var dotGlob = regexp.MustCompile(`(^|/)\.\.?[*?\[]`)
 
 // validateWritePath checks a path a task writes on a managed host. Errors do
 // not repeat it: a variable of the host may be a secret.
-func (sv *SecurityValidator) validateWritePath(task types.Task, module, file string, expanded bool) error {
+func (sv *SecurityValidator) validateWritePath(module, file string, pattern, expanded bool) error {
 	if len(sv.config.AllowedDirectories)+len(sv.config.BlockedDirectories) == 0 {
 		return sv.validateFilePath(file)
 	}
@@ -557,12 +557,12 @@ func (sv *SecurityValidator) validateWritePath(task types.Task, module, file str
 	// $VAR is checked again once expanded, except where nothing expands it.
 	clean := path.Clean(file)
 	later := !expanded && module != "config" && module != "systemd" &&
-		(strings.HasPrefix(clean, "~") || strings.Contains(clean, "$"))
+		types.NeedsPathLookup(file) && types.NeedsPathLookup(clean)
 	if !path.IsAbs(clean) && !later {
 		return fmt.Errorf("path must be absolute under a policy of directories")
 	}
-	// archive removes what a pattern matches: nothing blocked may begin like it
-	if module == "archive" && file != task.Args["dest"] && strings.ContainsAny(file, "*?[") {
+	// nothing blocked may begin like a pattern whose matches are removed
+	if pattern && strings.ContainsAny(file, "*?[") {
 		if dotGlob.MatchString(file) {
 			return fmt.Errorf("pattern may leave its directory")
 		}
@@ -615,8 +615,9 @@ func (sv *SecurityValidator) isAllowedFileType(path string) bool {
 
 func (sv *SecurityValidator) validateTaskArgs(task types.Task, expanded bool, result *ValidationResult) {
 	module := types.ShortModuleName(task.Module)
-	for _, path := range types.WritePaths(module, task.Args) {
-		if err := sv.validateWritePath(task, module, path, expanded); err != nil {
+	for i, path := range types.WritePaths(module, task.Args) {
+		// after its dest, archive has the sources it removes
+		if err := sv.validateWritePath(module, path, module == "archive" && i > 0, expanded); err != nil {
 			if module == "copy" || module == "template" {
 				result.addViolation("invalid_dest_path", RuleTypePath, SeverityMedium,
 					fmt.Sprintf("Destination path validation failed: %v", err),
@@ -644,7 +645,7 @@ func (sv *SecurityValidator) validateTaskArgs(task types.Task, expanded bool, re
 			}
 		}
 		if cmdStr != "" {
-			sv.validateCommand(cmdStr, module == "shell", result)
+			sv.validateCommand(cmdStr, module == "shell", expanded, result)
 		}
 	case "copy", "template":
 		if dest, exists := task.Args["dest"]; exists {
@@ -757,8 +758,11 @@ func commandWords(command string, shell bool) string {
 	return strings.Join(texts, "\n")
 }
 
-func (sv *SecurityValidator) validateCommand(command string, shell bool, result *ValidationResult) {
-	normalized := commandWords(command, shell)
+func (sv *SecurityValidator) validateCommand(command string, shell, expanded bool, result *ValidationResult) {
+	var normalized string
+	if !expanded { // else these are the words already
+		normalized = commandWords(command, shell)
+	}
 	for _, blocked := range sv.config.BlockedCommands {
 		if strings.Contains(command, blocked) || strings.Contains(normalized, blocked) {
 			result.addViolation("blocked_command", RuleTypeCommand, SeverityHigh,

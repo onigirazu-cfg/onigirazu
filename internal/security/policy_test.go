@@ -165,6 +165,9 @@ func TestPolicyDirectories(t *testing.T) {
 		assert.False(t, valid(allowed, path), "must be written in full")
 	}
 	assert.False(t, valid(blocked, "$NOPE/../etc/shadow"))
+	assert.False(t, valid(blocked, "a$-b"), "nothing to expand, so no second check")
+	assert.True(t, NewSecurityValidator(SecurityConfig{BlockedCommands: []string{"rm -rf"}}).ValidateExpandedTask(
+		types.Task{Module: "command", Args: map[string]any{"command": `echo r"m" -rf`}}).Valid, "expanded words are literal")
 	for _, task := range []types.Task{
 		{Module: "file", Args: map[string]any{"path": "$NOPE/x"}},
 		{Module: "file", Args: map[string]any{"path": "~nobody-here/x"}},
@@ -175,7 +178,7 @@ func TestPolicyDirectories(t *testing.T) {
 		"config expands nothing")
 	assert.True(t, NewSecurityValidator(blocked).ValidateTask(types.Task{Module: "archive",
 		Args: map[string]any{"path": "/srv/x", "dest": "/etc/s[1].tgz", "remove": true}}).Valid, "dest is no pattern")
-	for glob, ok := range map[string]bool{"/etc/shado*": false, "/etc/*": false, "/srv/.?/etc/x": false, "/srv/.*": false, "/srv/a/.?/../../b": false, "/srv/*.log": true, "/srv/.cache*": true} {
+	for glob, ok := range map[string]bool{"/etc/shado*": false, "/etc/*": false, "/srv/.?/etc/x": false, "/srv/.*": false, "/srv/..*/etc/x": false, "/srv/a/.?/../../b": false, "/srv/*.log": true, "/srv/.cache*": true} {
 		assert.Equal(t, ok, NewSecurityValidator(blocked).ValidateTask(types.Task{Module: "archive",
 			Args: map[string]any{"path": glob, "dest": "/srv/a.tgz", "remove": true}}).Valid, glob)
 	}
