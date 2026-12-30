@@ -1054,6 +1054,8 @@ type TaskResult struct {
 	// Target holds credentials. Only the name and connection type may be saved.
 	Target     *Host  `json:"-" yaml:"-"`
 	Connection string `json:"-" yaml:"-"` // saved type for orphan cleanup
+	UndoUser   string `json:"-" yaml:"-"` // saved login of the play for orphan cleanup
+	UndoPort   int    `json:"-" yaml:"-"` // and its port
 	// Before is what a file module found before changing it (for rollback);
 	// kept out of every output
 	Before   map[string]interface{} `json:"-" yaml:"-"`

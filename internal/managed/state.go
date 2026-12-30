@@ -305,7 +305,7 @@ func (s *State) indexRecords() {
 				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
 			}
 			prev.HadDelegation = prev.HadDelegation || r.HadDelegation
-			prev.Moved = prev.Moved || r.Moved || prev.Connection != r.Connection || prev.Port != r.Port
+			prev.Moved = prev.Moved || r.Moved || prev.Connection != r.Connection
 			prev.PreventDestroy = prev.PreventDestroy || r.PreventDestroy
 			continue
 		}
@@ -490,7 +490,7 @@ func (hr *hostRun) add(t types.TaskResult) {
 func (s *State) claim(host string, c claim, now time.Time) {
 	r := s.Find(host, c.res.Type, c.res.ID)
 	if r == nil {
-		r = &Record{Host: host, Connection: c.connection, Port: c.port, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
+		r = &Record{Host: host, Connection: c.connection, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
 			Before: c.res.Before, FirstApplied: now}
 		s.Resources = append(s.Resources, r)
 		if s.index != nil {
@@ -503,7 +503,7 @@ func (s *State) claim(host string, c claim, now time.Time) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
 	r.HadDelegation = r.HadDelegation || c.delegated
-	r.Moved = r.Moved || r.Connection != c.connection || r.Port != c.port
+	r.Moved = r.Moved || r.Connection != c.connection
 	r.Connection, r.User, r.Port = c.connection, c.user, c.port
 	r.TaskName = c.task
 	r.LastApplied = now
@@ -590,9 +590,5 @@ func UndoResult(r *Record) types.TaskResult {
 		// a directory onigirazu made may hold data someone else put there
 		before["_keep_nonempty_dir"] = true
 	}
-	t := types.TaskResult{Host: r.Host, Connection: r.Connection, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
-	if r.User != "" || r.Port != 0 {
-		t.Target = &types.Host{Name: r.Host, PlayUser: r.User, PlayPort: r.Port, Vars: map[string]any{"ansible_connection": r.Connection}}
-	}
-	return t
+	return types.TaskResult{Host: r.Host, Connection: r.Connection, UndoUser: r.User, UndoPort: r.Port, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
 }

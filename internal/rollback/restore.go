@@ -11,7 +11,7 @@ import (
 // the file back: its old content, mode and owner, or its absence. seq is the
 // task's position in the run; later changes are undone first.
 func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnapshot, bool) {
-	r := ResourceSnapshot{Connection: t.Connection}
+	r := ResourceSnapshot{Connection: t.Connection, User: t.UndoUser, Port: t.UndoPort}
 	if t.Target != nil {
 		host, r.Connection = t.Target.Name, t.Target.ConnectionType()
 		r.User, r.Port = t.Target.PlayUser, t.Target.PlayPort

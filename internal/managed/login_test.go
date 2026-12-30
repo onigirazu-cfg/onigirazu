@@ -13,12 +13,14 @@ func TestUndoKeepsPlayLogin(t *testing.T) {
 	c := claim{connection: "ssh", user: "deploy", port: 2222, key: "k", res: types.ManagedResource{Type: "file", ID: "/tmp/f", Before: map[string]any{"path": "/tmp/f"}}}
 	s.claim("example.com", c, time.Now())
 	r := s.Resources[0]
-	got, ok := rollback.ResourceFromResult(UndoResult(r), r.Host, 0)
-	if !ok || got.Host != "example.com" || got.User != "deploy" || got.Port != 2222 || got.Connection != "ssh" || r.Moved {
+	undo := UndoResult(r)
+	got, ok := rollback.ResourceFromResult(undo, r.Host, 0)
+	if !ok || undo.Target != nil || // the inventory gives the address
+		got.Host != "example.com" || got.User != "deploy" || got.Port != 2222 || got.Connection != "ssh" || r.Moved {
 		t.Errorf("%+v moved %v", got, r.Moved)
 	}
-	c.port = 2223
-	if s.claim("example.com", c, time.Now()); !r.Moved {
-		t.Error("another port may be another machine")
+	c.port = 0 // the inventory gives it now
+	if s.claim("example.com", c, time.Now()); r.Moved || r.Port != 0 {
+		t.Errorf("%+v", r)
 	}
 }
