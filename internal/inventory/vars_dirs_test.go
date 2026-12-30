@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
@@ -155,4 +156,41 @@ func TestImplicitLocalhostVarsFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 1)
 	require.Equal(t, "example.com", all[0].Name)
+}
+
+func TestListedHostWithoutGroup(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"list.yml":          "hosts:\n  - {name: db1, address: 192.0.2.1, vars: {tier: data}}\n  - {name: web1}\n",
+		"groups.yml":        "groups:\n  web:\n    hosts: {web1: {}}\n",
+		"alias.yml":         "hosts:\n  - {name: app, address: 192.0.2.10}\ngroups:\n  web:\n    hosts:\n      other: {name: app, address: 192.0.2.20}\n",
+		"host_vars/db1.yml": "level: host\n",
+	})
+	p := parser.NewEnhancedParser(nil, &mockLogger{})
+	inv, err := NewMultiSourceLoader(p, &mockLogger{}, newMockCache(), 0).LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, "alias.yml")})
+	require.NoError(t, err)
+	require.NotContains(t, inv.Groups, "ungrouped", "a group has the host under another key")
+	for sources, want := range map[string][]string{"list.yml": {"db1", "web1"}, "list.yml groups.yml": {"db1"}} {
+		var paths []string
+		for _, name := range strings.Fields(sources) {
+			paths = append(paths, filepath.Join(dir, name))
+		}
+		inv, err := NewMultiSourceLoader(p, &mockLogger{}, newMockCache(), 0).LoadFromMultipleSources(t.Context(), paths)
+		require.NoError(t, err)
+		m := NewManager(p, &mockLogger{}, newMockCache())
+		require.NoError(t, m.SetInventory(inv))
+		all, err := m.GetHosts("all")
+		require.NoError(t, err)
+		require.Len(t, all, 2, sources)
+		hosts, err := m.GetHosts("ungrouped")
+		require.NoError(t, err)
+		var names []string
+		for _, h := range hosts {
+			names = append(names, h.Name)
+		}
+		require.Equal(t, want, names, sources)
+		require.Equal(t, "192.0.2.1", hosts[0].Address)
+		require.Equal(t, "data", hosts[0].Vars["tier"])
+		require.Equal(t, "host", hosts[0].Vars["level"])
+	}
 }

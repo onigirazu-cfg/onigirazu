@@ -1482,15 +1482,20 @@ func ansibleScriptTree(raw map[string]interface{}) map[string]interface{} {
 }
 
 // topLevelGroups tells whether every top-level key is a group (a map with
-// hosts, children or vars): an Ansible inventory without the all: wrapper
+// hosts, children or vars, or nothing yet) and one of them has content: an
+// Ansible inventory without the all: wrapper
 func topLevelGroups(raw map[string]interface{}) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	for _, v := range raw {
+	found := false
+	for name, v := range raw {
 		m, ok := v.(map[string]interface{})
-		if !ok {
+		if !ok && v != nil {
 			return false
+		}
+		if len(m) == 0 { // "db:" has no hosts yet
+			if _, native := raw["groups"]; native || name == "hosts" {
+				return false // these keys are the native format
+			}
+			continue
 		}
 		_, h := m["hosts"]
 		_, c := m["children"]
@@ -1498,6 +1503,7 @@ func topLevelGroups(raw map[string]interface{}) bool {
 		if !h && !c && !vars {
 			return false
 		}
+		found = true
 	}
-	return true
+	return found
 }

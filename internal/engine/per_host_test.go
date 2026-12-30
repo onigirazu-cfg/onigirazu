@@ -429,6 +429,7 @@ func TestMagicVariables_HostvarsAndGroups(t *testing.T) {
 		groups := v["groups"].(map[string]interface{})
 		assert.Equal(t, []interface{}{"h1", "h2"}, groups["all"])
 		assert.Equal(t, []interface{}{"h2"}, groups["web"])
+		assert.Equal(t, []interface{}{}, groups["ungrouped"])
 	}
 }
 

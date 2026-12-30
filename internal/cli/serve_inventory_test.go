@@ -318,9 +318,12 @@ groups:
 	if len(sources) != 1 || sources[0].Error != "" || len(sources[0].Hosts) != 2 {
 		t.Fatalf("native inventory: %+v", sources)
 	}
-	all := sources[0].Groups[0]
-	if all.Name != "all" || !slices.Equal(all.Children, []string{"web"}) || !slices.Equal(all.Hosts, []string{"standalone"}) {
+	all, ungrouped := sources[0].Groups[0], sources[0].Groups[1]
+	if all.Name != "all" || !slices.Equal(all.Children, []string{"ungrouped", "web"}) || len(all.Hosts) != 0 {
 		t.Fatalf("implicit all: %+v", all)
+	}
+	if ungrouped.Name != "ungrouped" || !slices.Equal(ungrouped.Hosts, []string{"standalone"}) {
+		t.Fatalf("ungrouped: %+v", ungrouped)
 	}
 	if !slices.Equal(sources[0].Hosts[0].Groups, []string{"all", "web"}) || !slices.Contains(sources[0].Hosts[0].Vars, "host_setting") {
 		t.Fatalf("grouped host: %+v", sources[0].Hosts[0])

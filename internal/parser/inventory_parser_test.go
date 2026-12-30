@@ -1466,3 +1466,19 @@ func TestInlineLocalhostIsLocal(t *testing.T) {
 		require.Equal(t, want, inv.Hosts[0].Vars["ansible_connection"], source)
 	}
 }
+
+func TestAnsibleYAMLEmptyGroupAtTheTop(t *testing.T) {
+	parser := NewInventoryParser(&mockLogger{})
+	for _, empty := range []string{"db:", "db: {}", "db:\napp:"} {
+		inv, err := parser.parseYamlInventory([]byte(empty + "\nweb:\n  children:\n    db:\n  hosts:\n    web1:\n"))
+		require.NoError(t, err, empty)
+		require.Len(t, inv.Hosts, 1, empty)
+		require.Contains(t, inv.Groups, "db", empty)
+		require.Contains(t, inv.Groups["web"].Hosts, "web1", empty)
+	}
+	require.False(t, isAnsibleYaml([]byte("groups:\n  web:\n    hosts: {web1: }\nhosts:\n")), "the native format")
+	for _, empty := range []string{"hosts", "pending"} {
+		require.False(t, isAnsibleYaml([]byte("groups:\n  hosts:\n    hosts: {web1: }\n"+empty+":\n")), "the native format with a group named hosts")
+	}
+	require.False(t, isAnsibleYaml([]byte("db:\n")))
+}
