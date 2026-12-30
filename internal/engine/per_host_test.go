@@ -765,7 +765,8 @@ func TestTaskUnreachable(t *testing.T) {
 
 func TestBlockNotify(t *testing.T) {
 	block := &types.Task{Notify: []string{"block"}}
-	tasks := inheritBlock(block, []types.Task{{Name: "plain"}, {Name: "own", Notify: []string{"own"}}}, false)
+	tasks := inheritBlock(block, []types.Task{{Name: "plain"}, {Name: "own", Notify: []string{"own"}}, {Name: "none", Notify: []string{}}}, false)
 	require.Equal(t, []string{"block"}, tasks[0].Notify)
 	require.Equal(t, []string{"own"}, tasks[1].Notify)
+	require.Empty(t, tasks[2].Notify)
 }

@@ -228,7 +228,7 @@ func TestTaskActionConflicts(t *testing.T) {
 }
 
 func TestBlockKeywords(t *testing.T) {
-	for _, key := range strings.Fields("register loop with_items with_fileglob until retries delay changed_when failed_when async poll") {
+	for _, key := range strings.Fields("register loop loop_control with_items with_fileglob until retries delay changed_when failed_when async poll") {
 		var task Task
 		err := yaml.Unmarshal([]byte("block: []\n"+key+": value"), &task)
 		require.ErrorContains(t, err, "'"+key+"' is not a valid attribute for a block")
@@ -242,7 +242,9 @@ func TestTaskKeywords(t *testing.T) {
 		require.Equal(t, "ping", task.Module)
 		require.Equal(t, []string{`task "demo": ` + key + " is not supported and has no effect"}, task.Warnings)
 	}
-	var unnamed Task
+	var unnamed, silent Task
+	require.NoError(t, yaml.Unmarshal([]byte("ping:\nnotify: []"), &silent))
+	require.NotNil(t, silent.Notify)
 	require.NoError(t, yaml.Unmarshal([]byte("ping:\nport: 80"), &unnamed))
 	require.Equal(t, []string{`task "ping": port is not supported and has no effect`}, unnamed.Warnings)
 	for _, src := range []string{"module: uri\nport: 80", "module: {type: uri, port: 80}", "module: uri\nargs: {port: 80}"} {

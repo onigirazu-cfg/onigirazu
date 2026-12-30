@@ -370,7 +370,7 @@ func (t *Task) taskAction(fields map[string]any, reserved map[string]bool, line 
 	if _, block := fields["block"]; block {
 		for _, key := range keys {
 			switch key {
-			case "register", "loop", "until", "retries", "delay", "changed_when", "failed_when", "async", "poll":
+			case "register", "loop", "loop_control", "until", "retries", "delay", "changed_when", "failed_when", "async", "poll":
 			default:
 				if !strings.HasPrefix(key, "with_") {
 					continue
@@ -653,6 +653,7 @@ func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 	case string:
 		t.Notify = []string{notify}
 	case []interface{}:
+		t.Notify = []string{} // an empty list stops the notify of a block
 		for _, n := range notify {
 			if nStr, ok := n.(string); ok {
 				t.Notify = append(t.Notify, nStr)

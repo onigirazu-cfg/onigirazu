@@ -3324,7 +3324,7 @@ func inheritBlock(block *types.Task, tasks []types.Task, rescuable bool) []types
 		t.Tags = append(append([]string{}, block.Tags...), t.Tags...)
 		inheritBecome(block, &t)
 		t.InheritDefaults(block)
-		if len(t.Notify) == 0 {
+		if t.Notify == nil {
 			t.Notify = block.Notify
 		}
 		// environment and vars of the block, overridden by the task's own

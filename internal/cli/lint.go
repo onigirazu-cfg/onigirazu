@@ -190,7 +190,10 @@ func lintFile(filename string, enabledRules, disabledRules map[string]bool) *Lin
 	}
 
 	// onigirazu.yml next to the playbook: modules through the Ansible bridge
+	log := logger.NewEnhanced("error", logger.LogFormat("text"), io.Discard)
+	playbookParser := parser.NewEnhancedParser(nil, log)
 	if cfg, err := config.LoadConfigWithDiscovery(configPath, filepath.Dir(filename)); err == nil {
+		playbookParser.SetRoleSearch(cfg.RolesPath, cfg.CollectionsPath)
 		cfg.AnsibleBridge.CollectionsPath = parser.CollectionSearchPaths(filepath.Dir(filename), cfg.CollectionsPath)
 		bridge.Configure(cfg.AnsibleBridge)
 	}
@@ -206,8 +209,7 @@ func lintFile(filename string, enabledRules, disabledRules map[string]bool) *Lin
 	if shouldRunRule("play-keyword", enabledRules, disabledRules) {
 		// Keep the original tasks for the other rules, even if a role is missing.
 		plays := playbook.Plays
-		log := logger.NewEnhanced("error", logger.LogFormat("text"), io.Discard)
-		if expanded, err := parser.NewEnhancedParser(nil, log).ParsePlaybook(context.Background(), filename); err == nil {
+		if expanded, err := playbookParser.ParsePlaybook(context.Background(), filename); err == nil {
 			plays = expanded.Plays
 		} else if _, ok := errors.AsType[types.TaskKeyError](err); ok {
 			result.addError("parse", err.Error(), filename, 0, "", "")
