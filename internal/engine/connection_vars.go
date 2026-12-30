@@ -35,9 +35,9 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 	}
 	// localhost over the local connection uses none of these settings: a login
 	// in group_vars/all that needs a variable of other hosts must not stop it
-	connection := vars["onigirazu_connection"]
-	if v := e.extraVars["ansible_connection"]; v != nil || connection == nil {
-		connection = vars["ansible_connection"]
+	connection := host.Vars["onigirazu_connection"] // as ssh.IsLocal reads it
+	if connection == nil {
+		connection = host.Vars["ansible_connection"]
 	}
 	unused := host.Name == "localhost" && connection == "local"
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
