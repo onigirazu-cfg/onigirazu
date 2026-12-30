@@ -48,6 +48,7 @@ func (e *ExecutionEngine) startAsyncJob(ctx context.Context, task, moduleTask *t
 		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskLimit(task))
 		defer cancel()
 		result, err := e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
+		applyDiffKeyword(task, &result)
 		err = taskOutcome(&result, err, runCtx, ctx, task)
 		if err != nil && result.Error == "" {
 			result.Failed, result.Success, result.Error = true, false, err.Error()

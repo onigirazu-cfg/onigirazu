@@ -1664,6 +1664,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			runCtx, cancelRun = context.WithTimeout(moduleCtx, limit)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
+		applyDiffKeyword(task, &result)
 		err = taskOutcome(&result, err, runCtx, moduleCtx, task)
 		cancelRun()
 		// refused by the policy, as before the run: no retry, no failed_when
@@ -3375,6 +3376,18 @@ func censored(result types.TaskResult) types.TaskResult {
 		result.Error = noLogMessage
 	}
 	return result
+}
+
+// applyDiffKeyword drops a change that came back in spite of diff: false: a
+// bridged module or async_status may return one unasked
+func applyDiffKeyword(task *types.Task, result *types.TaskResult) {
+	if task.ShowDiff == nil {
+		return
+	}
+	result.ShowDiff = *task.ShowDiff
+	if !result.ShowDiff {
+		delete(result.Output, "diff")
+	}
 }
 
 // SetShowDiff makes modules report the before/after of their changes

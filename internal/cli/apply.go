@@ -938,8 +938,8 @@ Examples:
 				}
 			}
 			// diff: true of a task shows its change without --diff
-			if (diff || !interactive) && onResult == nil && result != nil && outputFormat != "json" && outputFormat != "yaml" {
-				printDiffs(resultOut, result)
+			if onResult == nil && result != nil && outputFormat != "json" && outputFormat != "yaml" {
+				printDiffs(resultOut, result, diff)
 			}
 			if err == nil && !executionEngine.StartAtTaskFound() {
 				err = fmt.Errorf("--start-at-task: no task named %q ran", startAtTask)

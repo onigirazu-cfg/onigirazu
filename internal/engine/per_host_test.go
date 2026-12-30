@@ -783,7 +783,7 @@ func TestDiffKeyword(t *testing.T) {
   tasks:
     - {name: play, debug: {msg: x}}
     - {name: own, debug: {msg: x}, diff: true}
-    - {name: template, debug: {msg: x}, diff: "{{ show }}"}
+    - {name: template, debug: {msg: x}, diff: "{% if x %}true{% endif %}"}
     - block: [{name: block, debug: {msg: x}}]
       diff: true
 `})
@@ -794,6 +794,9 @@ func TestDiffKeyword(t *testing.T) {
 		}).Return(types.TaskResult{Success: true}, nil)
 		_, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
 		require.NoError(t, err)
+		unasked := types.TaskResult{Output: map[string]any{"diff": "x", "rc": 0}}
+		applyDiffKeyword(&types.Task{ShowDiff: new(bool)}, &unasked)
+		require.Equal(t, map[string]any{"rc": 0}, unasked.Output)
 		require.Equal(t, map[string]bool{"play": false, "own": true, "template": false, "block": true}, got)
 	}
 }

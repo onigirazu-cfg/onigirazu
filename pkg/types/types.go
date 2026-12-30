@@ -1042,6 +1042,8 @@ func (pb *Playbook) UnmarshalYAML(unmarshal func(interface{}) error) error {
 
 // TaskResult represents the result of task execution
 type TaskResult struct {
+	// ShowDiff: diff: true of the task, its change is printed without --diff
+	ShowDiff bool `yaml:"-" json:"-"`
 	// Target holds credentials. Only the name and connection type may be saved.
 	Target     *Host  `json:"-" yaml:"-"`
 	Connection string `json:"-" yaml:"-"` // saved type for orphan cleanup
@@ -1546,10 +1548,11 @@ func (t *Task) InheritDefaults(parent *Task) {
 // rendered, the output is hidden whatever they would say.
 func keywordBool(key string, raw any) (bool, bool) {
 	s := fmt.Sprint(raw)
-	if s == "0" || s == "1" || key == "no_log" && strings.Contains(s, "{{") {
+	templated := strings.Contains(s, "{{") || strings.Contains(s, "{%")
+	if s == "0" || s == "1" || key == "no_log" && templated {
 		return s != "0", true
 	}
-	if key == "diff" && strings.Contains(s, "{{") {
+	if key == "diff" && templated {
 		return false, true
 	}
 	return yamlBool(raw)
