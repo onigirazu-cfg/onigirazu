@@ -110,7 +110,9 @@ func (g *Gatherer) collect(ctx context.Context, host types.Host, factPath string
 			return nil, err
 		}
 		facts.Source = &source
-		g.cache.Set(host.Name, facts)
+		if ctx.Err() == nil { // too late: a newer gathering may have set them
+			g.cache.Set(host.Name, facts)
+		}
 		return facts, nil
 	}
 	var client commandRunner = localRunner{}
@@ -151,7 +153,9 @@ func (g *Gatherer) collect(ctx context.Context, host types.Host, factPath string
 	}
 
 	// Cache the facts
-	g.cache.Set(host.Name, facts)
+	if ctx.Err() == nil { // too late: a newer gathering may have set them
+		g.cache.Set(host.Name, facts)
+	}
 
 	return facts, nil
 }

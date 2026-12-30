@@ -743,10 +743,22 @@ func TestPlayIgnoresUnreachableFacts(t *testing.T) {
 }
 
 func TestTaskUnreachable(t *testing.T) {
-	linux := types.Host{Name: "example.com"}
-	require.False(t, taskUnreachable("curl: (7) Failed to connect to example.com: connection refused", linux))
-	require.True(t, taskUnreachable("failed to create SSH connection: no route to host", linux))
-	require.True(t, taskUnreachable("connection refused", types.Host{Vars: map[string]any{"ansible_connection": "winrm"}}))
+	linux, windows := types.Host{Name: "example.com"}, types.Host{Vars: map[string]any{"ansible_connection": "winrm"}}
+	for _, tt := range []struct {
+		msg    string
+		host   types.Host
+		output map[string]any
+		want   bool
+	}{
+		{"curl: (7) Failed to connect to example.com: connection refused", linux, nil, false},
+		{"failed to create SSH connection: no route to host", linux, nil, true},
+		{"failed to create SSH client: dial tcp: connection refused", linux, nil, true},
+		{"Failed to connect to the host via ssh: connection refused", linux, nil, true},
+		{"connection refused", windows, nil, true},
+		{"exit code 1: connection refused", windows, map[string]any{"rc": 1}, false},
+	} {
+		require.Equal(t, tt.want, taskUnreachable(&types.TaskResult{Error: tt.msg, Output: tt.output}, tt.host), tt.msg)
+	}
 	hidden := censored(types.TaskResult{Module: "verify", Output: map[string]any{"passed": 2, "failed": 0, "checks": "x"}})
 	require.Equal(t, map[string]any{"censored": noLogMessage, "passed": 2, "failed": 0}, hidden.Output)
 }

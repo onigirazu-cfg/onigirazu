@@ -1758,7 +1758,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			task = &copy
 		}
 	}
-	if task.IgnoreUnreachable && result.Failed && taskUnreachable(result.Error, target) {
+	if task.IgnoreUnreachable && result.Failed && taskUnreachable(&result, target) {
 		copy := *task
 		copy.IgnoreErrors = true
 		task = &copy
@@ -3656,9 +3656,14 @@ func isUnreachableError(msg string) bool {
 
 // taskUnreachable tells a lost host from a task that ran and failed with such
 // words in its own output ("connection refused" of a curl).
-func taskUnreachable(msg string, target types.Host) bool {
-	return strings.Contains(strings.ToLower(msg), "failed to create ssh connection") ||
-		winrm.IsWinRM(target) && isUnreachableError(msg)
+func taskUnreachable(result *types.TaskResult, target types.Host) bool {
+	if rc, ran := result.Output["rc"].(int); winrm.IsWinRM(target) {
+		return (!ran || rc == 0) && isUnreachableError(result.Error)
+	}
+	msg := strings.ToLower(result.Error)
+	// the pool, a direct client, and ssh of the Ansible bridge
+	return slices.ContainsFunc([]string{"failed to create ssh connection", "failed to create ssh client", "failed to connect to the host via ssh"},
+		func(sign string) bool { return strings.Contains(msg, sign) })
 }
 
 // hostsLeftAfterFacts takes the hosts whose facts could not be gathered
