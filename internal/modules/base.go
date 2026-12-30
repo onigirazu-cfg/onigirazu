@@ -103,21 +103,8 @@ func getBoolArg(args map[string]interface{}, key string, defaultValue bool) bool
 	return defaultValue
 }
 
-// parseBool accepts a YAML boolean and the strings templating produces
-// ("{{ flag }}" renders to "true"): true/false, yes/no, on/off, 1/0
 func parseBool(val interface{}) (bool, bool) {
-	switch v := val.(type) {
-	case bool:
-		return v, true
-	case string:
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "true", "yes", "on", "1":
-			return true, true
-		case "false", "no", "off", "0":
-			return false, true
-		}
-	}
-	return false, false
+	return types.ParseBool(val)
 }
 
 func getIntArg(args map[string]interface{}, key string, defaultValue int) int {

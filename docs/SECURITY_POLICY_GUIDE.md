@@ -26,10 +26,10 @@ a restriction.
 | `allowed_hosts` | Host address or inventory name must match one entry (`*` wildcards) |
 | `allowed_ports` | SSH port of the host must be listed |
 | `allowed_modules` | Only these modules may run |
-| `allowed_directories` | `dest` of `copy`/`template` and `path` of `file` must be under one of them |
-| `blocked_directories` | Those paths are rejected; wins over `allowed_directories`. A path with `~` or `$VAR` is checked as written and again as expanded on the host, so under `allowed_directories` write it out in full |
+| `allowed_directories` | Paths a task writes must be one of these directories or below it. See [Directories](#directories) |
+| `blocked_directories` | Paths a task writes must not start with any of these; wins over `allowed_directories` |
 | `allowed_file_types` | Extension of `copy`/`template` `dest` must be listed (e.g. `".conf"`) |
-| `blocked_commands` | `shell`/`command` commands containing any of these substrings are rejected |
+| `blocked_commands` | `shell`/`command` commands containing any of these substrings are rejected. See [Commands](#commands) |
 | `max_file_size` | Maximum inline `content` size of the `file` module, bytes |
 | `max_retries` | Maximum `retries` of a task |
 | `max_timeout` | Maximum task timeout: `"30m"` or nanoseconds |
@@ -40,7 +40,46 @@ a restriction.
 - `shell`/`command` with `;`, `$(...)`, backticks, piping into a shell, or mixed/long `&&`/`||`/`|` chains
 - `rm -rf`, `dd if=`, `mkfs`, `fdisk` anywhere in a task (name or arguments)
 - changes to system users/groups (`root`, `nobody`, `sudo`, …) and UID/GID 0
-- `..` in destination paths
+- `..` in paths a task writes
+
+## Directories
+
+The lists apply to the paths a task writes, creates, changes or deletes on the managed host:
+
+| Module | Arguments |
+|--------|-----------|
+| `file`, `lineinfile`, `blockinfile`, `replace`, `ini_file`, `tempfile`, `known_hosts`, `mount` | `path` |
+| `copy`, `template`, `get_url`, `git`, `subversion`, `assemble`, `unarchive` | `dest` |
+| `archive` | `dest`, and `path` with `remove` |
+| `config` | `path`, except for `get` and `validate` |
+| `systemd` | `path` of a unit that is written or removed |
+| `apt_key`, `yum_repository`, `sysctl` | `keyring`, `reposdir`, `sysctl_file` |
+| `pip`, `user` | `virtualenv`, `home` (unless `create_home: false`) |
+| `mysql_db`, `postgresql_db` | `target` with `state: dump` |
+
+- Aliases count too, such as `dest` of `file`. Reading (`stat`, `slurp`, `find`, `fetch`) is not restricted.
+- `allowed_directories` compares whole names: `/srv` allows `/srv/app`, not `/srv-other`.
+- `blocked_directories` compares the start of the path: `/etc/sudoers` also blocks `/etc/sudoers.d`, and `/etc`
+  also blocks `/etc-other`. A slash at the end of an entry changes nothing.
+- With either list a path must be absolute, because a relative one depends on where the host's shell starts.
+- A path with `~` or `$VAR` is checked as written and again as expanded on the host. Under `allowed_directories`
+  write it out in full.
+- For `copy`, `template` and `get_url` the file name of the source is checked under `dest` as well, since `dest`
+  may be a directory.
+
+Not covered: symbolic links on the host, what is inside archives and copied directories, deleting or changing a
+parent of a blocked directory, paths a module uses without being told (such as `/etc/fstab`), Windows modules and
+modules that run through the Ansible bridge. Restrict those with `allowed_modules`.
+
+## Commands
+
+A blocked text is looked for in the command as written, in the command with quotes and backslashes resolved and
+repeated spaces reduced to one, and, for `command`, after `~` and `$VAR` are expanded. So `r"m"  -rf` is rejected by
+`rm -rf`, but `rm -r -f` is not.
+
+In `shell` this is best effort: the shell can build a command from variables and substitutions that the policy does
+not see. Commands inside `expect`, `script`, `cron` and containers are not checked. To forbid commands reliably,
+leave these modules out of `allowed_modules`.
 
 ## Example
 

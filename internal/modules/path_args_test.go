@@ -197,3 +197,27 @@ func TestAptKeyAcceptsPathToExpand(t *testing.T) {
 		assert.Equal(t, ok, err == nil, "%s: %v", keyring, err)
 	}
 }
+
+func TestPathArgsClassified(t *testing.T) {
+	// Read-only arguments and aliases of write arguments.
+	other := map[string][]string{
+		"file": {"dest", "name", "src"}, "copy": {"src"}, "stat": {"path"},
+		"replace": {"dest", "name"}, "ini_file": {"dest"},
+		"find": {"paths", "path"}, "slurp": {"src", "path"}, "fetch": {"src"},
+		"wait_for": {"path"}, "subversion": {"executable"}, "assemble": {"src"},
+		"unarchive": {"creates", "src"}, "archive": {"exclude_path"},
+		"command": {"chdir", "creates", "removes"}, "shell": {"chdir", "creates", "removes"},
+		"expect": {"chdir", "creates", "removes"}, "pip": {"virtualenv_command", "executable"},
+		"user": {"shell"}, "apt_key": {"file"}, "mount": {"src"}, "flatpak": {"executable"},
+		"docker_compose": {"project_src", "project_dir", "file", "files", "env_files"},
+		"docker_image":   {"path"},
+	}
+	for module, keys := range pathArgs {
+		for _, key := range keys {
+			if !slices.Contains(other[module], key) {
+				args := map[string]any{key: "/x", "remove": true, "state": "dump"}
+				assert.Contains(t, types.WritePaths(module, args), "/x", "%s.%s", module, key)
+			}
+		}
+	}
+}

@@ -76,7 +76,7 @@ func (m *DockerContainerModule) Execute(ctx context.Context, host types.Host, ar
 
 	// before anything is removed to be created again
 	if command, ok := args["command"].(string); ok && (state == "present" || state == "started") {
-		if _, err := splitCommandLine(command); err != nil {
+		if _, err := types.SplitCommandLine(command); err != nil {
 			result.Success = false
 			result.Error = fmt.Sprintf("invalid command: %v", err)
 			return result, fmt.Errorf("invalid command: %w", err)
@@ -333,7 +333,7 @@ func (m *DockerContainerModule) createContainer(ctx context.Context, exec *execu
 	switch command := args["command"].(type) {
 	case string:
 		if command != "" {
-			words, err := splitCommandLine(command)
+			words, err := types.SplitCommandLine(command)
 			if err != nil {
 				return fmt.Errorf("invalid command: %w", err)
 			}

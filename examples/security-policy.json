@@ -6,7 +6,7 @@
   "_allowed_modules_note": "Empty or missing = all modules allowed.",
   "allowed_directories": ["/etc", "/opt", "/srv", "/var/www", "/tmp"],
   "blocked_directories": ["/etc/shadow", "/etc/sudoers", "/boot"],
-  "_directories_note": "Checked for copy/template dest and file path. Blocked wins over allowed.",
+  "_directories_note": "Checked for every path a task writes, which must be absolute. Blocked wins over allowed.",
   "allowed_file_types": [],
   "blocked_commands": ["rm -rf /", "mkfs", "dd if=", "shutdown", "reboot"],
   "_blocked_commands_note": "Plain substrings of shell/command commands, not regular expressions.",
