@@ -373,3 +373,30 @@ func TestTOMLNamesWithoutDefinition(t *testing.T) {
 		}
 	}
 }
+
+func TestBareEntryRegressions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files   [][2]string
+		group   string
+		address string
+		port    int
+	}{
+		"port of the group": {[][2]string{{"a.yml", "groups: {web: {hosts: {app: {}}, vars: {port: 2201}}}"}}, "web", "app", 2201},
+		"entry of another group before the list": {[][2]string{{"a.yml", "groups: {web: {hosts: {app: null}}}"},
+			{"b.yml", "hosts: [{name: app, address: 192.0.2.1}]\ngroups: {backend: {hosts: {app: {address: 192.0.2.2}}}}"}}, "web", "192.0.2.2", 22},
+		"INI entry stays": {[][2]string{{"a.ini", "[web]\napp ansible_host=192.0.2.1\n"}, {"b.yml", "hosts: [{name: app, address: 192.0.2.2}]"},
+			{"c.toml", "[groups.web]\nhosts = ['app']"}}, "web", "192.0.2.1", 22},
+		"entry under another key": {[][2]string{{"a.yml", "groups: {z: {hosts: {alias: {name: app, address: 192.0.2.1}}}}"},
+			{"b.toml", "[groups.a]\nhosts = ['app']"}}, "all", "192.0.2.1", 22},
+		"group variables in a later file": {[][2]string{{"a.yml", "groups: {site: {children: [web], hosts: {app: {address: 192.0.2.1}}}, web: {hosts: {app: {address: 192.0.2.2}}}}"},
+			{"b.yml", "site: {vars: {tier: edge}}"}}, "site", "192.0.2.1", 22},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hosts, err := loadFiles(t, tc.files...).GetHosts(tc.group)
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			require.Equal(t, tc.address, hosts[0].Address)
+			require.Equal(t, tc.port, hosts[0].Port)
+		})
+	}
+}

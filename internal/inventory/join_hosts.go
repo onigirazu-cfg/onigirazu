@@ -123,13 +123,19 @@ func (msl *MultiSourceLoader) linkBareHosts() {
 			if !bareHost(name, host) {
 				continue
 			}
+			if host == nil && msl.definedInGroup(name) {
+				continue // the manager takes the entry of the other group
+			}
 			base := msl.hostMap[name]
 			if base == nil {
-				// the manager takes a nil entry from another group of the host
-				if host == nil && msl.definedInGroup(name) || host != nil && host.Name != "" {
+				base = msl.entryNamed(name)
+			}
+			if base == nil {
+				if host != nil && host.Name != "" {
 					continue
 				}
-				base = &types.Host{Name: name, Address: name, Port: 22, Vars: map[string]interface{}{}}
+				// _original_port 0: a group may set the port
+				base = &types.Host{Name: name, Address: name, Port: 22, Vars: map[string]interface{}{"_original_port": 0}}
 			}
 			entry := *base
 			entry.Kept = host != nil && host.Kept
@@ -147,6 +153,19 @@ func (msl *MultiSourceLoader) definedInGroup(name string) bool {
 		return true
 	}
 	return false
+}
+
+// entryNamed finds the entry that a group has for the host under another key.
+func (msl *MultiSourceLoader) entryNamed(name string) *types.Host {
+	for _, group := range slices.Sorted(maps.Keys(msl.groupMap)) {
+		hosts := msl.groupMap[group].Hosts
+		for _, key := range slices.Sorted(maps.Keys(hosts)) {
+			if host := hosts[key]; key != name && host != nil && host.Name == name {
+				return host
+			}
+		}
+	}
+	return nil
 }
 
 // bareHost tells whether a native group entry only names its host.

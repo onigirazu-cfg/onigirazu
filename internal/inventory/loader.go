@@ -691,7 +691,8 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			msl.groupMap[groupName] = &added
 			continue
 		}
-		if group.Hosts != nil {
+		// a file with groups only says nothing about the hosts of a group
+		if group.Hosts != nil && !inv.AnsibleGroupsOnly {
 			hosts := maps.Clone(group.Hosts)
 			for name := range hosts {
 				delete(msl.bareKept, groupMember{groupName, name})
@@ -702,8 +703,13 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 					if host == nil {
 						msl.bareKept[groupMember{groupName, name}] = true
 					}
-				} else if bareHost(name, hosts[name]) && !bareHost(name, host) && !ansibleStyle(host) {
-					hosts[name] = host // the later source only names it
+				} else if bareHost(name, hosts[name]) && !bareHost(name, host) {
+					named := *host // the later source only names it
+					named.Kept = false
+					hosts[name] = &named
+					if msl.trackSources {
+						msl.sources.hostDefinitions[&named] = msl.sources.hostDefinitions[host]
+					}
 				}
 			}
 			existing.Hosts = hosts
