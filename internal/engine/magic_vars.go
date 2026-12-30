@@ -115,8 +115,14 @@ func (e *ExecutionEngine) hostMap(ctx context.Context, view *taskInventory) *exp
 			return v, true
 		}
 		view.capture()
-		h, ok := view.hosts[name]
-		if !ok {
+		h := view.hosts[name]
+		if h == nil && name == "localhost" && view.hosts != nil {
+			// not in the inventory: it can be read, but is not listed
+			if local, err := e.inventoryMgr.GetHosts(name); err == nil && len(local) == 1 && local[0].Name == name {
+				h = &local[0]
+			}
+		}
+		if h == nil {
 			return nil, false
 		}
 		vars := e.snapshotHost(ctx, view, h, m)

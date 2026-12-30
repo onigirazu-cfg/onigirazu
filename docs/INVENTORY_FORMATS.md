@@ -43,6 +43,20 @@ and so does an index a group does not have, such as `web[9]` with three hosts.
 One difference from Ansible: a glob or regex never matches the group `all` by its name. `a*` selects the
 hosts and groups that start with `a`. Ansible selects every host, because `all` starts with `a` too.
 
+## localhost
+
+If the inventory lists `localhost`, it gets its own variables and those of its
+groups, including `all`. Check its address and port before running a play.
+For example, `ansible_host: 192.0.2.9` sends tasks to that address.
+Without a connection type, an address or a port it runs on the control machine;
+Ansible connects over SSH then.
+
+Otherwise, naming `localhost` runs tasks on the control machine. It reads
+variables from `all`, `group_vars/all` and `host_vars/localhost`, but keeps
+`ansible_connection: local`. It belongs to no groups. Neither `all` nor
+globs select it. You can read `hostvars['localhost']` from any host, including
+facts from earlier plays. Loops over `hostvars` and `'localhost' in hostvars` do not see it.
+
 ## YAML
 
 ```yaml

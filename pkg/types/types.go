@@ -188,8 +188,9 @@ func (h *Host) UnmarshalJSON(data []byte) error {
 
 // Inventory represents a host inventory
 type Inventory struct {
-	Hosts  []Host            `yaml:"hosts"`
-	Groups map[string]*Group `yaml:"groups,omitempty"`
+	LocalhostVars map[string]any    `yaml:"-" json:"-"` // host_vars for implicit localhost
+	Hosts         []Host            `yaml:"hosts"`
+	Groups        map[string]*Group `yaml:"groups,omitempty"`
 }
 
 // Task represents a single task
