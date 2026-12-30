@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random inventories and what ansible-core makes of them, as JSON on stdout.
+"""Random inventories, host patterns and their ansible-core results, as JSON on stdout.
 
 Usage: gen.py [count] [seed]. The connection settings are those the ssh and sudo
 plugins get. Differences that onigirazu has on purpose (docs/INVENTORY_FORMATS.md)
@@ -185,7 +185,14 @@ def main():
                 want[host.name] = {field: option(field, variables) for field in OPTIONS}
                 want[host.name]["tier"] = variables.get("tier", "")
                 want[host.name]["value"] = variables.get("value", "unset")
-            cases.append({"files": files, "sources": sources, "want": want, "hosts": members})
+            choices = [*members, "*", "w*", "*e*", "n?", "n[12]", "[!a]*", "*.example.com",
+                       "app", "n2", "db.example.com", "missing", "~n[12]", "~(app|web)", "~.*b"]
+            patterns = {}
+            while len(patterns) < 6:
+                parts = [R.choice(["", "&", "!"]) + R.choice(choices) for _ in range(R.randint(1, 3))]
+                pattern = R.choice([":", ","]).join(parts)
+                patterns[pattern] = sorted(h.name for h in manager.get_hosts(pattern))
+            cases.append({"files": files, "sources": sources, "want": want, "hosts": members, "patterns": patterns})
     json.dump(cases, sys.stdout)
 
 

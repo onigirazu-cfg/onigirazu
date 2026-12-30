@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/asyncjob"
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -626,4 +627,19 @@ func TestUntil_SkippedTaskIsNotRetried(t *testing.T) {
 	mockRegistry.AssertNumberOfCalls(t, "ExecuteTask", 1)
 	require.Len(t, play.Hosts, 1)
 	assert.False(t, play.Hosts[0].Failed)
+}
+
+func TestInvalidLimitStopsPlaybook(t *testing.T) {
+	engine, _, _, inv, _, _ := createTestEngine()
+	inv.On("GetHosts", "all").Return([]types.Host{{Name: "web1"}}, nil)
+	_, bad := hostpattern.Select("~[", hostpattern.Inventory{})
+	require.Error(t, bad)
+	inv.On("GetHosts", "~[").Return(nil, bad)
+	engine.SetLimit("~[")
+	result, err := engine.ExecutePlaybook(t.Context(), &types.Playbook{Plays: []types.Play{
+		{Name: "first", Hosts: "all", IgnoreErrors: true}, {Name: "second", Hosts: "all"},
+	}})
+	require.ErrorContains(t, err, "~[")
+	require.True(t, result.Failed)
+	inv.AssertNumberOfCalls(t, "GetHosts", 2)
 }

@@ -1,0 +1,84 @@
+package hostpattern
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestSelect(t *testing.T) {
+	all := []string{"web1", "web2", "web3", "db1", "weba", "webb", "aabb", "app[0]", "127.0.0.1:2222", "2001:db8::1"}
+	inv := Inventory{Hosts: all, Groups: map[string][]string{
+		"all": all, "web": all[:3], "db": all[1:4], "edge": all[3:4], "zone:one": all[:1],
+	}}
+	for _, tc := range []struct{ pattern, want string }{
+		{"web:&db", "web2 web3"},
+		{"&db", "web2 web3 db1"},
+		{"!web3", "web1 web2 db1 weba webb aabb app[0] 127.0.0.1:2222 2001:db8::1"},
+		{"!web3:web", "web1 web2"},
+		{"web:&db:!web3", "web2"},
+		{"&web:db,web1:!web2", "web3 web1"},
+		{"db:web,web2", "web2 web3 db1 web1"},
+		{"web:!db,db1", "web1"},
+		{"web1 db1", "web1 db1"},
+		{"web[0]", "web1"},
+		{"web[-1]", "web3"},
+		{"web[1:]", "web2 web3"},
+		{"web[0-1]", "web1 web2"},
+		{"web[0:2]", "web1 web2 web3"},
+		{"web[9]", ""},
+		{"web[-4]", ""},
+		{"web[12]", ""},
+		{"app[0]", "app[0]"},
+		{"web[ab]", "weba webb"},
+		{"web[!ab]", "web1 web2 web3"},
+		{"web?", "web1 web2 web3 weba webb"},
+		{"*a*b*", "aabb"},
+		{"ed*", "db1"},
+		{"we*", "web1 web2 web3 weba webb"},
+		{"WE*", ""},
+		{"~(web|db)\\d", "web1 web2 web3 db1"},
+		{"~b", ""},
+		{"~edge$", "db1"},
+		{"~web[12]:db1", "web1 web2 db1"},
+		{"web:&~web[23]:!~web3", "web2"},
+		{"web[1:2] db1", "web2 web3 db1"},
+		{"missing", ""},
+		{"127.0.0.1:2222", "127.0.0.1:2222"},
+		{"all,&2001:db8::1", "2001:db8::1"},
+		{"zone:one", "web1"},
+		{"~web[1 2]", "web1 web2"},
+		{"~web1:db1", "web1 db1"},
+		{"all,!127.0.0.1:2222,&2001:db8::1", "2001:db8::1"},
+		{"web[1:9]", "web2 web3"},
+		{"web[2:1]", ""},
+		{"a*", "aabb app[0]"},
+		{"web:!a*", "web1 web2 web3"},
+		{"~[ad]", "web2 web3 db1 aabb app[0]"},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			got, err := Select(tc.pattern, inv)
+			if err != nil || !slices.Equal(got, strings.Fields(tc.want)) {
+				t.Fatalf("got %v, %v, want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestInvalidRegex(t *testing.T) {
+	inv := Inventory{Hosts: []string{"web1"}, Groups: map[string][]string{"all": {"web1"}}}
+	for _, pattern := range []string{"~[", "all:!~[", "missing:&~["} {
+		got, err := Select(pattern, inv)
+		if err == nil || !strings.Contains(err.Error(), "~[") || len(got) != 0 {
+			t.Errorf("%s: got %v, %v, want an error naming ~[", pattern, got, err)
+		}
+	}
+}
+
+func TestDottedGroupAndHost(t *testing.T) {
+	inv := Inventory{Hosts: []string{"web1", "db.example.com"}, Groups: map[string][]string{"db.example.com": {"web1"}}}
+	got, err := Select("db.example.com", inv)
+	if err != nil || !slices.Equal(got, inv.Hosts) {
+		t.Fatalf("got %v, %v, want %v", got, err, inv.Hosts)
+	}
+}

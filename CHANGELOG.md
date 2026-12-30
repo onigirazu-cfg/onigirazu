@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check `hosts:` and `--limit` with `&`:** `web:&db` now selects only hosts in both groups. The `&` was ignored and the run reached every host in the first group. `!web3` alone selects all hosts except `web3`. Regexes, group globs and subscripts such as `web[0:2]` now work. An invalid regex stops the run.
 - **Check `group_vars` and `host_vars`:** they are read by the rules of Ansible.
   - `host_vars/db.example.com` without an extension is read. The dot made it look like an unknown file type, and it was skipped without a message.
   - Directories inside `group_vars/web/` are read too. A linked directory works.

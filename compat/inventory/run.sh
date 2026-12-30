@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reads random inventories with ansible-core and with onigirazu and compares the
-# groups, connection settings and variables of every host.
+# groups, host pattern matches, connection settings and host variables.
 # Needs go and the Python of ansible-core: PYTHON=..., or found by ansible-playbook.
 # Usage: compat/inventory/run.sh [count] [seed]
 set -euo pipefail

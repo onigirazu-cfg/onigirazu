@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
 )
 
@@ -73,76 +74,26 @@ func lookupVarnames(vars map[string]interface{}, terms []interface{}) ([]interfa
 	return out, nil
 }
 
-// lookupInventoryHostnames expands a host pattern with the groups variable:
-// names, group names, "all", a:b (union), a:!b (difference), a:&b (intersection)
 func lookupInventoryHostnames(vars map[string]interface{}, terms []interface{}) ([]interface{}, error) {
 	value, _ := readVariable(vars, "groups")
 	groups, _ := value.(map[string]any)
-	all := []string{}
-	if a, ok := groups["all"]; ok {
-		for _, h := range toList(a) {
-			all = append(all, fmt.Sprint(h))
+	inv := hostpattern.Inventory{Groups: make(map[string][]string, len(groups))}
+	for name, group := range groups {
+		var names []string
+		for _, h := range toList(group) {
+			names = append(names, fmt.Sprint(h))
 		}
+		inv.Groups[name] = names
 	}
-	members := func(name string) []string {
-		if g, ok := groups[name]; ok {
-			var out []string
-			for _, h := range toList(g) {
-				out = append(out, fmt.Sprint(h))
-			}
-			return out
-		}
-		for _, h := range all {
-			if h == name {
-				return []string{h}
-			}
-		}
-		if strings.ContainsAny(name, "*?[") {
-			var out []string
-			for _, h := range all {
-				if ok, _ := filepath.Match(name, h); ok {
-					out = append(out, h)
-				}
-			}
-			return out
-		}
-		return nil
-	}
+	inv.Hosts = inv.Groups["all"]
 	out := []interface{}{}
-	for _, t := range terms {
-		result := map[string]bool{}
-		var order []string
-		for i, part := range strings.Split(fmt.Sprint(t), ":") {
-			part = strings.TrimSpace(part)
-			switch {
-			case strings.HasPrefix(part, "!"):
-				for _, h := range members(part[1:]) {
-					delete(result, h)
-				}
-			case strings.HasPrefix(part, "&"):
-				keep := map[string]bool{}
-				for _, h := range members(part[1:]) {
-					keep[h] = true
-				}
-				for h := range result {
-					if !keep[h] {
-						delete(result, h)
-					}
-				}
-			default:
-				for _, h := range members(part) {
-					if !result[h] {
-						order = append(order, h)
-					}
-					result[h] = true
-				}
-				_ = i
-			}
+	for _, term := range terms {
+		names, err := hostpattern.Select(fmt.Sprint(term), inv)
+		if err != nil {
+			return nil, err
 		}
-		for _, h := range order {
-			if result[h] {
-				out = append(out, h)
-			}
+		for _, name := range names {
+			out = append(out, name)
 		}
 	}
 	return out, nil

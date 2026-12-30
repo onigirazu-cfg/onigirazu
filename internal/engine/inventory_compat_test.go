@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestInventoryLikeAnsible compares inventories with what ansible-core makes of
+// TestInventoryLikeAnsible compares inventories and host patterns with what ansible-core makes of
 // them. compat/inventory/run.sh writes the cases and runs it.
 func TestInventoryLikeAnsible(t *testing.T) {
 	path := os.Getenv("ONIGIRAZU_INVENTORY_CASES")
@@ -25,10 +25,11 @@ func TestInventoryLikeAnsible(t *testing.T) {
 	data, err := os.ReadFile(path) // #nosec G304 G703 -- a test file given by the script
 	require.NoError(t, err)
 	var cases []struct {
-		Files   [][2]string
-		Sources []string
-		Want    map[string]map[string]any
-		Hosts   map[string][]string
+		Files    [][2]string
+		Sources  []string
+		Want     map[string]map[string]any
+		Hosts    map[string][]string
+		Patterns map[string][]string
 	}
 	require.NoError(t, json.Unmarshal(data, &cases))
 	require.NotEmpty(t, cases)
@@ -57,7 +58,8 @@ func TestInventoryLikeAnsible(t *testing.T) {
 		m := inventory.NewManager(p, log, nil)
 		require.NoError(t, m.SetInventory(inv), "case %d: %q", i, c.Files)
 		for _, group := range []string{"all", "ungrouped", "site", "web", "db", "edge"} {
-			hosts, _ := m.GetHosts(group) // an error means no such group
+			hosts, err := m.GetHosts(group)
+			require.NoError(t, err, "case %d: group %s", i, group)
 			names := []string{}
 			for _, listed := range hosts {
 				names = append(names, listed.Name)
@@ -95,6 +97,21 @@ func TestInventoryLikeAnsible(t *testing.T) {
 			slices.Sort(names) // the order is a known difference, see compat/README.md
 			if !slices.Equal(names, c.Hosts[group]) {
 				differ("hosts of %s: %v, Ansible has %v", group, names, c.Hosts[group])
+			}
+		}
+		for pattern, want := range c.Patterns {
+			hosts, err := m.GetHosts(pattern)
+			if err != nil {
+				differ("pattern %q: %v", pattern, err)
+				continue
+			}
+			var names []string
+			for _, h := range hosts {
+				names = append(names, h.Name)
+			}
+			slices.Sort(names)
+			if !slices.Equal(names, want) {
+				differ("pattern %q: %v, Ansible has %v", pattern, names, want)
 			}
 		}
 		if len(diffs) > 0 {

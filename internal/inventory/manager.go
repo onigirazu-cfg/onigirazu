@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"iter"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
@@ -147,7 +149,10 @@ func (m *Manager) GetHosts(pattern string) ([]types.Host, error) {
 		return nil, fmt.Errorf("no inventory loaded")
 	}
 
-	hosts := m.hostsForPattern(pattern)
+	hosts, err := m.hostsForPattern(pattern)
+	if err != nil {
+		return nil, err
+	}
 
 	// Apply filters
 	filteredHosts := m.applyHostFilters(hosts)
@@ -157,90 +162,60 @@ func (m *Manager) GetHosts(pattern string) ([]types.Host, error) {
 	return filteredHosts, nil
 }
 
-// hostsForPattern resolves a host pattern: "all", "localhost", a group, a
-// host name or wildcard, or several of them joined with "," or ":" (union);
-// a part starting with "!" removes its hosts, as in Ansible
-func (m *Manager) hostsForPattern(pattern string) []types.Host {
-	parts := m.patternParts(pattern)
-	if len(parts) > 1 {
-		var hosts []types.Host
-		seen := make(map[string]bool)
-		excluded := make(map[string]bool)
-		for _, part := range parts {
-			part = strings.TrimSpace(part)
-			if strings.HasPrefix(part, "!") {
-				for _, h := range m.hostsForPattern(strings.TrimPrefix(part, "!")) {
-					excluded[h.Name] = true
-				}
-				continue
-			}
-			for _, h := range m.hostsForPattern(part) {
-				if !seen[h.Name] {
-					seen[h.Name] = true
-					hosts = append(hosts, h)
-				}
-			}
-		}
-		kept := hosts[:0]
-		for _, h := range hosts {
-			if !excluded[h.Name] {
-				kept = append(kept, h)
-			}
-		}
-		return kept
-	}
-
+func (m *Manager) hostsForPattern(pattern string) ([]types.Host, error) {
 	pattern = strings.TrimSpace(pattern)
 	switch pattern {
 	case "all":
-		return m.getAllHosts()
+		return m.getAllHosts(), nil
 	case "localhost":
-		return []types.Host{m.getLocalhostHost()}
+		return []types.Host{m.getLocalhostHost()}, nil
 	}
-	if group, exists := m.inventory.Groups[pattern]; exists {
-		return m.getGroupHosts(group, pattern)
+	if group := m.inventory.Groups[pattern]; group != nil {
+		return m.getGroupHosts(group), nil
 	}
-	return m.getHostsByPattern(pattern)
-}
+	for h := range hostEntries(m.inventory.Groups, pattern) {
+		return []types.Host{m.hostView(h)}, nil
+	}
 
-// patternParts splits a pattern on "," and then ":", except that a part
-// naming a host or group exactly stays whole ("127.0.0.1:2222" is a host)
-func (m *Manager) patternParts(pattern string) []string {
-	var parts []string
-	for _, part := range strings.Split(pattern, ",") {
-		name := strings.TrimPrefix(strings.TrimSpace(part), "!")
-		if name == "" {
-			continue
+	// Select names before resolving variables and connection settings.
+	byName := map[string]*types.Host{}
+	for _, h := range allEntries(m.inventory.Groups) {
+		if byName[h.Name] == nil {
+			byName[h.Name] = h
 		}
-		if m.isName(name) || !strings.Contains(name, ":") {
-			parts = append(parts, strings.TrimSpace(part))
-			continue
-		}
-		for _, sub := range strings.Split(part, ":") {
-			if sub = strings.TrimSpace(sub); sub != "" {
-				parts = append(parts, sub)
+	}
+	compare := m.hostOrder()
+	names := slices.SortedFunc(maps.Keys(byName), compare)
+	groups := map[string][]string{"all": names}
+	for name, g := range m.inventory.Groups {
+		if name != "all" {
+			members := make([]string, 0, len(g.Hosts))
+			for _, h := range g.Hosts {
+				members = append(members, h.Name)
 			}
+			slices.SortFunc(members, compare)
+			groups[name] = members
 		}
 	}
-	return parts
-}
-
-// isName tells whether s is the name of a host or group
-func (m *Manager) isName(s string) bool {
-	if _, ok := m.inventory.Groups[s]; ok {
-		return true
+	inv := hostpattern.Inventory{Hosts: names, Groups: groups}
+	// Only a literal localhost requests the local connection. Keep it out of all and globs.
+	local := strings.Contains(pattern, "localhost") && slices.Contains(inv.Parts(pattern), "localhost")
+	if local {
+		groups["localhost"] = []string{"localhost"}
 	}
-	for _, h := range m.inventory.Hosts {
-		if h.Name == s {
-			return true
+	selected, err := hostpattern.Select(pattern, inv)
+	if err != nil {
+		return nil, err
+	}
+	hosts := make([]types.Host, 0, len(selected))
+	for _, name := range selected {
+		if name == "localhost" && local {
+			hosts = append(hosts, m.getLocalhostHost())
+		} else {
+			hosts = append(hosts, m.hostView(byName[name]))
 		}
 	}
-	for _, g := range m.inventory.Groups {
-		if _, ok := g.Hosts[s]; ok {
-			return true
-		}
-	}
-	return false
+	return hosts, nil
 }
 
 // GetGroups returns all groups matching the given pattern
@@ -262,7 +237,7 @@ func (m *Manager) GetGroups(pattern string) (map[string]*types.Group, error) {
 	} else {
 		// Pattern matching for group names
 		for name, group := range m.inventory.Groups {
-			if m.matchPattern(name, pattern) {
+			if hostpattern.Glob(pattern, name) {
 				groups[name] = group
 			}
 		}
@@ -749,7 +724,7 @@ func (m *Manager) getLocalhostHost() types.Host {
 }
 
 // getGroupHosts returns all hosts from a specific group
-func (m *Manager) getGroupHosts(group *types.Group, groupName string) []types.Host {
+func (m *Manager) getGroupHosts(group *types.Group) []types.Host {
 	hosts := make([]types.Host, 0, len(group.Hosts))
 	for _, host := range group.Hosts {
 		hosts = append(hosts, m.hostView(host))
@@ -1082,40 +1057,6 @@ func applyGroupConnectionVars(hostCopy, host *types.Host, vars map[string]interf
 	}
 }
 
-// getHostsByPattern returns hosts matching a pattern
-func (m *Manager) getHostsByPattern(pattern string) []types.Host {
-	hosts := make([]types.Host, 0)
-	seen := make(map[string]bool)
-
-	for _, host := range allEntries(m.inventory.Groups) {
-		if !seen[host.Name] && m.matchPattern(host.Name, pattern) {
-			hosts = append(hosts, m.hostView(host))
-			seen[host.Name] = true
-		}
-	}
-
-	return hosts
-}
-
-// matchPattern checks if a string matches a pattern (supports wildcards)
-func (m *Manager) matchPattern(str, pattern string) bool {
-	// Simple wildcard matching
-	if pattern == "*" {
-		return true
-	}
-
-	if strings.Contains(pattern, "*") {
-		// Convert wildcard pattern to regex-like matching
-		parts := strings.Split(pattern, "*")
-		if len(parts) == 2 {
-			prefix, suffix := parts[0], parts[1]
-			return strings.HasPrefix(str, prefix) && strings.HasSuffix(str, suffix)
-		}
-	}
-
-	return str == pattern
-}
-
 // applyHostFilters applies all host filters
 func (m *Manager) applyHostFilters(hosts []types.Host) []types.Host {
 	if len(m.hostFilters) == 0 {
@@ -1416,6 +1357,14 @@ type GroupHierarchy struct {
 // inventory lists only in groups after, by name; batches and the canary are
 // then the same on every run
 func (m *Manager) sortHosts(hosts []types.Host) {
+	if len(hosts) < 2 {
+		return
+	}
+	compare := m.hostOrder()
+	slices.SortStableFunc(hosts, func(a, b types.Host) int { return compare(a.Name, b.Name) })
+}
+
+func (m *Manager) hostOrder() func(string, string) int {
 	order := make(map[string]int, len(m.inventory.Hosts))
 	for i, h := range m.inventory.Hosts {
 		if _, ok := order[h.Name]; !ok {
@@ -1426,15 +1375,14 @@ func (m *Manager) sortHosts(hosts []types.Host) {
 		if i, ok := order[name]; ok {
 			return i
 		}
-		return len(order)
+		return len(m.inventory.Hosts)
 	}
-	sort.SliceStable(hosts, func(i, j int) bool {
-		ri, rj := rank(hosts[i].Name), rank(hosts[j].Name)
-		if ri != rj {
-			return ri < rj
+	return func(a, b string) int {
+		if diff := cmp.Compare(rank(a), rank(b)); diff != 0 {
+			return diff
 		}
-		return hosts[i].Name < hosts[j].Name
-	})
+		return strings.Compare(a, b)
+	}
 }
 
 // connectionVarNames are the variables that set how a host is reached
