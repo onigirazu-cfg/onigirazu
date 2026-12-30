@@ -13,6 +13,7 @@ type RestoreReport struct {
 	Undone       int      // changes put back
 	Failed       []string // changes that could not be put back, with the reason
 	Irreversible []string // changes kept: no previous state
+	NotUndone    []int    // indexes of the results behind Failed
 }
 
 // RestoreResults undoes the changes of task results in the middle of a run
@@ -31,6 +32,7 @@ func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.
 		}
 		if err := re.executeRollbackOperation(ctx, &res, t.Target); err != nil {
 			report.Failed = append(report.Failed, fmt.Sprintf("%s: %s: %v", res.Host, res.Identifier, err))
+			report.NotUndone = append(report.NotUndone, i)
 			continue
 		}
 		report.Undone++

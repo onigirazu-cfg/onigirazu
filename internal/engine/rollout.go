@@ -211,10 +211,15 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 				finish()
 				return result, werr
 			}
-			var checks types.PlayResult
-			again := e.recheck(ctx, play, &health, &checks)
-			result.Hosts = append(result.Hosts, checks.Hosts...)
-			result.Tasks = append(result.Tasks, checks.Tasks...)
+			seen := make([]int, len(result.Hosts))
+			for hi := range result.Hosts {
+				seen[hi] = len(result.Hosts[hi].Tasks)
+			}
+			again := e.recheck(ctx, play, &health, result)
+			checks := types.PlayResult{Hosts: slices.Clone(result.Hosts)}
+			for hi, n := range seen {
+				checks.Hosts[hi].Tasks = checks.Hosts[hi].Tasks[n:]
+			}
 			batchChanges = append(batchChanges, changesOf(&checks)...)
 			if len(again) > 0 {
 				unhealthy, reason = again, "health checks failed after the canary pause"
@@ -329,9 +334,9 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, h
 	report.Irreversible = rep.Irreversible
 	report.RollbackErrors = rep.Failed
 	if e.safe.Scope == "run" {
-		e.markRolledBack(undo, append(slices.Clone(e.rolloutPlays), result)...)
+		e.markRolledBack(undo, rep.NotUndone, append(slices.Clone(e.rolloutPlays), result)...)
 	} else {
-		e.markRolledBack(undo, result)
+		e.markRolledBack(undo, rep.NotUndone, result)
 	}
 	if len(rep.Irreversible) > 0 {
 		e.logger.Warn("Kept (no previous state): %s", strings.Join(rep.Irreversible, "; "))
@@ -365,11 +370,14 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, h
 
 // markRolledBack flags the undone changes in the play result, so the run
 // snapshot does not undo them again
-func (e *ExecutionEngine) markRolledBack(undo []types.TaskResult, results ...*types.PlayResult) {
+func (e *ExecutionEngine) markRolledBack(undo []types.TaskResult, failed []int, results ...*types.PlayResult) {
 	type key struct{ host, task string }
-	count := map[key]int{}
-	for _, t := range undo {
-		count[key{t.Host, t.TaskName}]++
+	// per task whether each of its changes was undone, in run order; one that
+	// could not be put back stays in the snapshot for another try
+	undone := map[key][]bool{}
+	for i, t := range undo {
+		k := key{t.Host, t.TaskName}
+		undone[k] = append(undone[k], !slices.Contains(failed, i))
 	}
 	for _, result := range results {
 		for hi := range result.Hosts {
@@ -377,9 +385,8 @@ func (e *ExecutionEngine) markRolledBack(undo []types.TaskResult, results ...*ty
 			for ti := range h.Tasks {
 				t := &h.Tasks[ti]
 				k := key{h.Host, t.TaskName}
-				if t.ChangedHost() && count[k] > 0 {
-					t.RolledBack = true
-					count[k]--
+				if t.ChangedHost() && len(undone[k]) > 0 {
+					t.RolledBack, undone[k] = undone[k][0], undone[k][1:]
 				}
 			}
 		}

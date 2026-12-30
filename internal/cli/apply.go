@@ -1424,7 +1424,7 @@ func changedForReal(result *types.PlaybookResult) bool {
 	for _, play := range result.Plays {
 		for _, host := range play.Hosts {
 			for _, t := range host.Tasks {
-				if t.ChangedHost() && !t.RolledBack {
+				if (t.Changed || t.ChangedEarlier) && !t.Checked && !t.RolledBack {
 					return true
 				}
 			}

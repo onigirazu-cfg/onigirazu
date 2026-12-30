@@ -1658,6 +1658,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		return e.startAsyncJob(moduleCtx, task, moduleTask, host, target, taskVars, playResult)
 	}
 
+	changedEarlier := false
 	var before map[string]any // found by the first attempt that changed the host
 	resultBound := false
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -1671,10 +1672,10 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		if module != "async_status" { // it says whether the job was checked
 			result.Checked = check
 		}
-		if before != nil {
+		if changedEarlier {
 			result.Before, result.ChangedEarlier = before, true
-		} else if result.Changed && !result.Checked {
-			before = result.Before
+		} else if result.Changed && !result.Checked && (!result.Failed || result.Before != nil) {
+			before, changedEarlier = result.Before, true
 		}
 		applyDiffKeyword(task, &result)
 		err = taskOutcome(&result, err, runCtx, moduleCtx, task)
