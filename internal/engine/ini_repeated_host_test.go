@@ -66,7 +66,7 @@ func TestIniRepeatedHostTemplate(t *testing.T) {
 	for _, group := range []string{"web", "db"} {
 		app := inv.Groups[group].Hosts["app"]
 		require.Equal(t, "{{login}}", app.User)
-		require.NotContains(t, app.HostLine, "ansible_user", "the replaced login must not come back")
+		require.Equal(t, "{{login}}", app.HostLine["ansible_user"], "the replaced login must not come back")
 	}
 }
 

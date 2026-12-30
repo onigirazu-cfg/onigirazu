@@ -854,13 +854,21 @@ func redactPasswords(vars map[string]interface{}) {
 // replaces: the value is for the connection only, out of the variables.
 type hostLineSecret struct{ value interface{} }
 
+// isTemplate tells whether a value is rendered before the connection.
+func isTemplate(value interface{}) bool {
+	text, ok := value.(string)
+	return ok && (strings.Contains(text, "{{") || strings.Contains(text, "{%"))
+}
+
 // competingHostLine is the part of the host line that has to be compared with
-// variables: without another definition the fields of the host decide.
+// variables or rendered: without that the fields of the host decide.
 func competingHostLine(host *types.Host, vars, secrets map[string]interface{}) map[string]interface{} {
 	line := maps.Clone(host.HostLine)
 	for alias := range host.HostLine {
 		setting, _ := types.ConnectionSetting(alias)
-		if !slices.ContainsFunc(ConnectionNames[setting], func(name string) bool { return vars[name] != nil || secrets[name] != nil }) {
+		if !slices.ContainsFunc(ConnectionNames[setting], func(name string) bool {
+			return vars[name] != nil || secrets[name] != nil || isTemplate(host.HostLine[name])
+		}) {
 			delete(line, alias)
 		}
 	}
@@ -886,6 +894,10 @@ func (m *Manager) hostLineVars(host *types.Host, groups []string) map[string]int
 			}
 			// a name among the host's variables wins by itself
 			if _, visible := host.Vars[alias]; alias == "" || visible {
+				continue
+			}
+			// a template may refer to the other names of the setting
+			if alias != name && alias != types.LoginInName && isTemplate(value) {
 				continue
 			}
 			var old interface{}

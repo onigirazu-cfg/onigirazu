@@ -941,6 +941,11 @@ func laterIniHostWords(parts []string) (words []string) {
 	return append(words, parts[1:]...)
 }
 
+// isTemplate tells whether a value is rendered before the connection.
+func isTemplate(value string) bool {
+	return strings.Contains(value, "{{") || strings.Contains(value, "{%")
+}
+
 // parseIniHostLine parses a host from INI format: its line and any further
 // lines of the same host
 func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...string) *types.Host {
@@ -962,10 +967,10 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 		}
 		setOn[name] = lineOf
 	}
-	// an empty value and a template do not replace the value of a group
+	// an empty value does not replace the value of a group
 	setOwn := func(name, value string) bool {
 		replaceEarlier(name)
-		if value != "" && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+		if value != "" {
 			own[name] = value
 			return true
 		}
@@ -1034,12 +1039,15 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 					"ansible_ssh_pass", "ansible_ssh_password", "ansible_sudo_pass":
 					host.Vars[key] = value
 				}
-				if setting == "ansible_password" || setting == "ansible_become_password" {
+				if setting == "ansible_port" {
+					value = strings.TrimSpace(value)
+				}
+				if (setting == "ansible_password" || setting == "ansible_become_password") && !isTemplate(value) {
 					logger.Redact(value)
 				}
 				if rank > 0 && slices.ContainsFunc(types.ConnectionNames[setting][:rank], func(name string) bool { return own[name] != nil }) {
 					// not for the connection, but it still replaces the group's
-					if n, err := strconv.Atoi(value); setting != "ansible_port" {
+					if n, err := strconv.Atoi(value); setting != "ansible_port" || isTemplate(value) {
 						setOwn(key, value)
 					} else if err == nil && n > 0 {
 						replaceEarlier(key)
@@ -1052,7 +1060,9 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 					host.Address = value
 					setOwn(key, value)
 				case "ansible_port":
-					if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
+					if isTemplate(value) {
+						setOwn(key, value)
+					} else if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 						host.Port = port
 						replaceEarlier(key)
 						if _, err := strconv.Atoi(value); err == nil && port > 0 {
