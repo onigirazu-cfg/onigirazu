@@ -1275,7 +1275,7 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 					raw["ansible_port"] = port
 					w.namePort[hostName] = true
 				}
-				if settings["ansible_port"] != nil {
+				if _, set := settings["ansible_port"]; set {
 					delete(w.namePort, hostName)
 				}
 				for k, v := range settings {

@@ -68,9 +68,11 @@ func (msl *MultiSourceLoader) joinHosts(inv *types.Inventory, source string) {
 			joined.host = joinHost(joined.host, host)
 		}
 		for name := range settingNames(host) {
-			if name != "ansible_port" || !host.PortInName || joined.sources == 1 {
-				joined.labels[name] = source
+			if name == "ansible_port" && host.PortInName && joined.sources > 1 ||
+				name == types.LoginInName && joined.host.HostLine[name] != host.HostLine[name] {
+				continue // not used
 			}
+			joined.labels[name] = source
 		}
 		left := settingNames(joined.host)
 		maps.DeleteFunc(joined.labels, func(name, _ string) bool { return !left[name] })
@@ -146,11 +148,14 @@ func joinHost(earlier, later *types.Host) *types.Host {
 	}
 	for _, name := range later.Emptied {
 		drop(name)
+		if name == "ansible_user" {
+			drop(types.LoginInName)
+		}
 	}
 	// deploy@app is the same as ansible_user, a stronger name keeps its value
 	_, login := later.HostLine[types.LoginInName]
 	if login && (settingOf(later, "onigirazu_user") != nil || settingOf(later, "ansible_ssh_user") != nil ||
-		settingOf(earlier, "onigirazu_user") != nil || settingOf(earlier, "ansible_ssh_user") != nil) {
+		settingOf(&host, "onigirazu_user") != nil || settingOf(&host, "ansible_ssh_user") != nil) {
 		login = false
 	}
 	add := func(to *map[string]interface{}, from map[string]interface{}) {
