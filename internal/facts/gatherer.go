@@ -79,7 +79,30 @@ func (g *Gatherer) Regather(ctx context.Context, host types.Host, factPath strin
 	return g.gather(ctx, host, factPath)
 }
 
+// gather stops waiting at the deadline of ctx: neither the dial nor the
+// commands of a gathering take a context
 func (g *Gatherer) gather(ctx context.Context, host types.Host, factPath string) (*cache.SystemFacts, error) {
+	if _, limited := ctx.Deadline(); !limited {
+		return g.collect(ctx, host, factPath)
+	}
+	type outcome struct {
+		facts *cache.SystemFacts
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		facts, err := g.collect(ctx, host, factPath)
+		done <- outcome{facts, err}
+	}()
+	select {
+	case o := <-done:
+		return o.facts, o.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("gathering facts did not finish in time: %w", ctx.Err())
+	}
+}
+
+func (g *Gatherer) collect(ctx context.Context, host types.Host, factPath string) (*cache.SystemFacts, error) {
 	source := factSource(host)
 	if winrm.IsWindows(host) {
 		facts, err := gatherWindows(ctx, host)

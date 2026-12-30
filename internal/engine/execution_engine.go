@@ -34,6 +34,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/security"
 	"github.com/onigirazu-cfg/onigirazu/internal/tagfilter"
 	"github.com/onigirazu-cfg/onigirazu/internal/validator"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -1757,7 +1758,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			task = &copy
 		}
 	}
-	if task.IgnoreUnreachable && result.Failed && isUnreachableError(result.Error) {
+	if task.IgnoreUnreachable && result.Failed && taskUnreachable(result.Error, target) {
 		copy := *task
 		copy.IgnoreErrors = true
 		task = &copy
@@ -2228,6 +2229,11 @@ func (e *ExecutionEngine) gatherFacts(ctx context.Context, hosts []types.Host) m
 			defer wg.Done()
 			ctx, release := e.hostSlot(ctx)
 			defer release()
+			if limit := e.playDefaults.Timeout; limit > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, limit)
+				defer cancel()
+			}
 			// Gather system facts using the facts gatherer (with caching)
 			systemFacts, err := e.factsGatherer.GatherFacts(ctx, host)
 			if err != nil {
@@ -3340,7 +3346,15 @@ const noLogMessage = "the output has been hidden due to no_log: true"
 
 // censored is a task result without anything the task could have leaked
 func censored(result types.TaskResult) types.TaskResult {
-	result.Output = map[string]interface{}{"censored": noLogMessage}
+	output := map[string]interface{}{"censored": noLogMessage}
+	if result.Module == "verify" { // the numbers tell nothing about the checks
+		for _, name := range []string{"passed", "failed"} {
+			if n, ok := result.Output[name].(int); ok {
+				output[name] = n
+			}
+		}
+	}
+	result.Output = output
 	result.Before = nil // no content of a no_log task goes into a snapshot
 	if len(result.Resources) > 0 {
 		kept := make([]types.ManagedResource, len(result.Resources))
@@ -3638,6 +3652,13 @@ func isUnreachableError(msg string) bool {
 		}
 	}
 	return false
+}
+
+// taskUnreachable tells a lost host from a task that ran and failed with such
+// words in its own output ("connection refused" of a curl).
+func taskUnreachable(msg string, target types.Host) bool {
+	return strings.Contains(strings.ToLower(msg), "failed to create ssh connection") ||
+		winrm.IsWinRM(target) && isUnreachableError(msg)
 }
 
 // hostsLeftAfterFacts takes the hosts whose facts could not be gathered

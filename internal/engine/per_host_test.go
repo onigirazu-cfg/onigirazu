@@ -709,7 +709,7 @@ func TestPlayCheckOverrideAndHiddenFailure(t *testing.T) {
 `})
 	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
 		assert.False(t, *a.Get(1).(*types.Task).CheckMode)
-	}).Return(types.TaskResult{Failed: true, Error: "connection refused", Output: map[string]any{"diff": "private"}}, nil)
+	}).Return(types.TaskResult{Failed: true, Error: "failed to create SSH connection: connection refused", Output: map[string]any{"diff": "private"}}, nil)
 	result, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
 	require.NoError(t, err)
 	require.True(t, result.Success)
@@ -740,4 +740,13 @@ func TestPlayIgnoresUnreachableFacts(t *testing.T) {
 			registry.AssertNotCalled(t, "ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		}
 	}
+}
+
+func TestTaskUnreachable(t *testing.T) {
+	linux := types.Host{Name: "example.com"}
+	require.False(t, taskUnreachable("curl: (7) Failed to connect to example.com: connection refused", linux))
+	require.True(t, taskUnreachable("failed to create SSH connection: no route to host", linux))
+	require.True(t, taskUnreachable("connection refused", types.Host{Vars: map[string]any{"ansible_connection": "winrm"}}))
+	hidden := censored(types.TaskResult{Module: "verify", Output: map[string]any{"passed": 2, "failed": 0, "checks": "x"}})
+	require.Equal(t, map[string]any{"censored": noLogMessage, "passed": 2, "failed": 0}, hidden.Output)
 }
