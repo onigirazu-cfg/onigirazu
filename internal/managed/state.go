@@ -51,8 +51,10 @@ type Record struct {
 	TaskName string                 `json:"task_name,omitempty"`
 	Origin   string                 `json:"origin"`
 	Before   map[string]interface{} `json:"before,omitempty"`
-	// Delegation or a change of connection can mean a different machine.
-	HadDelegation  bool      `json:"had_delegation,omitempty"`
+	// A former delegated claim can still refer to a shared resource.
+	HadDelegation bool `json:"had_delegation,omitempty"`
+	// Moved: claimed over another connection type, maybe on another machine.
+	Moved          bool      `json:"moved,omitempty"`
 	PreventDestroy bool      `json:"prevent_destroy,omitempty"`
 	FirstApplied   time.Time `json:"first_applied"`
 	LastApplied    time.Time `json:"last_applied"`
@@ -68,7 +70,7 @@ func (r *Record) Action() string {
 	switch {
 	// A delegated capture may describe another machine than r.Host:
 	// never undo it on r.Host.
-	case r.PreventDestroy, r.HadDelegation:
+	case r.PreventDestroy, r.HadDelegation, r.Moved:
 		return ActionForget
 	case r.Origin == OriginCreated:
 		return ActionDestroy
@@ -300,6 +302,7 @@ func (s *State) indexRecords() {
 				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
 			}
 			prev.HadDelegation = prev.HadDelegation || r.HadDelegation
+			prev.Moved = prev.Moved || r.Moved || prev.Connection != r.Connection
 			prev.PreventDestroy = prev.PreventDestroy || r.PreventDestroy
 			continue
 		}
@@ -494,7 +497,8 @@ func (s *State) claim(host string, c claim, now time.Time) {
 	if !slices.Contains(r.Tasks, c.key) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
-	r.HadDelegation = r.HadDelegation || c.delegated || r.Connection != c.connection
+	r.HadDelegation = r.HadDelegation || c.delegated
+	r.Moved = r.Moved || r.Connection != c.connection
 	r.Connection = c.connection
 	r.TaskName = c.task
 	r.LastApplied = now

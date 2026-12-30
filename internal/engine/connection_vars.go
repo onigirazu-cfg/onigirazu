@@ -30,7 +30,10 @@ func connectionTemplate(name string, value interface{}) bool {
 func (e *ExecutionEngine) ResolveUndoConnection(ctx context.Context, host types.Host, saved string) (types.Host, error) {
 	if saved != "" {
 		host.Vars = e.mergeVariables(host.Vars)
-		host.Vars["ansible_connection"], host.Vars["onigirazu_connection"] = saved, saved
+		host.Vars["ansible_connection"] = saved
+		if _, ok := host.Vars["onigirazu_connection"]; ok {
+			host.Vars["onigirazu_connection"] = saved
+		}
 	}
 	return e.resolveHostConnection(ctx, host, nil, "", true)
 }

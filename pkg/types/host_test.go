@@ -265,15 +265,12 @@ address: [invalid yaml structure`
 	}
 }
 
-func TestConnectionTypeAllowlist(t *testing.T) {
-	h := Host{Vars: map[string]any{"ansible_connection": "unexpected-value"}}
-	if h.ConnectionType() != "" {
-		t.Fatal("unknown connection could be saved")
-	}
-	for _, name := range []string{"ansible.builtin.local", "ansible.legacy.ssh", "community.docker.docker", "containers.podman.podman", "ansible.builtin.winrm"} {
-		h.Vars["onigirazu_connection"] = name
-		if h.ConnectionType() != name {
-			t.Errorf("lost %s", name)
+func TestConnectionTypeNames(t *testing.T) {
+	for name, want := range map[string]string{"": "", "secret-value": "ssh", "smart": "ssh", "ansible.legacy.ssh": "ssh",
+		"ansible.builtin.local": "local", "community.docker.docker": "docker", "containers.podman.podman": "podman", "ansible.builtin.winrm": "winrm"} {
+		h := Host{Vars: map[string]any{"ansible_connection": name}}
+		if got := h.ConnectionType(); got != want {
+			t.Errorf("%q: got %q, want %q", name, got, want)
 		}
 	}
 }

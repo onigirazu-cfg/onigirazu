@@ -467,7 +467,7 @@ func TestUndoConnection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "deploy", got.User)
 	require.Equal(t, "{{ missing }}", got.Vars["onigirazu_connection"])
-	require.Empty(t, got.ConnectionType())
+	require.Equal(t, "ssh", got.ConnectionType())
 	require.Equal(t, 22, got.Port)
 	h.Vars["ansible_password"] = "{{ missing.login }}"
 	_, err = e.ResolveUndoConnection(t.Context(), h, "local")

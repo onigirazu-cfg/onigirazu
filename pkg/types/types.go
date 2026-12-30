@@ -59,20 +59,27 @@ type Host struct {
 	BecomeMethod string            `yaml:"-" json:"-"`
 }
 
-// ConnectionType returns the explicit connection plugin, if any.
+// ConnectionType returns the short name of the explicit connection type, ""
+// if none is set. Another value connects over SSH; it is not returned as it
+// is, a wrong template could hold a secret.
 func (h Host) ConnectionType() string {
 	name, _ := h.Vars["onigirazu_connection"].(string)
 	if name == "" {
 		name, _ = h.Vars["ansible_connection"].(string)
 	}
 	switch name {
-	case "local", "ansible.builtin.local", "ansible.legacy.local",
-		"ssh", "ansible.builtin.ssh", "ansible.legacy.ssh",
-		"docker", "community.docker.docker", "podman", "containers.podman.podman",
-		"winrm", "ansible.builtin.winrm", "ansible.legacy.winrm":
-		return name
+	case "":
+		return ""
+	case "local", "ansible.builtin.local", "ansible.legacy.local":
+		return "local"
+	case "docker", "community.docker.docker":
+		return "docker"
+	case "podman", "containers.podman.podman":
+		return "podman"
+	case "winrm", "ansible.builtin.winrm", "ansible.legacy.winrm":
+		return "winrm"
 	}
-	return ""
+	return "ssh"
 }
 
 // UnmarshalYAML implements custom YAML unmarshaling for Host
