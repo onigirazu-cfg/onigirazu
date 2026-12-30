@@ -34,7 +34,8 @@ type MultiSourceLoader struct {
 	hostMap      map[string]*types.Host
 	groupMap     map[string]*types.Group
 	bareKept     map[groupMember]bool // hosts kept without settings
-	hostOrder    []string             // Track insertion order for last-occurrence-wins
+	joined       joinedHosts
+	hostOrder    []string // Track insertion order for last-occurrence-wins
 	loadingMutex sync.Mutex
 	trackSources bool
 	sources      InventorySources
@@ -106,6 +107,7 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	msl.groupMap = make(map[string]*types.Group)
 	msl.hostOrder = make([]string, 0)
 	msl.bareKept = make(map[groupMember]bool)
+	msl.joined = joinedHosts{hosts: make(map[string]*joinedHost)}
 	msl.groupVarsFiles = make(map[string]map[string]interface{})
 	msl.hostVarsFiles = make(map[string]map[string]interface{})
 
@@ -129,6 +131,7 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	}
 
 	msl.finishKept()
+	msl.finishJoined()
 
 	for _, dir := range msl.extraVarsDirs {
 		abs, err := filepath.Abs(dir)
@@ -525,6 +528,7 @@ func (msl *MultiSourceLoader) mergeInventorySource(inv *types.Inventory, source 
 			}
 		}
 	}
+	msl.joinHosts(inv, source)
 	msl.mergeInventory(inv)
 	if msl.trackSources && inv != nil {
 		for _, host := range inv.Hosts {

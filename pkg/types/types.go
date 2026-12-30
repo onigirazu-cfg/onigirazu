@@ -39,6 +39,9 @@ type Host struct {
 	AnsibleHost bool `yaml:"-" json:"-"`
 	// HostLine keeps the original names of literal INI connection settings.
 	HostLine map[string]interface{} `yaml:"-" json:"-"`
+	// PortInName: the port is only in the name of the host (web:2222), so it
+	// counts only when no earlier inventory source lists the host.
+	PortInName bool `yaml:"-" json:"-"`
 	// BecomePassword is given to sudo (ansible_become_password); never
 	// written anywhere
 	BecomePassword string `yaml:"-" json:"-"`

@@ -19,10 +19,12 @@ type InventorySources struct {
 	hostVariables map[reflect.Value]map[string]string
 	// hostLines has the last source with settings on the host's INI line.
 	hostLines map[string]string
+	// lineLabels has the source of each such setting of a host in several sources.
+	lineLabels map[string]map[string]string
 }
 
 func newInventorySources() InventorySources {
-	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string), hostLines: make(map[string]string)}
+	return InventorySources{Hosts: make(map[string]map[string]string), Groups: make(map[string]map[string]string), hostDefinitions: make(map[*types.Host]map[string]string), hostVariables: make(map[reflect.Value]map[string]string), hostLines: make(map[string]string), lineLabels: make(map[string]map[string]string)}
 }
 
 func (sources InventorySources) hostLabels(host *types.Host) map[string]string {
@@ -165,9 +167,13 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 					if rank < 0 {
 						continue
 					}
+					source := sources.lineLabels[hostName][alias]
+					if source == "" {
+						source = sources.hostLines[hostName]
+					}
 					for _, name := range ConnectionNames[setting][rank:] {
 						if labels[name] == "" {
-							labels[name] = sources.hostLines[hostName]
+							labels[name] = source
 						}
 					}
 				}
