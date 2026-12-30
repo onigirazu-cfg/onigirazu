@@ -11,6 +11,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/onigirazu-cfg/onigirazu/internal/rollback"
 	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/stretchr/testify/mock"
@@ -32,6 +33,7 @@ func TestConnectionType(t *testing.T) {
 			keyword                string
 		}{
 			{"inventory", map[string]any{"ansible_connection": kind}, nil, nil, other},
+			{"empty alias", map[string]any{"onigirazu_connection": "", "ansible_connection": kind}, nil, nil, other},
 			{"aliases", map[string]any{"onigirazu_connection": kind, "ansible_connection": "docker"}, nil, nil, ""},
 			{"extra", map[string]any{"onigirazu_connection": other, "ansible_connection": "winrm"}, nil, map[string]any{"ansible_connection": kind}, ""},
 			{"extra template", map[string]any{"ansible_connection": other}, nil, map[string]any{"onigirazu_connection": "{{ transport }}", "transport": kind}, ""},
@@ -87,9 +89,7 @@ func TestPlayConnectionAndDelegate(t *testing.T) {
 		require.Equal(t, name, targets[i].Name)
 		require.Equal(t, name != "web1", ssh.IsLocal(targets[i]))
 	}
-	restored, err := e.RestoreHost(t.Context(), "app")
-	require.NoError(t, err)
-	require.True(t, ssh.IsLocal(restored))
+	require.Equal(t, "web1", result.Hosts[0].Tasks[0].Target.Name)
 	delegate, err := e.delegateHost(t.Context(), "web1", map[string]any{"ansible_connection": "docker"})
 	require.NoError(t, err)
 	runtime, _, ok := ssh.Container(delegate)
@@ -361,5 +361,96 @@ func TestConnectionControllerChain(t *testing.T) {
 			want = "{{ inventory_user }}"
 		}
 		require.Equal(t, want, got.User)
+	}
+}
+
+func TestRunRollbackTargets(t *testing.T) {
+	e, config, _, _, registry, _ := createTestEngine()
+	config.On("GetDryRun").Return(false)
+	e.templateEngine = template.NewEngine()
+	e.SetSafeApply(SafeApply{Scope: "run", AutoRollback: true})
+	var targets []string
+	e.SetRestorer(func(_ context.Context, changes []types.TaskResult) rollback.RestoreReport {
+		for _, change := range changes {
+			targets = append(targets, change.Target.ConnectionType())
+		}
+		return rollback.RestoreReport{}
+	})
+	hosts := []types.Host{{Name: "app", Address: "192.0.2.10"}}
+	call := func(r types.TaskResult) *mock.Call {
+		return registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(r, nil).Once()
+	}
+	for _, kind := range []string{"local", "ssh"} {
+		play := &types.Play{Connection: kind, Tasks: []types.Task{{Name: "write", Module: "copy"}}}
+		call(types.TaskResult{Changed: true, Success: true})
+		if kind == "ssh" {
+			play.HealthCheck = []types.Task{{Module: "command"}}
+			call(types.TaskResult{Failed: true, Error: "down"})
+			call(types.TaskResult{Success: true}).Run(func(a mock.Arguments) { targets = append(targets, a.Get(2).(types.Host).ConnectionType()) })
+		}
+		_, err := e.executeRollout(t.Context(), play, hosts, []int{1}, false)
+		if kind == "local" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrRolledBack)
+		}
+	}
+	require.Equal(t, []string{"local", "ssh", "ssh"}, targets)
+}
+
+func TestUnresolvedAfterRollback(t *testing.T) {
+	e, config, _, _, registry, _ := createTestEngine()
+	config.On("GetDryRun").Return(false)
+	e.templateEngine = template.NewEngine()
+	e.SetRestorer(func(context.Context, []types.TaskResult) rollback.RestoreReport { return rollback.RestoreReport{} })
+	hosts := []types.Host{{Name: "app", Address: "192.0.2.10"}, {Name: "bad", Vars: map[string]any{"ansible_port": "bad"}}}
+	_, err := e.executePlayOn(t.Context(), &types.Play{Vars: map[string]any{"previous": "old"}}, hosts[:1])
+	require.NoError(t, err)
+	var checked []string
+	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+		checked = append(checked, a.Get(2).(types.Host).Name)
+		require.NotContains(t, a.Get(3), "previous")
+	}).Return(types.TaskResult{Success: true}, nil)
+	play := &types.Play{AnyErrorsFatal: true, HealthCheck: []types.Task{{Module: "command"}}}
+	_, err = e.executeRollout(t.Context(), play, hosts, []int{2}, false)
+	require.ErrorIs(t, err, ErrRolledBack)
+	require.Equal(t, []string{"app"}, checked)
+	require.False(t, *e.RolloutReports()[0].HealthyAfterRollback)
+}
+
+func TestHandlerLoopTargets(t *testing.T) {
+	e, hosts := roleTestEngine(t)
+	handler := types.Task{Name: "check", Module: "debug", Args: map[string]any{"msg": "ok"}, DelegateTo: "{{ item }}", Loop: &types.Loop{Expr: "targets"}}
+	e.startPlayHandlers(hosts[:1], []types.Task{handler}, map[string]any{"targets": []any{"localhost", "u26"}})
+	e.notifyHandlers([]string{handler.Name}, hosts[0].Name)
+	result := &types.PlayResult{Success: true}
+	require.NoError(t, e.flushHandlers(t.Context(), hosts[:1], result))
+	tasks := result.Hosts[0].Tasks
+	require.Len(t, tasks, 2)
+	require.Equal(t, "localhost", tasks[0].Target.Name)
+	require.Equal(t, "u26", tasks[1].Target.Name)
+}
+
+func TestWinRMPlayPort(t *testing.T) {
+	vars := map[string]any{"ansible_connection": "winrm"}
+	for _, tt := range []struct {
+		extra, play    map[string]any
+		keyword        string
+		original, want int
+	}{
+		{vars, nil, "", 0, 5986}, {nil, vars, "", 0, 5986}, {nil, nil, "winrm", 0, 5986},
+		{nil, nil, "winrm", 22, 22}, {map[string]any{"ansible_port": 5985}, nil, "winrm", 0, 5985},
+	} {
+		e := adhocEngine(template.NewEngine(), nil, tt.extra)
+		h, err := e.resolvePlayConnection(t.Context(), types.Host{Name: "app", Port: 22, User: "admin", Password: "example", Vars: map[string]any{"_original_port": tt.original}}, tt.play, tt.keyword)
+		require.NoError(t, err)
+		settings, err := winrm.SettingsFor(h)
+		require.NoError(t, err)
+		require.Equal(t, tt.want, settings.Port)
+		require.Equal(t, tt.want, h.Port)
+	}
+	for _, kind := range []string{"local", "ansible.builtin.local", "ssh"} {
+		h := types.Host{Address: "192.0.2.10", Vars: map[string]any{"ansible_connection": kind, "ansible_shell_type": "powershell"}}
+		require.Equal(t, kind == "ssh", winrm.IsWindowsSSH(h))
 	}
 }

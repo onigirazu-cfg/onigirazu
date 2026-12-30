@@ -430,6 +430,12 @@ fails to render fails that host with `connection variables: ...`. With `delegate
 delegate's own connection variables are used, rendered when the delegated task runs.
 The play keyword `connection:` accepts a string or template and supplies the type for
 the play's own hosts only when no variable sets it.
+An empty `onigirazu_connection` falls through to `ansible_connection`.
+When a play gathers facts again, a change of connection type or address bypasses the cache.
+Automatic rollback uses the resolved host of each change, including delegated tasks.
+Run snapshots save the target name and connection type. Managed state also saves the
+connection type for orphan cleanup. Both use the current inventory for credentials.
+
 On a task, neither `connection` nor `ansible_connection` sets the connection type.
 A play's own hosts are resolved once at play start, so task `vars:` and `set_fact` within
 that play do not change their connection. A template may use other templated variables

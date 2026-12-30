@@ -491,7 +491,14 @@ Examples:
 			executionEngine.SetSafeApply(engine.SafeApply{Canary: canary, CanaryPause: canaryPause,
 				AutoRollback: autoRollback, Scope: rollbackScope})
 			restorer := rollback.NewRollbackExecutor(nil, moduleRegistry, log).WithHosts(func(name string) (types.Host, error) {
-				return executionEngine.RestoreHost(ctx, name)
+				hosts, err := inventoryManager.GetHosts(name)
+				if err != nil {
+					return types.Host{}, err
+				}
+				if len(hosts) == 0 {
+					return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
+				}
+				return executionEngine.ResolveInventoryConnection(ctx, hosts[0])
 			})
 			executionEngine.SetRestorer(restorer.RestoreResults)
 
@@ -1439,7 +1446,7 @@ func saveRunSnapshot(homeDir, playbookPath string, result *types.PlaybookResult,
 					snapshotMgr.AddResourceSnapshot(snapshot, r)
 				} else {
 					snapshotMgr.AddResourceSnapshot(snapshot, rollback.ResourceSnapshot{
-						Type: task.Module, Host: host.Host, Module: task.Module, TaskName: task.TaskName,
+						Type: task.Module, Host: r.Host, Connection: r.Connection, Module: task.Module, TaskName: task.TaskName,
 						Action: "modified", State: map[string]interface{}{"reason": "the module keeps no previous state"},
 					})
 				}

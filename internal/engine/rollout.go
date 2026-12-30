@@ -139,20 +139,16 @@ func (e *ExecutionEngine) runHealthChecks(ctx context.Context, checks []types.Ta
 	return names
 }
 
-// RestoreHost uses the connection frozen for the rollout. Orphan cleanup
-// runs outside the playbook and uses the inventory and extra variables.
-func (e *ExecutionEngine) RestoreHost(ctx context.Context, name string) (types.Host, error) {
-	if h, ok := e.rolloutHosts[name]; ok {
-		return h, nil
-	}
-	hosts, err := e.inventoryMgr.GetHosts(name)
-	if err != nil {
-		return types.Host{}, err
-	}
-	if len(hosts) == 0 {
-		return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
-	}
-	return e.resolveConnection(ctx, hosts[0], nil)
+type batchHealth struct {
+	hosts                 []types.Host
+	vars                  map[string]any
+	unresolved, unhealthy []string
+}
+
+func (e *ExecutionEngine) recheck(ctx context.Context, play *types.Play, health *batchHealth, result *types.PlayResult) []string {
+	defer e.enterPlay(play)()
+	bad := e.runHealthChecks(ctx, play.HealthCheck, health.hosts, health.vars, result)
+	return append(bad, health.unresolved...)
 }
 
 // executeRollout runs a play batch by batch; after each batch its health is
@@ -180,8 +176,8 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		}
 		e.notifyBatch("start", report)
 
-		e.rolloutUnhealthy = nil
-		batchResult, err := e.executePlayOn(ctx, play, batch)
+		var health batchHealth
+		batchResult, err := e.executeBatch(ctx, play, batch, &health)
 		if batchResult != nil {
 			result.Hosts = append(result.Hosts, batchResult.Hosts...)
 			result.Tasks = append(result.Tasks, batchResult.Tasks...)
@@ -192,19 +188,13 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 			return result, err
 		}
 
-		unhealthy := e.batchUnhealthy(batch)
-		if e.rolloutHosts == nil || e.safe.Scope != "run" {
-			e.rolloutHosts = make(map[string]types.Host, len(e.rolloutBatch))
-		}
-		for _, h := range e.rolloutBatch {
-			e.rolloutHosts[h.Name] = h
-		}
+		unhealthy := e.batchUnhealthy(batch, health.unhealthy)
 		reason := ""
 		switch {
 		case err != nil:
 			reason = err.Error()
 			unhealthy = report.Hosts
-		case len(unhealthy) > 0 && len(e.rolloutUnhealthy) > 0:
+		case len(unhealthy) > 0 && len(health.unhealthy) > 0:
 			reason = "health checks failed"
 		case len(unhealthy) > 0:
 			reason = "tasks failed"
@@ -219,9 +209,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 				finish()
 				return result, werr
 			}
-			leave := e.enterPlay(play)
-			again := e.runHealthChecks(ctx, play.HealthCheck, e.rolloutBatch, e.rolloutVars, result)
-			leave()
+			again := e.recheck(ctx, play, &health, result)
 			if len(again) > 0 {
 				unhealthy, reason = again, "health checks failed after the canary pause"
 			}
@@ -259,7 +247,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 				undo = append(append([]types.TaskResult{}, e.rolloutApplied...), batchChanges...)
 			}
 			e.notifyBatch("rolling_back", report)
-			e.rollbackBatch(ctx, play, e.rolloutBatch, undo, result, &report)
+			e.rollbackBatch(ctx, play, &health, undo, result, &report)
 			e.rolloutReports = append(e.rolloutReports, report)
 			e.notifyBatch("rolled_back", report)
 			finish()
@@ -276,9 +264,9 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 }
 
 // batchUnhealthy are the batch's hosts that failed a task or a health check
-func (e *ExecutionEngine) batchUnhealthy(batch []types.Host) []string {
+func (e *ExecutionEngine) batchUnhealthy(batch []types.Host, unhealthy []string) []string {
 	bad := map[string]bool{}
-	for _, name := range e.rolloutUnhealthy {
+	for _, name := range unhealthy {
 		bad[name] = true
 	}
 	e.mutex.RLock()
@@ -305,7 +293,7 @@ func changesOf(r *types.PlayResult) []types.TaskResult {
 	for _, h := range r.Hosts {
 		for _, t := range h.Tasks {
 			if t.Changed && !t.Failed {
-				if t.Host == "" {
+				if t.Host == "" || t.Target != nil {
 					t.Host = h.Host
 				}
 				out = append(out, t)
@@ -317,7 +305,7 @@ func changesOf(r *types.PlayResult) []types.TaskResult {
 
 // rollbackBatch undoes the changes, marks them rolled back in the result,
 // and checks the batch's health again
-func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, batch []types.Host,
+func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, health *batchHealth,
 	undo []types.TaskResult, result *types.PlayResult, report *types.BatchReport) {
 	if e.restorer == nil {
 		report.RollbackErrors = []string{"no rollback available in this run"}
@@ -348,9 +336,7 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, b
 		e.failedHosts = nil
 		e.hostsVersion++
 		e.mutex.Unlock()
-		leave := e.enterPlay(play)
-		bad := e.runHealthChecks(rctx, play.HealthCheck, batch, e.rolloutVars, result)
-		leave()
+		bad := e.recheck(rctx, play, health, result)
 		e.mutex.Lock()
 		e.failedHosts = failed
 		e.hostsVersion++

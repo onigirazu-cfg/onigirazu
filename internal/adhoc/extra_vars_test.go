@@ -35,7 +35,8 @@ func TestExtraVarsSetTheConnection(t *testing.T) {
 	require.NoError(t, got.Error)
 	require.Equal(t, "app", got.Host.User)
 
-	require.Equal(t, "local", run("web", nil).Host.Vars["ansible_connection"])
+	require.Equal(t, "local", got.Host.Vars["ansible_connection"])
+	require.Equal(t, "{{ transport }}", run("web", nil).Host.Vars["ansible_connection"])
 	require.Equal(t, "flag", run("web", nil).Host.User) // nothing stays from the runs before
 	require.Equal(t, "/keys/app", run("web", nil).Host.KeyFile)
 

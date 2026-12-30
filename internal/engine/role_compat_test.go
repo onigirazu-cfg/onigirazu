@@ -381,3 +381,40 @@ func TestNestedDependencyEnvironment(t *testing.T) {
 		require.Equal(t, map[string]string{"GRAND": "g", "MIDDLE": "m", "LEAF": "l"}, e.hostVariables(&h, nil)["received"])
 	}
 }
+
+type cachedProbe struct {
+	*facts.Gatherer
+	cached *cache.SystemFacts
+	calls  int
+}
+
+func (p *cachedProbe) GatherFacts(ctx context.Context, h types.Host) (*cache.SystemFacts, error) {
+	if p.cached == nil {
+		return p.Regather(ctx, h, "")
+	}
+	return p.cached, nil
+}
+
+func (p *cachedProbe) Regather(_ context.Context, h types.Host, _ string) (*cache.SystemFacts, error) {
+	p.calls++
+	p.cached = &cache.SystemFacts{Hostname: h.ConnectionType() + h.Address}
+	return p.cached, nil
+}
+
+func TestFactsAcrossPlays(t *testing.T) {
+	e, hosts := roleTestEngine(t)
+	p := &cachedProbe{Gatherer: facts.NewGatherer()}
+	e.factsGatherer = p
+	for _, tt := range []struct {
+		kind, address string
+		calls         int
+	}{
+		{"local", "192.0.2.10", 1}, {"ssh", "192.0.2.10", 2}, {"ssh", "192.0.2.10", 2}, {"ssh", "192.0.2.11", 3},
+	} {
+		play := &types.Play{Connection: tt.kind, GatherFacts: true, Vars: map[string]any{"ansible_host": tt.address}}
+		_, err := e.executePlayOn(t.Context(), play, hosts[:1])
+		require.NoError(t, err)
+		require.Equal(t, tt.calls, p.calls)
+		require.Equal(t, tt.kind+tt.address, e.hostVariables(&hosts[0], nil)["ansible_nodename"])
+	}
+}

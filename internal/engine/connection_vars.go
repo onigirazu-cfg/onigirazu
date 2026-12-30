@@ -12,6 +12,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -23,6 +24,11 @@ func connectionTemplate(name string, value interface{}) bool {
 		return strings.Contains(s, "{{") || strings.Contains(s, "{%")
 	}
 	return hasTemplate(value)
+}
+
+// ResolveInventoryConnection applies the run's overrides outside a play.
+func (e *ExecutionEngine) ResolveInventoryConnection(ctx context.Context, host types.Host) (types.Host, error) {
+	return e.resolveConnection(ctx, host, nil)
 }
 
 // resolveConnection freezes a host's connection settings before the play connects.
@@ -75,7 +81,11 @@ func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.
 	connection := "local"
 	if !host.ImplicitLocalhost {
 		var err error
-		connection, _, _, err = resolve(false, "onigirazu_connection", "ansible_connection")
+		var alias string
+		connection, alias, _, err = resolve(false, "onigirazu_connection", "ansible_connection")
+		if err == nil && alias == "onigirazu_connection" && connection == "" {
+			connection, _, _, err = resolve(false, "ansible_connection")
+		}
 		if err != nil {
 			return host, err
 		}
@@ -136,6 +146,8 @@ func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.
 			return host, fmt.Errorf("host %s: %s %q is not a port", host.Name, name, value)
 		}
 		host.Port = port
+	} else {
+		winrm.ApplyDefaultPort(&host)
 	}
 	var args []string
 	argsPresent := false

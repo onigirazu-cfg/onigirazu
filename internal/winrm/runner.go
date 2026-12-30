@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -26,7 +27,7 @@ func IsWindowsSSH(host types.Host) bool {
 	for _, key := range []string{"onigirazu_shell_type", "ansible_shell_type"} {
 		switch strings.ToLower(strings.TrimSpace(fmt.Sprint(host.Vars[key]))) {
 		case "powershell", "cmd":
-			return true
+			return !ssh.IsLocal(host)
 		}
 	}
 	return false

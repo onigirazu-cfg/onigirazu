@@ -20,9 +20,10 @@ import (
 func (e *ExecutionEngine) runSetup(ctx context.Context, task *types.Task, host, target *types.Host,
 	args map[string]interface{}, playResult *types.PlayResult) error {
 	start := time.Now()
-	result := types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module,
+	result := types.TaskResult{TaskName: task.Name, Host: host.Name, Target: target, Module: task.Module,
 		Success: true, Timestamp: start, Output: map[string]interface{}{}}
 	factPath, _ := args["fact_path"].(string)
+	e.factSourceChanged(*target)
 	sf, err := e.factsGatherer.Regather(ctx, *target, factPath)
 	if err != nil {
 		result.Success, result.Failed = false, true
@@ -79,6 +80,21 @@ func filterFacts(facts map[string]interface{}, patterns []string) map[string]int
 		}
 	}
 	return out
+}
+
+type factSource struct{ connection, address string }
+
+// The facts cache is keyed by name, even when a play changes the target.
+func (e *ExecutionEngine) factSourceChanged(h types.Host) bool {
+	e.factsMu.Lock()
+	defer e.factsMu.Unlock()
+	if e.factSources == nil {
+		e.factSources = make(map[string]factSource)
+	}
+	source := factSource{h.ConnectionType(), h.Address}
+	old, known := e.factSources[h.Name]
+	e.factSources[h.Name] = source
+	return known && old != source
 }
 
 type factGatherer interface {

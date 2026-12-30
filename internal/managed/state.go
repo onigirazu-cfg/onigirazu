@@ -41,9 +41,10 @@ const (
 
 // Record is one resource on one host
 type Record struct {
-	Host string `json:"host"`
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	Host       string `json:"host"`
+	Connection string `json:"connection,omitempty"`
+	Type       string `json:"type"`
+	ID         string `json:"id"`
 	// Tasks are the keys of the tasks that claim it; none: an orphan
 	Tasks []string `json:"tasks"`
 	// TaskName is the name of the task that claimed it last
@@ -435,9 +436,10 @@ func keepClaim(key string, r *Record, hr *hostRun, scopes Scopes) bool {
 }
 
 type claim struct {
-	delegated bool
-	key, task string
-	res       types.ManagedResource
+	connection string
+	delegated  bool
+	key, task  string
+	res        types.ManagedResource
 }
 
 type hostRun struct {
@@ -462,6 +464,10 @@ func (hr *hostRun) add(t types.TaskResult) {
 	if hr.declared[t.TaskKey] == nil {
 		hr.declared[t.TaskKey] = map[string]bool{}
 	}
+	connection := ""
+	if t.Target != nil {
+		connection = t.Target.ConnectionType()
+	}
 	for _, res := range t.Resources {
 		if res.Absent {
 			hr.absent = append(hr.absent, res)
@@ -469,7 +475,7 @@ func (hr *hostRun) add(t types.TaskResult) {
 		}
 		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
 		hr.claimed[recordKey("", res.Type, res.ID)] = true
-		hr.claims = append(hr.claims, claim{delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
+		hr.claims = append(hr.claims, claim{connection: connection, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
 	}
 }
 
@@ -489,6 +495,7 @@ func (s *State) claim(host string, c claim, now time.Time) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
 	r.HadDelegation = r.HadDelegation || c.delegated
+	r.Connection = c.connection
 	r.TaskName = c.task
 	r.LastApplied = now
 	r.PreventDestroy = c.res.PreventDestroy
@@ -574,5 +581,5 @@ func UndoResult(r *Record) types.TaskResult {
 		// a directory onigirazu made may hold data someone else put there
 		before["_keep_nonempty_dir"] = true
 	}
-	return types.TaskResult{Host: r.Host, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
+	return types.TaskResult{Host: r.Host, Connection: r.Connection, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
 }

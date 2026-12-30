@@ -59,6 +59,15 @@ type Host struct {
 	BecomeMethod string            `yaml:"-" json:"-"`
 }
 
+// ConnectionType returns the explicit connection plugin, if any.
+func (h Host) ConnectionType() string {
+	if name, _ := h.Vars["onigirazu_connection"].(string); name != "" {
+		return name
+	}
+	name, _ := h.Vars["ansible_connection"].(string)
+	return name
+}
+
 // UnmarshalYAML implements custom YAML unmarshaling for Host
 // This allows capturing both standard fields and Onigirazu-style variables (onigirazu_host, onigirazu_user, etc.)
 func (h *Host) UnmarshalYAML(unmarshal func(interface{}) error) error {
@@ -956,6 +965,9 @@ func (pb *Playbook) UnmarshalYAML(unmarshal func(interface{}) error) error {
 
 // TaskResult represents the result of task execution
 type TaskResult struct {
+	// Target holds credentials. Only the name and connection type may be saved.
+	Target     *Host  `json:"-" yaml:"-"`
+	Connection string `json:"-" yaml:"-"` // saved type for orphan cleanup
 	// Before is what a file module found before changing it (for rollback);
 	// kept out of every output
 	Before   map[string]interface{} `json:"-" yaml:"-"`

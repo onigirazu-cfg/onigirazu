@@ -2,10 +2,14 @@ package rollback
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/managed"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -36,4 +40,44 @@ func TestRestoreResults(t *testing.T) {
 	assert.Equal(t, []string{"copy web1 /etc/b", "copy web1 /etc/a"}, calls) // newest first
 	assert.Equal(t, []string{"web1: restart (command)"}, rep.Irreversible)
 	assert.Empty(t, rep.Failed)
+}
+
+func TestRestoreTarget(t *testing.T) {
+	dir := t.TempDir()
+	sm := NewSnapshotManager(dir)
+	registry := newMockModuleRegistry()
+	var got []string
+	registry.RegisterModule("copy", &mockModule{name: "copy", executeFunc: func(_ context.Context, h types.Host, _ map[string]any) (types.TaskResult, error) {
+		got = append(got, h.Name, h.ConnectionType(), h.Address)
+		return types.TaskResult{Success: true}, nil
+	}})
+	vars := map[string]any{"onigirazu_connection": "ssh"}
+	ex := NewRollbackExecutor(sm, registry, &mockLogger{}).WithHosts(func(name string) (types.Host, error) {
+		return types.Host{Name: name, Vars: vars, Address: "192.0.2.11"}, nil
+	})
+	task := types.TaskResult{Host: "app", Module: "copy", Changed: true, Delegate: "delegate",
+		Target: &types.Host{Name: "delegate", Address: "192.0.2.10", Password: "private-value", Vars: map[string]any{"ansible_connection": "local"}},
+		Before: map[string]any{"kind": "file", "path": "/a", "content": "old"}}
+	require.Equal(t, 1, ex.RestoreResults(t.Context(), []types.TaskResult{task}).Undone)
+	ok, err := ex.Undo(t.Context(), task)
+	require.NoError(t, err)
+	require.True(t, ok)
+	snap, err := sm.CreateSnapshot("play", "")
+	require.NoError(t, err)
+	r, ok := ResourceFromResult(task, task.Host, 1)
+	require.True(t, ok)
+	sm.AddResourceSnapshot(snap, r)
+	require.NoError(t, sm.SaveSnapshot(snap))
+	data, err := os.ReadFile(filepath.Join(dir, "snapshot_"+snap.ID+".json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private-value")
+	require.NotContains(t, string(data), "192.0.2.10")
+	result, err := ex.Rollback(t.Context(), snap.ID)
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	ok, err = ex.Undo(t.Context(), managed.UndoResult(&managed.Record{Host: "app", Connection: "local", Type: "file", Before: task.Before}))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, []string{"delegate", "local", "192.0.2.10", "delegate", "local", "192.0.2.10", "delegate", "local", "192.0.2.11", "app", "local", "192.0.2.11"}, got)
+	require.Equal(t, map[string]any{"onigirazu_connection": "ssh"}, vars)
 }

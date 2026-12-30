@@ -196,3 +196,16 @@ func TestPathManagedStateDir(t *testing.T) {
 		t.Errorf("Path = %s", got)
 	}
 }
+
+func TestOrphanConnection(t *testing.T) {
+	st := &State{}
+	write := task("p/a", fileRes("/a", "absent"))
+	for _, kind := range []string{"ssh", "local"} {
+		write.Target = &types.Host{Name: "h", Vars: map[string]any{"ansible_connection": kind}}
+		require.Empty(t, st.Update(run(true, []string{"p/a"}, nil, write)))
+		require.Len(t, st.Resources, 1)
+	}
+	orphans := st.Update(run(true, nil, nil))
+	require.Len(t, orphans, 1)
+	require.Equal(t, "local", UndoResult(orphans[0]).Connection)
+}

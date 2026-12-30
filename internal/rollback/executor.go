@@ -3,10 +3,12 @@ package rollback
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -103,7 +105,7 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 
 		re.logger.Info("Rolling back: %s on %s", resource.Identifier, resource.Host)
 
-		if err := re.executeRollbackOperation(ctx, &resource); err != nil {
+		if err := re.executeRollbackOperation(ctx, &resource, nil); err != nil {
 			re.logger.Error("Failed to rollback resource %s: %v", resource.Identifier, err)
 			result.ResourcesFailed++
 			result.FailedResources = append(result.FailedResources,
@@ -131,7 +133,7 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 }
 
 // executeRollbackOperation executes a single rollback operation
-func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resource *ResourceSnapshot) error {
+func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resource *ResourceSnapshot, target *types.Host) error {
 	// Get the module
 	module, err := re.moduleRegistry.Get(resource.RollbackOp.Module)
 	if err != nil {
@@ -139,11 +141,20 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 	}
 
 	host := types.Host{Name: resource.Host}
-	if re.hosts != nil {
+	if target != nil {
+		host = *target
+	} else if re.hosts != nil {
 		var err error
 		if host, err = re.hosts(resource.Host); err != nil {
 			return fmt.Errorf("host %s: %w", resource.Host, err)
 		}
+	}
+	if target == nil && resource.Connection != "" {
+		vars := map[string]any{}
+		maps.Copy(vars, host.Vars)
+		vars["onigirazu_connection"], vars["ansible_connection"] = resource.Connection, resource.Connection
+		host.Vars = vars
+		winrm.ApplyDefaultPort(&host)
 	}
 	// the escalation the task had, for modules that take it from the host
 	if become, _ := resource.RollbackOp.Args["_become"].(bool); become {
@@ -197,7 +208,7 @@ func (re *RollbackExecutor) Undo(ctx context.Context, t types.TaskResult) (ok bo
 	if !found || !res.Reversible || res.RollbackOp == nil {
 		return false, nil
 	}
-	return true, re.executeRollbackOperation(ctx, &res)
+	return true, re.executeRollbackOperation(ctx, &res, t.Target)
 }
 
 // DryRunRollback performs a dry-run of a rollback operation
