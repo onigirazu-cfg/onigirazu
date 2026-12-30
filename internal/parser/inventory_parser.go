@@ -913,8 +913,13 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 		// later files into it, and they have to reach every group.
 		joined := p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
 		used := iniNamePort(host.lines[0])
-		if _, set := joined.HostLine["ansible_port"]; set {
-			used = joined.Port
+		for _, alias := range types.ConnectionNames["ansible_port"] {
+			if value, set := joined.HostLine[alias]; set {
+				if used = joined.Port; isTemplate(fmt.Sprint(value)) {
+					used = -1 // known only later
+				}
+				break
+			}
 		}
 		for _, line := range host.lines[1:] {
 			if port := iniNamePort(line); port != 0 && port != used {

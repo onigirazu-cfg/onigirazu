@@ -26,6 +26,8 @@ func TestIniPortOfRepeatedHost(t *testing.T) {
 		{"[a]\nweb\n[b]\nweb:22\n", 22, true},
 		{"[a]\nweb ansible_port=23\n[b]\nweb:23\n", 23, false},
 		{"[a]\nweb:23\n[b]\n\"web:2222\"\n", 23, true},
+		{"[a]\nweb ansible_ssh_port=2222\n[b]\nweb:2222\n", 2222, false},
+		{"[a]\nweb ansible_port='{{ p }}' p=2222\n[b]\nweb:22\n", 22, true},
 		{"[a]\n[2001:db8::1]:23\n[b]\nops@[2001:db8::1]:2222\n", 23, true},
 	} {
 		log := &iniWarningLog{}
