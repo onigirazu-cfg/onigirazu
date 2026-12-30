@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -518,7 +519,7 @@ func (sv *SecurityValidator) isValidHostname(hostname string) bool {
 }
 
 func (sv *SecurityValidator) validateKeyFile(keyFile string) error {
-	info, err := os.Stat(keyFile)
+	info, err := os.Stat(ssh.ExpandHome(keyFile))
 	if err != nil {
 		return fmt.Errorf("key file not found: %v", err)
 	}

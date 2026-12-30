@@ -128,7 +128,7 @@ func newClient(host types.Host, hostKeyManager *HostKeyManager, lg Logger, dial 
 	var auth []ssh.AuthMethod
 
 	// Try key-based authentication first
-	keyFile := host.KeyFile
+	keyFile := ExpandHome(host.KeyFile)
 	useDefaultKey := false
 	if keyFile == "" {
 		keyFile = getDefaultSSHKey()
@@ -566,7 +566,7 @@ func withCertificate(signer ssh.Signer, keyFile string, host types.Host) (ssh.Si
 	certFile := ""
 	for _, key := range []string{"onigirazu_ssh_certificate_file", "ansible_ssh_certificate_file"} {
 		if v, ok := host.Vars[key].(string); ok && v != "" {
-			certFile = expandHome(v)
+			certFile = ExpandHome(v)
 		}
 	}
 	explicit := certFile != ""
@@ -663,7 +663,7 @@ func applySSHConfig(host *types.Host, get func(alias, key string) string) {
 	}
 	if host.KeyFile == "" && host.Password == "" {
 		if v := get(alias, "IdentityFile"); v != "" && v != "~/.ssh/identity" {
-			if p := expandHome(v); fileExists(p) {
+			if p := ExpandHome(v); fileExists(p) {
 				host.KeyFile = p
 			}
 		}
