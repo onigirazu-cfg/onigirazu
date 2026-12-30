@@ -38,9 +38,12 @@ A single host on the command line needs a trailing comma, as in Ansible:
 
 ## `no valid hosts found in Ansible inventory`
 
-An Ansible-format YAML file needs its hosts inside the `all:` tree (under
-`all.hosts` or in any group below `all.children`). Top-level keys other than `all`
-are ignored.
+No file of the run has a host. Hosts can appear under `all:`, in groups
+under `children:`, or in top-level groups alongside `all:` or without it.
+
+A file that defines groups but no hosts produces a warning. Include another
+inventory source with hosts in the same run. A file with only `all:` and no
+hosts still fails on its own, even when other sources have hosts.
 
 ## Host key verification fails
 

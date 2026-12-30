@@ -23,14 +23,14 @@ page describes the code path.
 `parseIniInventory`. Any other file goes to `autoDetectAndParse`: executable script,
 plain host list, then JSON, YAML, TOML, INI, and a plain list as the last resort.
 
-`parseYamlInventory` uses `isAnsibleYaml`: a top-level `all:` key, or `ansible_*` keys in
-top-level `hosts`, selects the Ansible format; otherwise the YAML is read as Onigirazu's own
+`parseYamlInventory` uses `isAnsibleYaml`: a top-level `all:` key, top-level groups, or
+`ansible_*` keys in top-level `hosts` select the Ansible format. Other files use the native
 format (`hosts:` list, `groups:` map). JSON output of an Ansible inventory script (with
 `_meta.hostvars` or group objects) is converted to the same tree as Ansible YAML.
 
 ## Ansible YAML
 
-`parseAnsibleTree` walks `all` recursively (`ansibleWalk.group`): hosts may appear in any
+`ansibleWalk` reads top-level groups alongside `all` or without it. Hosts may appear in any
 group, `children` may be a map of groups or a list of names, and a host listed in several
 groups gets its settings merged and is parsed once. `all` is kept as a group only when it
 has `vars`.
@@ -51,10 +51,10 @@ Any other key goes to `Vars` with a leading `ansible_` removed (`ansible_foo` be
 `foo`). Group `vars` stay on the group; `inventory.Manager` applies connection variables
 from groups to hosts that do not set their own.
 
-The parser fails with `no valid hosts found in Ansible inventory` when no host is
-defined. An inventory whose hosts are all directly under `all` and that has no `all: vars`
-ends up with no group and is rejected by validation (`inventory must contain at least one
-group`).
+The parser warns when an Ansible YAML file defines groups besides `all` but no
+hosts. The loader reports `no valid hosts found in Ansible inventory` if the
+combined inventory has no hosts. The manager applies the same check when it
+loads a single file directly. A file with only `all` and no hosts fails at parse time.
 
 ## Tests
 
