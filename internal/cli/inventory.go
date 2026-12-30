@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -19,7 +18,6 @@ import (
 )
 
 var (
-	inventoryFile    string
 	inventoryHost    string
 	inventoryGroup   string
 	inventoryList    bool
@@ -36,7 +34,6 @@ var inventoryCmd = &cobra.Command{
 }
 
 func init() {
-	inventoryCmd.Flags().StringVarP(&inventoryFile, "inventory", "i", "", "Path to inventory file")
 	inventoryCmd.Flags().StringVar(&inventoryHost, "host", "", "Show groups for a specific host")
 	inventoryCmd.Flags().StringVar(&inventoryGroup, "group", "", "Show hierarchy for a specific group")
 	inventoryCmd.Flags().BoolVar(&inventoryList, "list", false, "List all hosts and groups")
@@ -50,22 +47,10 @@ func runInventory(cmd *cobra.Command, args []string) error {
 	// the output may be parsed: messages go to stderr
 	log := logger.NewWithWriter(false, os.Stderr)
 
-	// Initialize parser and cache
-	invParser := parser.NewInventoryParser(log)
 	cacheManager := cache.NewManager(0)
-
-	// Find inventory file if not specified: ANSIBLE_INVENTORY, as Ansible
-	if inventoryFile == "" {
-		if env := strings.TrimSpace(strings.Split(os.Getenv("ANSIBLE_INVENTORY"), ",")[0]); env != "" {
-			inventoryFile = env
-		}
-	}
-	if inventoryFile == "" {
-		var err error
-		inventoryFile, err = invParser.FindInventoryFile(".")
-		if err != nil {
-			return fmt.Errorf("failed to find inventory file: %w", err)
-		}
+	sources, err := inventorySourcesHere(log)
+	if err != nil {
+		return err
 	}
 
 	// Create inventory manager
@@ -86,7 +71,7 @@ func runInventory(cmd *cobra.Command, args []string) error {
 
 	// Load inventory as apply does: group_vars/host_vars next to it too
 	merged, err := inventory.NewMultiSourceLoader(playbookParser, log, cacheManager, 0).
-		LoadFromMultipleSources(ctx, []string{inventoryFile})
+		LoadFromMultipleSources(ctx, sources)
 	if err != nil {
 		return fmt.Errorf("failed to load inventory: %w", err)
 	}

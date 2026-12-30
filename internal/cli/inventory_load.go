@@ -34,6 +34,19 @@ func inventorySources(log interfaces.Logger, playbook string, paths []string) []
 	return []string{"localhost,"}
 }
 
+// inventorySourcesHere is the -i sources, else an inventory file in the
+// current directory
+func inventorySourcesHere(log interfaces.Logger) ([]string, error) {
+	if len(inventoryPaths) > 0 {
+		return inventoryPaths, nil
+	}
+	found, err := parser.NewInventoryParser(log).FindInventoryFile(".")
+	if err != nil {
+		return nil, fmt.Errorf("failed to find inventory file: %w", err)
+	}
+	return []string{found}, nil
+}
+
 // loadInventoryFrom loads the given sources
 func loadInventoryFrom(ctx context.Context, log interfaces.Logger, paths []string) (*inventory.Manager, error) {
 	cacheManager := cache.NewManager(5 * time.Minute)
