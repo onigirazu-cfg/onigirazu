@@ -101,3 +101,28 @@ func TestYAMLOrderOfRepeatedAndAliasedGroups(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "last", got[0].User)
 }
+
+// Groups next to all: are not skipped.
+func TestYAMLGroupsNextToAll(t *testing.T) {
+	m := loadFiles(t, [2]string{"a.yml", `all:
+  hosts:
+    app:
+  vars: {tier: one}
+web:
+  hosts:
+    app:
+    other:
+  vars: {role: web}
+note: text
+`})
+	for _, pattern := range []string{"web", "all"} {
+		hosts, err := m.GetHosts(pattern)
+		require.NoError(t, err)
+		require.Len(t, hosts, 2, pattern)
+		for _, h := range hosts {
+			vars, ok := m.AnsibleHostVars(h.Name)
+			require.True(t, ok)
+			require.Equal(t, []any{"one", "web"}, []any{vars["tier"], vars["role"]}, h.Name)
+		}
+	}
+}

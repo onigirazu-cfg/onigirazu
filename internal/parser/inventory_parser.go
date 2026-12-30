@@ -397,42 +397,27 @@ func isAnsibleYaml(data []byte) bool {
 	return false
 }
 
-// AnsibleYAML structures for parsing Ansible-format inventory
-type ansibleYamlInventory struct {
-	All map[string]interface{} `yaml:"all"`
-}
-
-// parseAnsibleYamlInventory parses Ansible-format YAML inventory
+// parseAnsibleYamlInventory parses Ansible-format YAML inventory: "all" and
+// groups next to it, or only groups
 func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Inventory, error) {
-	var ansibleInv ansibleYamlInventory
-	if err := yaml.Unmarshal(data, &ansibleInv); err != nil {
+	var top map[string]interface{}
+	if err := yaml.Unmarshal(data, &top); err != nil {
 		return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
 	}
 	var doc yaml.Node
 	order := map[string][]string{}
 	if yaml.Unmarshal(data, &doc) == nil && len(doc.Content) > 0 {
-		if all := mappingValue(doc.Content[0], "all"); all != nil {
-			collectKeyOrder("all", all, order, 0)
-		} else {
-			// no all: wrapper, the document is the children of all
-			root := doc.Content[0]
-			top := map[string][]string{"all/children": mappingKeys(root)}
-			for i := 0; i+1 < len(root.Content); i += 2 {
-				collectKeyOrder(groupPath("all", root.Content[i].Value), root.Content[i+1], top, 1)
-			}
-			order = top
+		root := doc.Content[0]
+		order[topGroups] = mappingKeys(root)
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			collectKeyOrder(groupPath("", root.Content[i].Value), root.Content[i+1], order, 0)
 		}
 	}
-	if ansibleInv.All == nil {
-		// no all: wrapper — the top-level groups are the children of all
-		var raw map[string]interface{}
-		if err := yaml.Unmarshal(data, &raw); err != nil {
-			return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
-		}
-		ansibleInv.All = map[string]interface{}{"children": raw}
-	}
-	return p.parseAnsibleTreeOrdered(ansibleInv.All, order)
+	return p.parseAnsibleTreeOrdered(top, order)
 }
+
+// topGroups is the key of the order of the groups at the top of the document
+const topGroups = "/top"
 
 // childrenFirst marks a group whose children are written above its hosts
 const childrenFirst = "/children first"
@@ -491,10 +476,10 @@ func mappingKeys(n *yaml.Node) []string {
 
 // parseAnsibleTree builds an inventory from the Ansible tree under "all"
 func (p *InventoryParser) parseAnsibleTree(all map[string]interface{}) (*types.Inventory, error) {
-	return p.parseAnsibleTreeOrdered(all, nil)
+	return p.parseAnsibleTreeOrdered(map[string]interface{}{"all": all}, nil)
 }
 
-func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, keyOrder map[string][]string) (*types.Inventory, error) {
+func (p *InventoryParser) parseAnsibleTreeOrdered(top map[string]interface{}, keyOrder map[string][]string) (*types.Inventory, error) {
 	inventory := &types.Inventory{
 		Groups: make(map[string]*types.Group),
 		Hosts:  make([]types.Host, 0),
@@ -503,9 +488,9 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	// The tree under "all": hosts may be defined in any group, groups nest
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
-	if all != nil {
+	if len(top) > 0 {
 		w := &ansibleWalk{p: p, inventory: inventory, raw: map[string]map[string]interface{}{}, namePort: map[string]bool{}, listed: map[string]bool{}, members: map[string][]string{}, keyOrder: keyOrder}
-		w.group("all", "all", all, 0)
+		w.top(top)
 		// a host may be listed in several groups: its settings from all of
 		// them are merged, then it is parsed once
 		hosts := map[string]*types.Host{}
@@ -1253,6 +1238,25 @@ func (w *ansibleWalk) ordered(path string, m map[string]interface{}) []string {
 	}
 	sort.Strings(rest)
 	return append(names, rest...)
+}
+
+// top reads the groups at the top of the document. Those next to "all" are its
+// children, as in Ansible.
+func (w *ansibleWalk) top(groups map[string]interface{}) {
+	all := w.group("all", "", nil, 0)
+	for _, name := range w.ordered(topGroups, groups) {
+		if name == "all" {
+			w.group(name, groupPath("", name), groups[name], 0)
+			continue
+		}
+		switch groups[name].(type) {
+		case nil, map[string]interface{}:
+			w.group(name, groupPath("", name), groups[name], 1)
+			all.Children = appendUnique(all.Children, name)
+		default:
+			w.p.logger.Warn("inventory: %q is not a group, it is skipped", name)
+		}
+	}
 }
 
 func (w *ansibleWalk) group(name, path string, data interface{}, depth int) *types.Group {

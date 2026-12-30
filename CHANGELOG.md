@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check YAML inventories with groups next to `all:`:** these groups are read. They were skipped without a message, so a run on `all` missed their hosts.
 - **Check runs on `ungrouped`:** the group is computed over all inventory files, as in Ansible. A host that is only in `[all]` belongs to it, a host with a group in any file does not.
 - **Check YAML inventories that list a host in a group and in its child group with different settings:** the setting written below in the file wins, as in Ansible. The child group always won. Files without `all:` at the top are read in the order they are written, also for runs; it was alphabetical.
 - A key path such as `~/.ssh/app_key` in `ansible_ssh_private_key_file` is found, also when a security policy checks it. The `~` was taken literally, and the connection failed.
