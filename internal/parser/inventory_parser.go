@@ -879,6 +879,13 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			if hostLines[host.Name] == nil {
 				hostLines[host.Name] = &iniHostLines{}
 			}
+			if known := hostLines[host.Name]; len(known.lines) > 0 {
+				if _, text, ok := splitIniHostPort(iniHostField(expanded)); ok {
+					if port, err := strconv.Atoi(text); err == nil {
+						known.laterPorts = append(known.laterPorts, port)
+					}
+				}
+			}
 			hostLines[host.Name].lines = append(hostLines[host.Name].lines, expanded)
 			hostLines[host.Name].lineNum = lineNum
 		}
@@ -896,8 +903,9 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 
 // iniHostLines are all lines of one host in a file, the number is of the last.
 type iniHostLines struct {
-	lines   []string
-	lineNum int
+	lines      []string
+	lineNum    int
+	laterPorts []int // ports in the name on further lines
 }
 
 // joinIniHostLines gives a host that has several lines, usually one in each of
@@ -912,6 +920,11 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 		// The entries share one map of variables: the loader puts the values of
 		// later files into it, and they have to reach every group.
 		joined := p.parseIniHostLine(host.lines[0], host.lineNum, host.lines[1:]...)
+		for _, port := range host.laterPorts {
+			if port != joined.Port {
+				p.logger.Warn("INI host %s: port %d in the name is ignored, the host is already listed above; use ansible_port", name, port)
+			}
+		}
 		for _, group := range inventory.Groups {
 			if group.Hosts[name] != nil {
 				entry := *joined
@@ -949,18 +962,11 @@ func splitIniHostPort(spec string) (host, port string, hasPort bool) {
 }
 
 // laterIniHostWords are the words of a further line of a host. First come those
-// of user@host:port at its start, as settings that replace the earlier ones.
+// of user@host at its start, as a setting that replaces the earlier one. A port
+// in the name counts only on the first line of a host, as in Ansible.
 func laterIniHostWords(parts []string) (words []string) {
-	spec := parts[0]
-	if user, rest, ok := strings.Cut(spec, "@"); ok {
+	if user, _, ok := strings.Cut(parts[0], "@"); ok {
 		words = append(words, types.LoginInName+"="+user)
-		spec = rest
-	}
-	if _, value, ok := splitIniHostPort(spec); ok {
-		var port int
-		if _, err := fmt.Sscanf(value, "%d", &port); err == nil && port > 0 {
-			words = append(words, "ansible_port="+strconv.Itoa(port))
-		}
 	}
 	return append(words, parts[1:]...)
 }

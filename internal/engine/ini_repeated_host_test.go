@@ -25,7 +25,7 @@ func TestIniRepeatedHost(t *testing.T) {
 		{"bare with group variables", "[web]\n" + full + "\n[db]\napp # note\n[db:vars]\nansible_user=group\nansible_port=2299\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
 		{"in all", "[all]\n" + full + "\n[web]\napp\n[db]\napp\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
 		{"later wins", "[web]\n" + full + "\n[db]\napp ansible_user=ops tier=core\n", "192.0.2.1", "ops", "secret", 2201, "core"},
-		{"user and port before the name", "[web]\n" + full + "\n[db]\nops@app:22\n", "192.0.2.1", "ops", "secret", 22, "edge"},
+		{"user before the name, a later port in the name is ignored", "[web]\n" + full + "\n[db]\nops@app:22\n", "192.0.2.1", "ops", "secret", 2201, "edge"},
 		{"open quote", "[web]\n" + full + " note=bob's\n[db]\napp ansible_user=ops # its owner\n", "192.0.2.1", "ops", "secret", 2201, "edge"},
 		{"quote in the user", "[web]\n" + full + "\n[db]\no'connor@app ansible_host=192.0.2.2\n[db:vars]\nansible_host=192.0.2.9\n", "192.0.2.2", "o'connor", "secret", 2201, "edge"},
 		{"setting inside a note", "[web]\n" + full + "\n[db]\napp note=\"check ansible_user=backup ansible_port=1 before\"\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
