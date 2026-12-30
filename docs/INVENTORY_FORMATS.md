@@ -42,6 +42,8 @@ groups:
 A YAML file with a top-level `all:` key is read as an Ansible inventory, see
 [ANSIBLE_INVENTORY_QUICK_START.md](ANSIBLE_INVENTORY_QUICK_START.md).
 
+In Ansible YAML, quote a host range under `hosts`, as in `"web[01:03].example.com": {}`.
+
 Hosts run in the order Ansible uses: as they first appear in the file, `all`'s own hosts, then each child group in turn, depth first. `serial` batches and `run_once` follow that order.
 
 ## JSON
@@ -106,6 +108,11 @@ databases
 [production:vars]
 environment=production
 ```
+
+A range includes both ends. For example, `web[01:03].example.com:2222 ansible_user=deploy`
+sets the port and user for all three hosts. You can use letters (`db-[a:c]`), a step
+(`web[1:9:3]` gives `web1`, `web4`, `web7`), or several ranges in one name
+(`r[1:2]n[1:2]`). One pattern can produce up to 100000 hosts.
 
 On a host line, single or double quotes keep spaces and `#` in a value. The quotes
 themselves are removed. An unquoted `#` starts a comment even in the middle of a word.

@@ -242,3 +242,37 @@ func TestIniProxyCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, args, got.SSHArgs)
 }
+
+func TestIniRangeGroupConnections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	require.NoError(t, os.WriteFile(path, []byte(`[web]
+web[1:3]
+[web:vars]
+ansible_user=deploy
+[remote]
+web[1:3]
+[remote:vars]
+ansible_port=2222
+`), 0o600))
+	log := logger.New(false)
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), []string{path})
+	require.NoError(t, err)
+	m := inventory.NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	e, _, _, _, _, _ := createTestEngine()
+	e.templateEngine = template.NewEngine()
+	for _, group := range []string{"web", "remote"} {
+		hosts, err := m.GetHosts(group)
+		require.NoError(t, err)
+		var names []string
+		for _, h := range hosts {
+			names = append(names, h.Name)
+			got, err := e.resolveConnection(t.Context(), h, nil)
+			require.NoError(t, err)
+			require.Equal(t, "deploy", got.User)
+			require.Equal(t, 2222, got.Port)
+		}
+		require.ElementsMatch(t, []string{"web1", "web2", "web3"}, names)
+	}
+}

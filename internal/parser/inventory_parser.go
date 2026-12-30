@@ -203,6 +203,11 @@ func (p *InventoryParser) parseSimpleList(data []byte) (*types.Inventory, error)
 			continue
 		}
 
+		// A range needs INI quoting, port handling and repeated host lines.
+		if isHostRange(iniHostField(line)) {
+			return p.parseIniInventory(data)
+		}
+
 		// Parse the line as host address
 		host := p.parseSimpleHostLine(line, lineNum)
 		if host != nil {
@@ -409,7 +414,18 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 		if all := mappingValue(doc.Content[0], "all"); all != nil {
 			collectKeyOrder("all", all, order, 0)
 		} else {
-			collectKeyOrder("all", doc.Content[0], order, 0)
+			// Without an all wrapper, ranges still expand in document order.
+			root := doc.Content[0]
+			top := map[string][]string{"all/children": mappingKeys(root)}
+			for i := 0; i+1 < len(root.Content); i += 2 {
+				collectKeyOrder(root.Content[i].Value, root.Content[i+1], top, 1)
+			}
+			for path, keys := range top {
+				if strings.HasSuffix(path, "/hosts") && slices.ContainsFunc(keys, isHostRange) {
+					order = top
+					break
+				}
+			}
 		}
 	}
 	if ansibleInv.All == nil {
@@ -419,7 +435,6 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 			return nil, fmt.Errorf("error parsing Ansible YAML inventory: %w", err)
 		}
 		ansibleInv.All = map[string]interface{}{"children": raw}
-		order["all"] = append([]string{}, order["all"]...)
 	}
 	return p.parseAnsibleTreeOrdered(ansibleInv.All, order)
 }
@@ -480,7 +495,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
 	if all != nil {
-		w := &ansibleWalk{inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w := &ansibleWalk{p: p, inventory: inventory, raw: map[string]map[string]interface{}{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
 		// a host may be listed in several groups: its settings from all of
 		// them are merged, then it is parsed once
@@ -835,33 +850,37 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 			}
 			inventory.Groups["ungrouped"] = currentGroup
 		}
-		if currentGroup != nil {
-			if isChildrenSection {
-				currentGroup.Children = append(currentGroup.Children, line)
-			} else if isVarsSection {
-				parts := strings.SplitN(line, "=", 2)
-				if len(parts) == 2 {
-					key := strings.TrimSpace(parts[0])
-					value := strings.TrimSpace(parts[1])
-					currentGroup.Vars[key] = value
-				}
-			} else {
-				host := p.parseIniHostLine(line, lineNum)
-				if host != nil {
-					inventory.Hosts = append(inventory.Hosts, *host)
-					currentGroup.Hosts[host.Name] = host
-					if hostLines[host.Name] == nil {
-						hostLines[host.Name] = &iniHostLines{}
-					}
-					hostLines[host.Name].lines = append(hostLines[host.Name].lines, line)
-					hostLines[host.Name].lineNum = lineNum
-				}
+		if isChildrenSection {
+			currentGroup.Children = append(currentGroup.Children, line)
+			continue
+		}
+		if isVarsSection {
+			if key, value, ok := strings.Cut(line, "="); ok {
+				currentGroup.Vars[strings.TrimSpace(key)] = strings.TrimSpace(value)
 			}
-		} else {
-			host := p.parseIniHostLine(line, lineNum)
-			if host != nil {
-				inventory.Hosts = append(inventory.Hosts, *host)
+			continue
+		}
+
+		field := iniHostField(line)
+		names, rangeErr := expandHostRange(field)
+		if rangeErr != nil {
+			names = []string{field}
+		} else if len(names) == 0 {
+			p.logger.Warn("INI host line %d: %v, no hosts", lineNum, errRangeEmpty)
+		}
+		for _, name := range names {
+			expanded := name + line[len(field):]
+			host := p.parseIniHostLineWithRange(expanded, lineNum, rangeErr)
+			if host == nil {
+				continue
 			}
+			inventory.Hosts = append(inventory.Hosts, *host)
+			currentGroup.Hosts[host.Name] = host
+			if hostLines[host.Name] == nil {
+				hostLines[host.Name] = &iniHostLines{}
+			}
+			hostLines[host.Name].lines = append(hostLines[host.Name].lines, expanded)
+			hostLines[host.Name].lineNum = lineNum
 		}
 	}
 
@@ -885,6 +904,7 @@ type iniHostLines struct {
 // its groups, the settings of all of them as if they were on one line. A later
 // line wins, as in Ansible.
 func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines map[string]*iniHostLines) {
+	hosts := make(map[string]*types.Host)
 	for name, host := range hostLines {
 		if len(host.lines) < 2 {
 			continue
@@ -898,10 +918,11 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 				group.Hosts[name] = &entry
 			}
 		}
-		for i := range inventory.Hosts {
-			if inventory.Hosts[i].Name == name {
-				inventory.Hosts[i] = *joined
-			}
+		hosts[name] = joined
+	}
+	for i := range inventory.Hosts {
+		if joined := hosts[inventory.Hosts[i].Name]; joined != nil {
+			inventory.Hosts[i] = *joined
 		}
 	}
 }
@@ -920,6 +941,9 @@ func splitIniHostPort(spec string) (host, port string, hasPort bool) {
 			// anything else after the bracket is a wrong port
 			return inner, strings.TrimPrefix(rest, ":"), rest != ""
 		}
+	}
+	if strings.Contains(spec, "[") { // a range that could not be read has no port
+		return spec, "", false
 	}
 	return strings.Cut(spec, ":")
 }
@@ -949,6 +973,10 @@ func isTemplate(value string) bool {
 // parseIniHostLine parses a host from INI format: its line and any further
 // lines of the same host
 func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...string) *types.Host {
+	return p.parseIniHostLineWithRange(line, lineNum, nil, further...)
+}
+
+func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, rangeErr error, further ...string) *types.Host {
 	parts, warning := iniWords(line)
 	if len(parts) == 0 {
 		return nil
@@ -1000,6 +1028,9 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 		}
 	}
 
+	if rangeErr != nil {
+		warning = rangeErr.Error()
+	}
 	// The join reparses lines that already emitted their warnings.
 	if len(further) == 0 && warning != "" {
 		p.logger.Warn("INI host line %d: %s", lineNum, warning)
@@ -1136,6 +1167,7 @@ func (p *InventoryParser) ParseInventoryOrInline(ctx context.Context, inventoryP
 
 // ansibleWalk collects the hosts and groups of an Ansible YAML inventory
 type ansibleWalk struct {
+	p         *InventoryParser
 	inventory *types.Inventory
 	raw       map[string]map[string]interface{} // host -> merged settings
 	members   map[string][]string               // group -> host names
@@ -1177,17 +1209,40 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 		return group
 	}
 	if hostsData, ok := m["hosts"].(map[string]interface{}); ok {
-		for _, hostName := range w.ordered(name+"/hosts", hostsData) {
-			if _, seen := w.raw[hostName]; !seen {
-				w.raw[hostName] = map[string]interface{}{}
-				w.order = append(w.order, hostName)
-			}
-			if settings, ok := hostsData[hostName].(map[string]interface{}); ok {
-				for k, v := range settings {
-					w.raw[hostName][k] = v
+		seen := make(map[string]bool)
+		for _, member := range w.members[name] {
+			seen[member] = true
+		}
+		for _, key := range w.ordered(name+"/hosts", hostsData) {
+			names, port := []string{key}, 0
+			// Script output uses this tree too, without YAML key order.
+			if w.keyOrder != nil && strings.Contains(key, "[") {
+				var err error
+				if names, port, err = yamlRangeNames(key); err != nil {
+					w.p.logger.Warn("inventory group %s, host %q: %v", name, key, err)
 				}
 			}
-			w.members[name] = appendUnique(w.members[name], hostName)
+			settings, _ := hostsData[key].(map[string]interface{})
+			for _, hostName := range names {
+				if w.raw[hostName] == nil {
+					w.raw[hostName] = map[string]interface{}{}
+					w.order = append(w.order, hostName)
+				}
+				raw := w.raw[hostName]
+				if port != 0 {
+					raw["ansible_port"] = port
+				}
+				for k, v := range settings {
+					if len(names) > 1 {
+						v = copyRangeValue(v)
+					}
+					raw[k] = v
+				}
+				if !seen[hostName] {
+					w.members[name] = append(w.members[name], hostName)
+					seen[hostName] = true
+				}
+			}
 		}
 	}
 	if vars, ok := m["vars"].(map[string]interface{}); ok {
