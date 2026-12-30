@@ -35,6 +35,7 @@ func TestHostSettingsInSeveralFiles(t *testing.T) {
 		{"an empty value", []string{"a.ini", ini, "b.ini", "[db]\napp ansible_password=''\n[db:vars]\nansible_password=group\n"}, []any{"192.0.2.1", "deploy", 22, "group", ""}},
 		{"an empty user after a login in the name", []string{"a.ini", "[web]\ndeploy@app\n", "b.ini", "[db]\napp ansible_user=''\n[db:vars]\nansible_user=ops\n"}, []any{"app", "ops", 22, "", ""}},
 		{"a login after an emptied name", []string{"a.ini", "[web]\napp onigirazu_user=old\n", "b.ini", "[db]\napp onigirazu_user=''\n[web]\ndeploy@app\n[web:vars]\nansible_user=ops\n"}, []any{"app", "deploy", 22, "", ""}},
+		{"a null user after a login in the name", []string{"a.ini", "[web]\ndeploy@app\n", "b.yml", "all: {children: {db: {hosts: {app: {ansible_ssh_user: null}}}}}"}, []any{"app", "deploy", 22, "", ""}},
 		{"a null port", []string{"a.yml", "all: {children: {web: {hosts: {app1: {ansible_port: 2201}}}}}", "b.yml", "all: {children: {db: {hosts: {'app[1:1]:2202': {ansible_port: null}}}}}"}, []any{"app1", "", 22, "", ""}},
 		{"an empty port", []string{"a.ini", "[web]\napp:2201\n", "b.ini", "[db]\napp:2202 ansible_port=\n"}, []any{"app", "", 2201, "", ""}},
 		{"a stronger name than the login", []string{"a.ini", "[web]\napp ansible_ssh_user=strong\n", "b.ini", "[db]\nboss@app\n[db:vars]\nonigirazu_user=group\n"}, []any{"app", "group", 22, "", ""}},

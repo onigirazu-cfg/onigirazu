@@ -182,7 +182,7 @@ func joinHost(earlier, later *types.Host) *types.Host {
 			}
 			continue
 		}
-		if setting, _ := types.ConnectionSetting(name); setting == "ansible_user" {
+		if setting, _ := types.ConnectionSetting(name); setting == "ansible_user" && settingOf(later, name) != nil {
 			delete(host.HostLine, types.LoginInName)
 		}
 		drop(name)
