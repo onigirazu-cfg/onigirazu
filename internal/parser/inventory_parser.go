@@ -787,7 +787,7 @@ func (p *InventoryParser) parseIniInventory(data []byte) (*types.Inventory, erro
 		}
 
 		header := line
-		if end := strings.IndexByte(line, ']'); end > 0 && strings.HasPrefix(strings.TrimSpace(line[end+1:]), "#") {
+		if end := strings.IndexByte(line, ']'); end > 0 && iniHeaderWithComment.MatchString(line) {
 			header = line[:end+1]
 		}
 		if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") {

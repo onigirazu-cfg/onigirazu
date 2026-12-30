@@ -2,11 +2,15 @@ package parser
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 )
+
+// iniHeaderWithComment is [web:vars] # note, and not an IPv6 host in brackets.
+var iniHeaderWithComment = regexp.MustCompile(`^\[[^:\[\]\s]+(:\w+)?\]\s*#`)
 
 // iniText tells whether a variable holds a secret: its value is text, whatever
 // it looks like.
@@ -24,45 +28,69 @@ func iniText(key string) bool {
 // section, the whole value is given as it stands in the file, with its quotes
 // and a comment after it.
 func iniValue(key, text string, section bool) any {
-	value, literal := expression.PythonLiteral(text, section)
-	if !literal {
-		return text
+	if value, ok := iniQuoted(text, section); ok {
+		return value
 	}
-	switch v := value.(type) {
-	case string:
-		if text[0] != '\'' && text[0] != '"' {
-			return text
-		}
-		if !strings.Contains(text, `\`) {
-			return v
-		}
-		// EXAMPLE\tester is a login, not a tab: only the quotes go
-		if words, _ := iniWords(text); section && len(words) == 1 {
-			return words[0]
-		}
+	value, literal := expression.PythonLiteral(text, section)
+	if _, isText := value.(string); !literal || isText {
 		return text
-	case bool:
-		return v
 	}
 	written := text
 	if section {
 		written = strings.TrimSpace(iniBeforeComment(text))
 	}
-	if iniText(key) {
-		return written
-	}
 	switch v := value.(type) {
+	case bool:
+		if iniSecret(key) {
+			return written
+		}
+		return v
 	case int, float64:
 		if fmt.Sprint(v) != written {
 			return written
 		}
 	case []any:
 		// 80,443 is a tuple in Python, but people split it as text
-		if written[0] != '[' && written[0] != '(' {
+		if closing := map[byte]byte{'[': ']', '(': ')'}[written[0]]; closing == 0 || written[len(written)-1] != closing {
 			return written
 		}
 	}
+	if iniText(key) {
+		return written
+	}
 	return value
+}
+
+// iniSecret tells whether a variable is a secret itself, while password_login
+// is a switch.
+func iniSecret(key string) bool {
+	key = strings.ToLower(key)
+	return slices.ContainsFunc([]string{"pass", "password", "passwd", "pwd", "secret", "token", "key", "pin", "psk"}, func(end string) bool {
+		return strings.HasSuffix(key, end)
+	})
+}
+
+// iniQuoted is the text of a value that is one quoted string, with a comment
+// after it in a :vars section. A backslash escapes only the quote and itself:
+// EXAMPLE\tester is a login, not a tab.
+func iniQuoted(text string, section bool) (string, bool) {
+	if text == "" || text[0] != '\'' && text[0] != '"' {
+		return "", false
+	}
+	var value strings.Builder
+	for i := 1; i < len(text); i++ {
+		switch {
+		case text[i] == '\\' && i+1 < len(text) && (text[i+1] == text[0] || text[i+1] == '\\'):
+			i++
+			value.WriteByte(text[i])
+		case text[i] == text[0]:
+			rest := strings.TrimSpace(text[i+1:])
+			return value.String(), rest == "" || section && rest[0] == '#'
+		default:
+			value.WriteByte(text[i])
+		}
+	}
+	return "", false
 }
 
 // iniBeforeComment is a literal without the comment after it.

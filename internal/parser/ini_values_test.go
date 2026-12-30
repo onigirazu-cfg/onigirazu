@@ -28,12 +28,17 @@ func TestIniValueTypes(t *testing.T) {
 		{"x", "text # note", "text # note", "text # note"},
 		{"x", `"5"`, "5", "5"},
 		{"x", `'a # b' # note`, "a # b", `'a # b' # note`},
-		{"x", `'CORP\admin'`, `CORP\admin`, `'CORP\admin'`},
+		{"x", `'CORP\admin'`, `CORP\admin`, `CORP\admin`},
 		{"x", `'-o ProxyCommand="ssh -W %h:%p edge"'`, `-o ProxyCommand="ssh -W %h:%p edge"`, `-o ProxyCommand="ssh -W %h:%p edge"`},
 		{"x", "", "", ""},
 		{"db_password", "12345", "12345", "12345"},
 		{"db_password", "12345 # note", "12345", "12345 # note"},
 		{"db_password", "'12345'", "12345", "12345"},
+		{"x", `'it\'s # b' # note`, "it's # b", `'it\'s # b' # note`},
+		{"x", `'C:\Users'`, `C:\Users`, `C:\Users`},
+		{"x", "(80),443", "(80),443", "(80),443"},
+		{"ansible_password", "False", "False", "False"},
+		{"ansible_become_pass", "True # note", "True", "True # note"},
 		{"api_key", "[1]", "[1]", "[1]"},
 		{"password_login", "False", false, false},
 	} {
@@ -48,4 +53,10 @@ func TestIniCommentsAfterHeaders(t *testing.T) {
 	require.Equal(t, []string{"web"}, inv.Groups["site"].Children)
 	require.Equal(t, map[string]any{"port": 80}, inv.Groups["web"].Vars)
 	require.Equal(t, 2, inv.Groups["web"].Hosts["app"].Vars["n"])
+}
+
+func TestIniBracketedAddressWithComment(t *testing.T) {
+	inv, err := NewInventoryParser(&testLogger{}).parseIniInventory([]byte("[web]\n[2001:db8::1] # target\n"))
+	require.NoError(t, err)
+	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::1")
 }
