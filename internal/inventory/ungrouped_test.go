@@ -1,0 +1,71 @@
+package inventory
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
+	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/stretchr/testify/require"
+)
+
+func loadFiles(t *testing.T, files ...[2]string) *Manager {
+	t.Helper()
+	dir, log := t.TempDir(), logger.New(false)
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		p := filepath.Join(dir, f[0])
+		require.NoError(t, os.WriteFile(p, []byte(f[1]), 0o600))
+		paths = append(paths, p)
+	}
+	p := parser.NewEnhancedParser(nil, log)
+	inv, err := NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), paths)
+	require.NoError(t, err)
+	m := NewManager(p, log, nil)
+	require.NoError(t, m.SetInventory(inv))
+	return m
+}
+
+func TestUngroupedOverAllSources(t *testing.T) {
+	names := func(m *Manager, pattern string) []string {
+		hosts, _ := m.GetHosts(pattern)
+		out := []string{}
+		for _, h := range hosts {
+			out = append(out, h.Name)
+		}
+		return out
+	}
+	// a host only in [all] has no group
+	m := loadFiles(t, [2]string{"a.ini", "[all]\napp tier=one\ndb1\n[db]\ndb1\n"})
+	require.Equal(t, []string{"app"}, names(m, "ungrouped"))
+	hosts, err := m.GetHosts("ungrouped")
+	require.NoError(t, err)
+	require.Equal(t, "one", hosts[0].Vars["tier"])
+
+	// a group in another file, or in the same one, takes the host out
+	m = loadFiles(t, [2]string{"a.ini", "app\nother\n"}, [2]string{"b.yml", "all:\n  children:\n    web:\n      hosts:\n        app:\n"})
+	require.Equal(t, []string{"other"}, names(m, "ungrouped"))
+	m = loadFiles(t, [2]string{"a.ini", "[ungrouped]\napp\n[web]\napp\n"})
+	require.Empty(t, names(m, "ungrouped"))
+
+	// an own group with this name in the onigirazu format stays as written
+	m = loadFiles(t, [2]string{"a.yml", "groups:\n  ungrouped:\n    hosts:\n      app: {address: 192.0.2.1}\n  web:\n    hosts:\n      app: {address: 192.0.2.1}\n"})
+	require.Equal(t, []string{"app"}, names(m, "ungrouped"))
+}
+
+func TestYAMLSettingWrittenBelowWins(t *testing.T) {
+	const children = "      children:\n        web:\n          hosts:\n            app: {ansible_user: child}\n"
+	const hosts = "      hosts:\n        app: {ansible_user: parent}\n"
+	for _, head := range []string{"all:\n  children:\n    site:\n", "  site:\n"} {
+		for user, body := range map[string]string{"parent": children + hosts, "child": hosts + children} {
+			if head[0] == ' ' { // no all: wrapper
+				body = "\n" + body
+			}
+			m := loadFiles(t, [2]string{"a.yml", head + body})
+			got, err := m.GetHosts("app")
+			require.NoError(t, err)
+			require.Equal(t, user, got[0].User, head+body)
+		}
+	}
+}

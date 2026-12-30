@@ -95,7 +95,7 @@ func TestBracketsWithoutRange(t *testing.T) {
 
 	inv, err = p.parseYamlInventory([]byte("z: {hosts: {'[2001:db8::1]:2222': {}, common: {role: z}}}\na: {hosts: {common: {role: a}}}\n"))
 	require.NoError(t, err)
-	require.Equal(t, "z", inv.Groups["a"].Hosts["common"].Vars["role"])
+	require.Equal(t, "a", inv.Groups["a"].Hosts["common"].Vars["role"], "the group written below wins")
 }
 
 // Ansible gives such a range no hosts and reads on.

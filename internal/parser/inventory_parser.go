@@ -414,18 +414,13 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 		if all := mappingValue(doc.Content[0], "all"); all != nil {
 			collectKeyOrder("all", all, order, 0)
 		} else {
-			// Without an all wrapper, ranges still expand in document order.
+			// no all: wrapper, the document is the children of all
 			root := doc.Content[0]
 			top := map[string][]string{"all/children": mappingKeys(root)}
 			for i := 0; i+1 < len(root.Content); i += 2 {
 				collectKeyOrder(root.Content[i].Value, root.Content[i+1], top, 1)
 			}
-			for path, keys := range top {
-				if strings.HasSuffix(path, "/hosts") && slices.ContainsFunc(keys, isHostRange) {
-					order = top
-					break
-				}
-			}
+			order = top
 		}
 	}
 	if ansibleInv.All == nil {
@@ -439,14 +434,20 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 	return p.parseAnsibleTreeOrdered(ansibleInv.All, order)
 }
 
+// childrenFirst marks a group whose children are written above its hosts
+const childrenFirst = "/children first"
+
 // collectKeyOrder records the document order of the hosts and children of
-// every group
+// every group, and whether the children come first
 func collectKeyOrder(group string, n *yaml.Node, order map[string][]string, depth int) {
 	if n == nil || n.Kind != yaml.MappingNode || depth > 32 {
 		return
 	}
 	if hosts := mappingValue(n, "hosts"); hosts != nil && hosts.Kind == yaml.MappingNode {
 		if _, done := order[group+"/hosts"]; !done {
+			if keys := mappingKeys(n); slices.Contains(keys[:slices.Index(keys, "hosts")], "children") {
+				order[group+childrenFirst] = keys
+			}
 			order[group+"/hosts"] = mappingKeys(hosts)
 		}
 	}
@@ -495,7 +496,7 @@ func (p *InventoryParser) parseAnsibleTreeOrdered(all map[string]interface{}, ke
 	// through children (as a map of groups or a list of names), and every
 	// host belongs to "all"
 	if all != nil {
-		w := &ansibleWalk{p: p, inventory: inventory, raw: map[string]map[string]interface{}{}, namePort: map[string]bool{}, members: map[string][]string{}, keyOrder: keyOrder}
+		w := &ansibleWalk{p: p, inventory: inventory, raw: map[string]map[string]interface{}{}, namePort: map[string]bool{}, listed: map[string]bool{}, members: map[string][]string{}, keyOrder: keyOrder}
 		w.group("all", all, 0)
 		// a host may be listed in several groups: its settings from all of
 		// them are merged, then it is parsed once
@@ -1219,6 +1220,7 @@ type ansibleWalk struct {
 	namePort  map[string]bool                   // hosts with a port only in the name
 	members   map[string][]string               // group -> host names
 	order     []string                          // hosts as they first appear
+	listed    map[string]bool                   // hosts in order
 	// keyOrder: the order of the keys under "<group>/hosts" and
 	// "<group>/children" in the document; Ansible runs hosts in that order
 	keyOrder map[string][]string
@@ -1255,47 +1257,14 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 	if !ok || depth > 32 {
 		return group
 	}
-	if hostsData, ok := m["hosts"].(map[string]interface{}); ok {
-		seen := make(map[string]bool)
-		for _, member := range w.members[name] {
-			seen[member] = true
+	// the hosts come first in the order of runs, but the settings are read as
+	// the document has them, as in Ansible: what is written below wins
+	settings := w.hosts(name, m)
+	if w.keyOrder[name+childrenFirst] == nil {
+		for _, add := range settings {
+			add()
 		}
-		for _, key := range w.ordered(name+"/hosts", hostsData) {
-			names, port := []string{key}, 0
-			// Script output uses this tree too, without YAML key order.
-			if w.keyOrder != nil && strings.Contains(key, "[") {
-				var err error
-				if names, port, err = yamlRangeNames(key); err != nil {
-					w.p.logger.Warn("inventory group %s, host %q: %v", name, key, err)
-				}
-			}
-			settings, _ := hostsData[key].(map[string]interface{})
-			for _, hostName := range names {
-				known := w.raw[hostName] != nil
-				if !known {
-					w.raw[hostName] = map[string]interface{}{}
-					w.order = append(w.order, hostName)
-				}
-				raw := w.raw[hostName]
-				if port != 0 && !known {
-					raw["ansible_port"] = port
-					w.namePort[hostName] = true
-				}
-				if _, set := settings["ansible_port"]; set {
-					delete(w.namePort, hostName)
-				}
-				for k, v := range settings {
-					if len(names) > 1 {
-						v = copyRangeValue(v)
-					}
-					raw[k] = v
-				}
-				if !seen[hostName] {
-					w.members[name] = append(w.members[name], hostName)
-					seen[hostName] = true
-				}
-			}
-		}
+		settings = nil
 	}
 	if vars, ok := m["vars"].(map[string]interface{}); ok {
 		for k, v := range vars {
@@ -1316,7 +1285,69 @@ func (w *ansibleWalk) group(name string, data interface{}, depth int) *types.Gro
 			}
 		}
 	}
+	for _, add := range settings {
+		add()
+	}
 	return group
+}
+
+// hosts lists the hosts of a group and returns what adds their settings.
+func (w *ansibleWalk) hosts(group string, m map[string]interface{}) []func() {
+	hostsData, ok := m["hosts"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	var adds []func()
+	seen := make(map[string]bool)
+	for _, member := range w.members[group] {
+		seen[member] = true
+	}
+	for _, key := range w.ordered(group+"/hosts", hostsData) {
+		names, port := []string{key}, 0
+		// Script output uses this tree too, without YAML key order.
+		if w.keyOrder != nil && strings.Contains(key, "[") {
+			var err error
+			if names, port, err = yamlRangeNames(key); err != nil {
+				w.p.logger.Warn("inventory group %s, host %q: %v", group, key, err)
+			}
+		}
+		settings, _ := hostsData[key].(map[string]interface{})
+		for _, name := range names {
+			if !w.listed[name] {
+				w.listed[name] = true
+				w.order = append(w.order, name)
+			}
+			if !seen[name] {
+				w.members[group] = append(w.members[group], name)
+				seen[name] = true
+			}
+			adds = append(adds, func() { w.settings(name, settings, port, len(names) > 1) })
+		}
+	}
+	return adds
+}
+
+// settings adds the settings that one group has for a host. port is that of a
+// range, it counts only where the host is new.
+func (w *ansibleWalk) settings(host string, settings map[string]interface{}, port int, shared bool) {
+	raw := w.raw[host]
+	if raw == nil {
+		raw = map[string]interface{}{}
+		w.raw[host] = raw
+		if port != 0 {
+			raw["ansible_port"] = port
+			w.namePort[host] = true
+		}
+	}
+	if _, set := settings["ansible_port"]; set {
+		delete(w.namePort, host)
+	}
+	for k, v := range settings {
+		if shared {
+			v = copyRangeValue(v)
+		}
+		raw[k] = v
+	}
 }
 
 func appendUnique(list []string, s string) []string {

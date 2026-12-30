@@ -112,6 +112,47 @@ func (msl *MultiSourceLoader) finishJoined() {
 	}
 }
 
+// finishUngrouped puts the hosts that are in no group but "all" into "ungrouped"
+// and takes those with a group out of it, over all sources, as Ansible does.
+func (msl *MultiSourceLoader) finishUngrouped() {
+	grouped := make(map[string]bool)
+	for name, group := range msl.groupMap {
+		if name == "all" || name == "ungrouped" || group == nil {
+			continue
+		}
+		for host := range group.Hosts {
+			grouped[host] = true
+		}
+	}
+	ungrouped := msl.groupMap["ungrouped"]
+	for name, joined := range msl.joined.hosts {
+		host := msl.hostMap[name]
+		if joined.native || host == nil {
+			continue
+		}
+		if grouped[name] {
+			if ungrouped != nil {
+				delete(ungrouped.Hosts, name)
+			}
+			continue
+		}
+		if ungrouped == nil {
+			ungrouped = &types.Group{Name: "ungrouped", Vars: make(map[string]interface{})}
+			msl.groupMap["ungrouped"] = ungrouped
+		}
+		if ungrouped.Hosts == nil {
+			ungrouped.Hosts = make(map[string]*types.Host)
+		}
+		if ungrouped.Hosts[name] == nil {
+			entry := *host
+			ungrouped.Hosts[name] = &entry
+			if msl.trackSources {
+				maps.Copy(msl.sources.hostLabels(&entry), msl.sources.hostLabels(host))
+			}
+		}
+	}
+}
+
 func settingNames(host *types.Host) map[string]bool {
 	names := make(map[string]bool)
 	for _, settings := range []map[string]interface{}{host.Vars, host.HostLine, host.ConnectionSecrets} {

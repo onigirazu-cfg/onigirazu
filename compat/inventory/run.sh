@@ -19,7 +19,10 @@ read -ra python <<< "$PYTHON" # "/usr/bin/env python3" is two words
 for name in $(compgen -e ANSIBLE_ || true); do unset "$name"; done
 export ANSIBLE_CONFIG="$WORK/ansible.cfg" TMPDIR="$WORK/tmp"
 mkdir "$TMPDIR"
-: > "$ANSIBLE_CONFIG"
+cat > "$ANSIBLE_CONFIG" <<'CFG'
+[inventory]
+any_unparsed_is_failed = true
+CFG
 count="${1:-1000}"
 seed="${2:-$RANDOM}"
 echo "$count inventories, seed $seed"

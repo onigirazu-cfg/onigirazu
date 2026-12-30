@@ -130,7 +130,8 @@ so write a network path as `'\\\\server\share'`. Unlike in Ansible, these stay t
 - a number or a list in a variable for a secret (its name contains `pass`, `pwd`, `secret`,
   `token`, `credential` or `psk`, or ends with `key` or `pin`)
 
-Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
+Hosts before the first section are in the group `ungrouped`, as in Ansible. So is a host that is only in
+`[all]`. A host with a group in any inventory file is not. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
 A host may stand in several groups. Its lines in one file count as one: it is enough to

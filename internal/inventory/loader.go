@@ -132,6 +132,7 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 
 	msl.finishKept()
 	msl.finishJoined()
+	msl.finishUngrouped()
 
 	for _, dir := range msl.extraVarsDirs {
 		abs, err := filepath.Abs(dir)
