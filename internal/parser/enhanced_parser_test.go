@@ -928,15 +928,15 @@ func TestPlayKeywords(t *testing.T) {
 	}
 	book, err := parse(`- name: demo
   vars:
-    defaults: &defaults {hosts: [all], check_mode: yes, timeout: 3, diff: true}
+    defaults: &defaults {hosts: [all], check_mode: yes, timeout: 3, order: shuffle}
   <<: *defaults
-  diff: false
+  order: sorted
   debugger: never
   collections: []
   tasks: [{debug: {msg: ok}}]
 `)
 	require.NoError(t, err)
-	require.Equal(t, []string{`play "demo": diff is not supported and has no effect`}, book.Plays[0].Warnings)
+	require.Equal(t, []string{`play "demo": order is not supported and has no effect`}, book.Plays[0].Warnings)
 	require.Len(t, log.warnMessages, 1)
 	require.True(t, *book.Plays[0].CheckMode)
 	require.Equal(t, 3*time.Second, book.Plays[0].Timeout)
@@ -962,7 +962,7 @@ func TestTaskKeywordWarnings(t *testing.T) {
   roles: [demo]
   tasks:
     - block:
-        - {name: nested, debug: {}, diff: true, loop: [a, b]}
+        - {name: nested, debug: {}, port: 1, loop: [a, b]}
     - include_tasks: more.yml
     - import_tasks: more.yml
     - include_role: {name: demo}
@@ -975,7 +975,7 @@ func TestTaskKeywordWarnings(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, log.warnMessages, 3)
 	require.ElementsMatch(t, []string{
-		`task "nested": diff is not supported and has no effect`,
+		`task "nested": port is not supported and has no effect`,
 		`task "included": connection is not supported and has no effect`,
 		`task "role": remote_user is not supported and has no effect`,
 	}, book.Plays[0].Warnings)

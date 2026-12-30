@@ -770,3 +770,30 @@ func TestBlockNotify(t *testing.T) {
 	require.Equal(t, []string{"own"}, tasks[1].Notify)
 	require.Empty(t, tasks[2].Notify)
 }
+
+func TestDiffKeyword(t *testing.T) {
+	for _, global := range []bool{true, false} {
+		e, config, _, _, registry, _ := createTestEngine()
+		config.On("GetDryRun").Return(false)
+		e.templateEngine = template.NewEngine()
+		e.SetShowDiff(global)
+		play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
+  gather_facts: false
+  diff: false
+  tasks:
+    - {name: play, debug: {msg: x}}
+    - {name: own, debug: {msg: x}, diff: true}
+    - {name: template, debug: {msg: x}, diff: "{{ show }}"}
+    - block: [{name: block, debug: {msg: x}}]
+      diff: true
+`})
+		got := map[string]bool{}
+		registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+			task := a.Get(1).(*types.Task)
+			got[task.Name] = task.Diff
+		}).Return(types.TaskResult{Success: true}, nil)
+		_, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
+		require.NoError(t, err)
+		require.Equal(t, map[string]bool{"play": false, "own": true, "template": false, "block": true}, got)
+	}
+}

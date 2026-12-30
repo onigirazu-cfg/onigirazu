@@ -937,7 +937,8 @@ Examples:
 					printOrphans(resultOut, result.Orphans)
 				}
 			}
-			if diff && onResult == nil && result != nil && outputFormat != "json" && outputFormat != "yaml" {
+			// diff: true of a task shows its change without --diff
+			if (diff || !interactive) && onResult == nil && result != nil && outputFormat != "json" && outputFormat != "yaml" {
 				printDiffs(resultOut, result)
 			}
 			if err == nil && !executionEngine.StartAtTaskFound() {

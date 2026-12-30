@@ -1629,6 +1629,10 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		moduleCtx = expression.WithScope(ctx, local)
 	}
 
+	showDiff := e.showDiff
+	if task.ShowDiff != nil {
+		showDiff = *task.ShowDiff
+	}
 	moduleTask := &types.Task{
 		Name:              task.Name,
 		Module:            task.Module,
@@ -1640,7 +1644,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		Timeout:           task.Timeout,
 		IgnoreUnreachable: task.IgnoreUnreachable,
 		Environment:       environment,
-		Diff:              e.showDiff,
+		Diff:              showDiff,
 		Capture:           e.adopt,
 		NoLog:             task.NoLog,
 	}

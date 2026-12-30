@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check runs with `--diff`:** `diff: false` of a play, block or task was ignored, and the content of a changed file was shown. Now it hides the change, and `diff: true` shows it without `--diff`.
 - **Check tasks for misspelled keys:** A typo such as `whenn` next to `debug` now stops the run. The task used to run without its condition. Blocks reject task options that had no effect, such as `loop` and `register`. `notify` of a block was ignored, now it applies to its tasks without a `notify` of their own.
 - `apply`, `validate` and `lint` warn about unsupported task keywords such as `remote_user` and `module_defaults`. A mapping under `module_defaults` could previously be mistaken for the module.
 - **Check playbooks for play keywords that had no effect:** `check_mode`, `no_log`, `ignore_unreachable` and `timeout` of a play are the defaults of its tasks. They were ignored without a message: a play with `check_mode: true` made real changes, and one with `no_log: true` printed secrets. `timeout` of a task was ignored too, it limits each attempt now. A template in `no_log` hides the output, before it hid nothing.
