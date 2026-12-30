@@ -63,6 +63,13 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// one host without a comma is accepted here
+	inline := parser.NewInlineInventoryDetector(log)
+	for i, src := range sources {
+		if _, err := os.Stat(src); err != nil && !strings.Contains(src, ",") && inline.IsInlineInventory(src) {
+			sources[i] = src + ","
+		}
+	}
 
 	// Load inventory
 	templateEngine := template.NewEngine()
@@ -159,7 +166,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(json), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(json)
 		}
@@ -169,7 +176,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(csv), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(csv)
 		}
@@ -179,7 +186,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(html), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(html)
 		}
@@ -189,7 +196,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(md), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(md)
 		}
