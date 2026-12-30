@@ -83,7 +83,7 @@ func ensureOwnership(ctx context.Context, host types.Host, args map[string]inter
 	}
 	// the capture before the task has the owner and group of a path that
 	// was there (writes keep them): when the names match, nothing to ask
-	if b, ok := captured(args, path); ok && (b["kind"] == "file" || b["kind"] == "directory") &&
+	if b, ok := captured(args, path); ok && args["_rewritten"] != path && (b["kind"] == "file" || b["kind"] == "directory") &&
 		(owner == "" || owner == b["owner"]) && (group == "" || group == b["group"]) {
 		return false, nil
 	}
@@ -188,12 +188,38 @@ func statRemoteFile(ctx context.Context, host types.Host, args map[string]interf
 // (base64, under Linux's 128 KiB limit of one argument) instead of SFTP
 const maxInlineFile = 48 << 10
 
+// markRewritten: a login other than root may have lost the owner or group of
+// the file by writing it, so the capture does not tell them any more
+func markRewritten(host types.Host, args map[string]interface{}, path string) {
+	user := host.User
+	if become, _ := args["_become"].(bool); become {
+		if user, _ = args["_become_user"].(string); user == "" {
+			user = "root"
+		}
+	}
+	if user != "root" {
+		args["_rewritten"] = path
+	}
+}
+
+// installScript installs tmp at path. A login that cannot keep the owner and
+// group of the file gets it, as in Ansible.
+func installScript(tmp, path, owner string, mode os.FileMode) string {
+	install := func(owner string) string {
+		return fmt.Sprintf("install -D %s-m %04o %s %s", owner, mode.Perm(), shellQuote(tmp), shellQuote(path))
+	}
+	if owner == "" {
+		return install("")
+	}
+	return "{ " + install(owner) + " 2>/dev/null || " + install("") + "; }"
+}
+
 // inlineInstallScript writes data to tmp from the command line and installs
 // it at path
 func inlineInstallScript(tmp, path, owner string, data []byte, mode os.FileMode) string {
 	qt := shellQuote(tmp)
-	return fmt.Sprintf("umask 077; printf '%%s' %s | base64 -d > %s && install -D %s-m %04o %s %s; rc=$?; rm -f %s; exit $rc",
-		base64.StdEncoding.EncodeToString(data), qt, owner, mode.Perm(), qt, shellQuote(path), qt)
+	return fmt.Sprintf("umask 077; printf '%%s' %s | base64 -d > %s && %s; rc=$?; rm -f %s; exit $rc",
+		base64.StdEncoding.EncodeToString(data), qt, installScript(tmp, path, owner, mode), qt)
 }
 
 // installRemoteFile writes data to path on the host: it uploads to a private
@@ -203,6 +229,7 @@ func inlineInstallScript(tmp, path, owner string, data []byte, mode os.FileMode)
 // created; the owner of an existing file is kept.
 func installRemoteFile(ctx context.Context, host types.Host, args map[string]interface{}, client *sshpkg.Client,
 	path string, data []byte, mode os.FileMode, existing remoteFile) error {
+	markRewritten(host, args, path)
 	// the command server writes it itself: no upload, no install(1)
 	if client != nil {
 		if served, err := writeOnHost(ctx, host, args, path, data, fmt.Sprintf("%04o", mode.Perm())); served {
@@ -241,8 +268,7 @@ func installRemoteFile(ctx context.Context, host types.Host, args map[string]int
 		}
 		return nil
 	}
-	_, err := runShellOnHost(ctx, host, args, fmt.Sprintf("install -D %s-m %04o %s %s; rc=$?; rm -f %s; exit $rc",
-		owner, mode.Perm(), qt, shellQuote(path), qt))
+	_, err := runShellOnHost(ctx, host, args, installScript(tmp, path, owner, mode)+"; rc=$?; rm -f "+qt+"; exit $rc")
 	if err != nil {
 		return fmt.Errorf("failed to write %s: %w", path, err)
 	}
@@ -312,6 +338,7 @@ func readHostFile(ctx context.Context, host types.Host, args map[string]interfac
 // temporary file and install(1). mode 0 keeps the mode of an existing file
 // (0644 for a new one); the owner of an existing file is kept.
 func writeHostFile(ctx context.Context, host types.Host, args map[string]interface{}, path string, data []byte, mode os.FileMode) error {
+	markRewritten(host, args, path)
 	m := "-"
 	if mode != 0 {
 		m = fmt.Sprintf("%04o", mode.Perm())
@@ -336,7 +363,7 @@ mkdir -p "$(dirname "$p")"
 t=$(mktemp)
 trap 'rm -f "$t"' EXIT
 printf '%%s' %s | base64 -d > "$t"
-if [ -n "$o" ]; then install -m "$m" -o "$o" -g "$g" "$t" "$p"; else install -m "$m" "$t" "$p"; fi`,
+[ -n "$o" ] && install -m "$m" -o "$o" -g "$g" "$t" "$p" 2>/dev/null || install -m "$m" "$t" "$p"`,
 		q, shellQuote(modeString(mode)), shellQuote(base64.StdEncoding.EncodeToString(data)))
 	if _, err := runShellOnHost(ctx, host, args, script); err != nil {
 		return fmt.Errorf("failed to write %s: %w", path, err)

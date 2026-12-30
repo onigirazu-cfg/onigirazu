@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check files that `copy` wrote without `mode`:** over SSH a new content reset the mode of an existing file to 0644, so a file with 0600 became readable for everyone. The mode is kept now, as in Ansible.
+- `copy`, `template`, `lineinfile`, `blockinfile` and `replace` failed when the login could not keep the owner or group of the file, for example a file of the login with the group `root`. The file is written and gets the owner and group of the login, as in Ansible. An `owner` or `group` of the task must still be set, otherwise the task fails.
 - **Check plays with `remote_user` or `port`:** Both keywords used to have no effect. They now set defaults for remote hosts and take precedence over SSH config. Inventory settings, connection variables and `apply -u` still win. Rollback remembers the login and port supplied by the play.
 - **Check runs with `--diff`:** `diff: false` of a play, block or task was ignored, and the content of a changed file was shown. Now it hides the change, and `diff: true` shows it without `--diff`.
 - **Check tasks for misspelled keys:** A typo such as `whenn` next to `debug` now stops the run. The task used to run without its condition. Blocks reject task options that had no effect, such as `loop` and `register`. `notify` of a block was ignored, now it applies to its tasks without a `notify` of their own.

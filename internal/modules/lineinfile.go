@@ -396,6 +396,7 @@ func (m *LineinfileModule) writeRemoteFile(ctx context.Context, host types.Host,
 		wmode = "0644"
 	}
 	if served, err := writeOnHost(ctx, host, args, path, []byte(content), wmode); served {
+		markRewritten(host, args, path)
 		if err == nil && wmode != "-" && getStringArg(args, "mode", "") != "" {
 			args["_mode_set"] = path
 		}

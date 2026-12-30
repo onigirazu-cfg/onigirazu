@@ -444,6 +444,9 @@ func (m *CopyModule) executeRemote(ctx context.Context, host types.Host, args ma
 			return fail(err.Error(), err)
 		}
 	}
+	if mode == "" && current.Exists {
+		fileMode = current.Mode // as in Ansible: 0600 stays 0600
+	}
 	if err := installRemoteFile(ctx, host, args, sshClient, dest, sourceData, fileMode, current); err != nil {
 		return fail(err.Error(), err)
 	}
