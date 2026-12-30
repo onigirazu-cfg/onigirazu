@@ -50,9 +50,8 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_wrapper: false
+      - name: Install Terraform
+        run: scripts/ci/install-terraform.sh
 
       - name: Install govc
         run: |
