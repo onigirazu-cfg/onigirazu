@@ -974,9 +974,24 @@ func (m *Manager) visitHostVariables(host *types.Host, groups []string, visit fu
 		visit(g, nil, m.groupVars[g])
 	}
 	// group_vars files come after everything written in the inventory
-	for _, g := range append([]string{"all"}, groups...) {
-		if group := m.inventory.Groups[g]; group != nil && len(group.FileVars) > 0 {
-			visit(g, nil, group.FileVars)
+	files := func(g string) []map[string]interface{} {
+		if group := m.inventory.Groups[g]; group != nil {
+			return group.FileVars
+		}
+		return nil
+	}
+	for _, vars := range files("all") {
+		visit("all", nil, vars)
+	}
+	// a later directory wins for all groups, so the files next to the playbook
+	// override those next to the inventory, those of child groups too
+	for dir, left := 0, true; left; dir++ {
+		left = false
+		for _, g := range groups {
+			if vars := files(g); dir < len(vars) {
+				left = true
+				visit(g, nil, vars[dir])
+			}
 		}
 	}
 	if line := m.hostLineVars(host, groups); len(line) > 0 {

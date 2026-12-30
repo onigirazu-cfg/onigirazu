@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check `group_vars` and `host_vars`:** they are read by the rules of Ansible.
+  - `host_vars/db.example.com` without an extension is read. The dot made it look like an unknown file type, and it was skipped without a message.
+  - Directories inside `group_vars/web/` are read too. A linked directory works.
+  - Of `web/`, `web.yml`, `web.yaml` and `web.json` only the first that exists is read. They were all merged. A file that is not read is named in a warning, move its variables.
+  - `group_vars` next to the playbook win over those next to the inventory also when they are for a parent group. `all` stays the weakest.
 - **Check YAML inventories with groups next to `all:`:** these groups are read. They were skipped without a message, so a run on `all` missed their hosts.
 - **Check runs on `ungrouped`:** the group is computed over all inventory files, as in Ansible. A host that is only in `[all]` belongs to it, a host with a group in any file does not.
 - **Check YAML inventories that list a host in a group and in its child group with different settings:** the setting written below in the file wins, as in Ansible. The child group always won. Files without `all:` at the top are read in the order they are written, also for runs; it was alphabetical.

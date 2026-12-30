@@ -25,9 +25,10 @@ func TestInventoryLikeAnsible(t *testing.T) {
 	data, err := os.ReadFile(path) // #nosec G304 G703 -- a test file given by the script
 	require.NoError(t, err)
 	var cases []struct {
-		Files [][2]string
-		Want  map[string]map[string]any
-		Hosts map[string][]string
+		Files   [][2]string
+		Sources []string
+		Want    map[string]map[string]any
+		Hosts   map[string][]string
 	}
 	require.NoError(t, json.Unmarshal(data, &cases))
 	require.NotEmpty(t, cases)
@@ -40,13 +41,18 @@ func TestInventoryLikeAnsible(t *testing.T) {
 		var paths []string
 		for _, f := range c.Files {
 			p := filepath.Join(dir, f[0])
+			require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
 			require.NoError(t, os.WriteFile(p, []byte(f[1]), 0o600))
-			paths = append(paths, p)
+		}
+		for _, name := range c.Sources {
+			paths = append(paths, filepath.Join(dir, name))
 		}
 		var diffs []string
 		differ := func(format string, args ...any) { diffs = append(diffs, fmt.Sprintf(format, args...)) }
 		p := parser.NewEnhancedParser(nil, log)
-		inv, err := inventory.NewMultiSourceLoader(p, log, nil, 0).LoadFromMultipleSources(t.Context(), paths)
+		loader := inventory.NewMultiSourceLoader(p, log, nil, 0)
+		loader.AddVarsDir(filepath.Join(dir, "play"))
+		inv, err := loader.LoadFromMultipleSources(t.Context(), paths)
 		require.NoError(t, err, "case %d: %q", i, c.Files)
 		m := inventory.NewManager(p, log, nil)
 		require.NoError(t, m.SetInventory(inv), "case %d: %q", i, c.Files)

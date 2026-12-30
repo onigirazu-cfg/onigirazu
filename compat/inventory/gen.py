@@ -72,7 +72,7 @@ def shuffled(group):
 
 
 def host_name():
-    return R.choice(["app", "app", "other", "n[1:2]", "n[2:3]:2222", "app:2201", "app:2202"])
+    return R.choice(["app", "app", "other", "db.example.com", "n[1:2]", "n[2:3]:2222", "app:2201", "app:2202"])
 
 
 def inventory(name):
@@ -132,6 +132,20 @@ def inventory(name):
     return name + ".ini", text
 
 
+def vars_files(where):
+    """group_vars and host_vars in a directory, in all the forms they may have."""
+    files = {}
+    for kind, names in (("group_vars", ["all", "ungrouped", "site", "web", "db"]), ("host_vars", ["app", "other", "n2", "db.example.com"])):
+        for name in R.sample(names, 2):
+            if R.random() < .7:
+                continue
+            for path in R.choice([[""], [".yml"], [".yaml"], [".json"], [".yml", ".yaml"], [".yml", "/one.yml"],
+                                  ["/one.yml"], ["/two.yml", "/one.yml"], ["/sub/a.yml", "/b.yml"],
+                                  [".yml", ".yml~"], ["/one.yml", "/.hidden.yml"], ["/one.yml", "/note.txt"]]):
+                files[f"{where}{kind}/{name}{path}"] = json.dumps(settings(.4, 1))
+    return list(files.items())
+
+
 def option(field, variables):
     kind, plugin, name = OPTIONS[field]
     got, _ = C.config.get_config_value_and_origin(name, plugin_type=kind, plugin_name=plugin, variables=variables)
@@ -147,14 +161,21 @@ def main():
     with tempfile.TemporaryDirectory() as root:
         for number in range(COUNT):
             files = [inventory(chr(97 + i)) for i in range(R.randint(1, 3))]
-            paths = []
+            folders = R.choice([[""], ["", "stage/"]])
+            files = [(R.choice(folders) + name, text) for name, text in files]
+            sources = [name for name, _ in files]
+            if R.random() < .5:
+                for folder in sorted({os.path.dirname(name) for name in sources}):
+                    files += vars_files(folder and folder + "/")
+            files += vars_files("play/")  # next to the playbook
+            paths = [os.path.join(root, str(number), name) for name in sources]
             for name, text in files:
                 path = os.path.join(root, str(number), name)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as out:
                     out.write(text)
-                paths.append(path)
             loader = DataLoader()
+            loader.set_basedir(os.path.join(root, str(number), "play"))
             manager = InventoryManager(loader=loader, sources=paths)
             reader = VariableManager(loader=loader, inventory=manager)
             want = {}
@@ -164,7 +185,7 @@ def main():
                 want[host.name] = {field: option(field, variables) for field in OPTIONS}
                 want[host.name]["tier"] = variables.get("tier", "")
                 want[host.name]["value"] = variables.get("value", "unset")
-            cases.append({"files": files, "want": want, "hosts": members})
+            cases.append({"files": files, "sources": sources, "want": want, "hosts": members})
     json.dump(cases, sys.stdout)
 
 
