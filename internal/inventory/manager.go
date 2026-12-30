@@ -168,8 +168,11 @@ func (m *Manager) hostsForPattern(pattern string) ([]types.Host, error) {
 	case "all":
 		return m.getAllHosts(), nil
 	case "localhost":
-		for h := range hostEntries(m.inventory.Groups, "localhost") {
-			return []types.Host{m.hostView(h)}, nil
+		// the key of a group may be another name
+		for _, h := range allEntries(m.inventory.Groups) {
+			if h.Name == "localhost" {
+				return []types.Host{m.hostView(h)}, nil
+			}
 		}
 		return []types.Host{m.implicitLocalhost()}, nil
 	}

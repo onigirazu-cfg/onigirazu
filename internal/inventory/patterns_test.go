@@ -39,9 +39,9 @@ func TestGetHostsPatterns(t *testing.T) {
 func TestExplicitLocalhostInPattern(t *testing.T) {
 	m := createTestManager()
 	require.NoError(t, m.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
-		"db": {Name: "db", Hosts: map[string]*types.Host{"localhost": {Name: "localhost", Address: "192.0.2.1"}}},
+		"db": {Name: "db", Hosts: map[string]*types.Host{"control": {Name: "localhost", Address: "192.0.2.1"}}},
 	}}))
-	for pattern, address := range map[string]string{"missing:localhost": "192.0.2.1", "db:missing": "192.0.2.1"} {
+	for pattern, address := range map[string]string{"localhost": "192.0.2.1", "missing:localhost": "192.0.2.1", "db:missing": "192.0.2.1"} {
 		hosts, err := m.GetHosts(pattern)
 		require.NoError(t, err)
 		require.Len(t, hosts, 1)
