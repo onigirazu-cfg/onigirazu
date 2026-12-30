@@ -18,7 +18,6 @@ import (
 )
 
 var (
-	healthcheckInventoryFile   string
 	healthcheckFormat          string
 	healthcheckOutput          string
 	healthcheckTimeout         int
@@ -40,7 +39,6 @@ var healthcheckCmd = &cobra.Command{
 }
 
 func init() {
-	healthcheckCmd.Flags().StringVarP(&healthcheckInventoryFile, "inventory", "i", "", "Path to inventory file")
 	healthcheckCmd.Flags().StringVar(&healthcheckFormat, "format", "text", "Output format: text, json, csv, html, markdown")
 	healthcheckCmd.Flags().StringVar(&healthcheckOutput, "output", "", "Output file (if not specified, prints to stdout)")
 	healthcheckCmd.Flags().IntVar(&healthcheckTimeout, "timeout", 30, "Timeout in seconds for each host check")
@@ -57,27 +55,19 @@ func init() {
 func runHealthcheck(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
-	// Create logger
-	logLevel := "info"
-	if healthcheckVerbose {
-		logLevel = "debug"
-	}
+	// the report may be parsed: messages go to stderr
+	log := logger.NewWithWriter(healthcheckVerbose, os.Stderr)
 
-	log, err := logger.NewEnhancedLogger(logLevel, "text", os.Stdout)
-	if err != nil {
-		return fmt.Errorf("failed to create logger: %w", err)
-	}
-
-	// Initialize parser and cache
-	invParser := parser.NewInventoryParser(log)
 	cacheManager := cache.NewManager(0)
-
-	// Find inventory file if not specified
-	if healthcheckInventoryFile == "" {
-		var err error
-		healthcheckInventoryFile, err = invParser.FindInventoryFile(".")
-		if err != nil {
-			return fmt.Errorf("failed to find inventory file: %w", err)
+	sources, err := inventorySourcesHere(log)
+	if err != nil {
+		return err
+	}
+	// one host without a comma is accepted here
+	inline := parser.NewInlineInventoryDetector(log)
+	for i, src := range sources {
+		if _, err := os.Stat(src); err != nil && !strings.Contains(src, ",") && inline.IsInlineInventory(src) {
+			sources[i] = src + ","
 		}
 	}
 
@@ -97,7 +87,13 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 		invManager.SetLenient(true)
 	}
 
-	if err := invManager.LoadInventory(ctx, healthcheckInventoryFile); err != nil {
+	// group_vars and host_vars next to the sources count, as in apply
+	merged, err := inventory.NewMultiSourceLoader(playbookParser, log, cacheManager, 0).
+		LoadFromMultipleSources(ctx, sources)
+	if err != nil {
+		return fmt.Errorf("failed to load inventory: %w", err)
+	}
+	if err := invManager.SetInventory(merged); err != nil {
 		return fmt.Errorf("failed to load inventory: %w", err)
 	}
 
@@ -170,7 +166,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(json), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(json)
 		}
@@ -180,7 +176,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(csv), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(csv)
 		}
@@ -190,7 +186,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(html), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(html)
 		}
@@ -200,7 +196,7 @@ func outputHealthcheckReport(report *healthcheck.HealthCheckReport) error {
 			if err := os.WriteFile(healthcheckOutput, []byte(md), 0644); err != nil {
 				return fmt.Errorf("failed to write output file: %w", err)
 			}
-			fmt.Printf("Report saved to: %s\n", healthcheckOutput)
+			fmt.Fprintf(os.Stderr, "Report saved to: %s\n", healthcheckOutput)
 		} else {
 			fmt.Println(md)
 		}

@@ -8,6 +8,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/brand"
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/onigirazu-cfg/onigirazu/pkg/utils"
 )
 
@@ -94,7 +95,16 @@ func (r *Reporter) printSummary(report *HealthCheckReport) {
 
 // FormatJSON returns the report as JSON string
 func (r *Reporter) FormatJSON(report *HealthCheckReport) (string, error) {
-	data, err := json.MarshalIndent(report, "", "  ")
+	// reports are stored and sent around: no login secrets and variables
+	safe := *report
+	safe.HostReports = make([]HostHealthReport, len(report.HostReports))
+	for i, hr := range report.HostReports {
+		h := hr.Host
+		hr.Host = types.Host{Name: h.Name, Address: h.Address, Port: h.Port, User: h.User, KeyFile: h.KeyFile,
+			InsecureIgnoreHostKey: h.InsecureIgnoreHostKey}
+		safe.HostReports[i] = hr
+	}
+	data, err := json.MarshalIndent(&safe, "", "  ")
 	if err != nil {
 		return "", err
 	}

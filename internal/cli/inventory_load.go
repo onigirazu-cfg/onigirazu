@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
@@ -32,6 +33,28 @@ func inventorySources(log interfaces.Logger, playbook string, paths []string) []
 		}
 	}
 	return []string{"localhost,"}
+}
+
+// inventorySourcesHere is the -i sources, else $ANSIBLE_INVENTORY, else an
+// inventory file in the current directory
+func inventorySourcesHere(log interfaces.Logger) ([]string, error) {
+	var paths []string
+	for _, p := range inventoryPaths {
+		if strings.TrimSpace(p) != "" { // `-i ""` stands for no -i
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 {
+		paths = envInventory()
+	}
+	if len(paths) > 0 {
+		return paths, nil
+	}
+	found, err := parser.NewInventoryParser(log).FindInventoryFile(".")
+	if err != nil {
+		return nil, fmt.Errorf("failed to find inventory file: %w", err)
+	}
+	return []string{found}, nil
 }
 
 // loadInventoryFrom loads the given sources

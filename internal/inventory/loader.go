@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
@@ -352,6 +354,12 @@ func (msl *MultiSourceLoader) loadDynamicInventory(ctx context.Context, scriptPa
 
 	// Execute the script
 	inventory, err := msl.executeDynamicInventoryScript(ctx, scriptPath)
+	if errors.Is(err, syscall.ENOEXEC) {
+		switch strings.ToLower(filepath.Ext(scriptPath)) {
+		case ".ini", ".yml", ".yaml", ".json", ".toml": // a plain file with the executable bit
+			return msl.loadStaticFile(ctx, scriptPath)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("failed to execute dynamic inventory script: %w", err)
 	}

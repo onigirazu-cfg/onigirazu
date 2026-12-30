@@ -435,10 +435,6 @@ paths. Tracking is off by default; values and merge order are unchanged.
 then in `/etc/onigirazu/` for `inventory.yml`, `hosts.yml`, `inventory`. When none is found,
 the inventory is `localhost` alone, run on the control machine.
 
-## Limitations
-
-- `onigirazu inventory` takes a single `-i`.
-
 ## Inspecting an inventory
 
 ```bash
@@ -447,6 +443,7 @@ onigirazu inventory --graph -i inventory.yml      # group tree
 onigirazu inventory --host web1 -i inventory.yml  # groups of one host
 onigirazu inventory --list --json -i inventory.yml   # as ansible-inventory --list
 onigirazu inventory --host web1 --json -i inventory.yml  # as ansible-inventory --host
+onigirazu inventory --list -i base.yml -i site.yml   # several sources, as apply merges them
 ```
 
 `--json` prints what `ansible-inventory` prints: groups with their own hosts and children,

@@ -625,3 +625,28 @@ func TestReporterFormatMarkdownWithStats(t *testing.T) {
 		t.Error("Expected host name in markdown")
 	}
 }
+
+// a stored report must not carry the login password or variables of a host
+func TestReporterFormatJSONLeavesSecretsOut(t *testing.T) {
+	host := types.Host{Name: "host1", Address: "192.0.2.1", Port: 2222, User: "deploy", Password: "example-pw",
+		Vars: map[string]interface{}{"api_token": "example-token"}}
+	report := &HealthCheckReport{HostReports: []HostHealthReport{{Host: host, Status: StatusHealthy}}}
+
+	result, err := NewReporter(false).FormatJSON(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"example-pw", "example-token"} {
+		if strings.Contains(result, secret) {
+			t.Errorf("the report has %q", secret)
+		}
+	}
+	for _, want := range []string{"host1", "192.0.2.1", "2222", "deploy"} {
+		if !strings.Contains(result, want) {
+			t.Errorf("the report has no %q", want)
+		}
+	}
+	if report.HostReports[0].Host.Password == "" {
+		t.Error("the report of the caller was changed")
+	}
+}
