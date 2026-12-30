@@ -46,6 +46,11 @@ type Host struct {
 	// PortInName: the port is only in the name of the host (web:2222), so it
 	// counts only when no earlier inventory source lists the host.
 	PortInName bool `yaml:"-" json:"-"`
+	// INI and simple lists ignore a plain group port even when the host omits it.
+	ListDefault bool `yaml:"-" json:"-"`
+	// Only the defaults supplied by the play survive in rollback snapshots.
+	PlayUser string `yaml:"-" json:"-"`
+	PlayPort int    `yaml:"-" json:"-"`
 	// Emptied has the settings an INI line sets to nothing: the value of an
 	// earlier inventory source does not come back.
 	Emptied []string `yaml:"-" json:"-"`
@@ -953,6 +958,8 @@ type Play struct {
 	IgnoreUnreachable bool          `yaml:"ignore_unreachable,omitempty"`
 	Timeout           time.Duration `yaml:"timeout,omitempty"`
 
+	RemoteUser   string                 `yaml:"remote_user,omitempty" json:"remote_user,omitempty"`
+	Port         any                    `yaml:"port,omitempty" json:"port,omitempty"`
 	Connection   string                 `yaml:"connection,omitempty" json:"connection,omitempty"`
 	Name         string                 `yaml:"name"`
 	Hosts        string                 `yaml:"hosts"`
@@ -1047,6 +1054,8 @@ type TaskResult struct {
 	// Target holds credentials. Only the name and connection type may be saved.
 	Target     *Host  `json:"-" yaml:"-"`
 	Connection string `json:"-" yaml:"-"` // saved type for orphan cleanup
+	UndoUser   string `json:"-" yaml:"-"` // saved login of the play for orphan cleanup
+	UndoPort   int    `json:"-" yaml:"-"` // and its port
 	// Before is what a file module found before changing it (for rollback);
 	// kept out of every output
 	Before   map[string]interface{} `json:"-" yaml:"-"`
@@ -1600,7 +1609,7 @@ func (p *Play) UnmarshalYAML(value *yaml.Node) error {
 		switch key {
 		case "collections":
 			continue
-		case "become_exe", "become_flags", "debugger", "fact_path", "gather_subset", "gather_timeout", "module_defaults", "order", "port", "remote_user", "run_once", "validate_argspec", "vars_prompt":
+		case "become_exe", "become_flags", "debugger", "fact_path", "gather_subset", "gather_timeout", "module_defaults", "order", "run_once", "validate_argspec", "vars_prompt":
 			// "never" and "inventory" are what happens anyway
 			if (key != "debugger" || val.Value != "never") && (key != "order" || val.Value != "inventory") {
 				unsupported = append(unsupported, key)

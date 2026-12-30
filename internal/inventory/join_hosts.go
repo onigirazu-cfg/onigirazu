@@ -121,6 +121,15 @@ func (msl *MultiSourceLoader) linkBareHosts() {
 	for _, group := range msl.groupMap {
 		for name, host := range group.Hosts {
 			if !bareHost(name, host) {
+				// A bare INI or Ansible entry can follow a native host list.
+				base := msl.hostMap[name]
+				if ansibleStyle(host) && host.Vars["_original_port"] == 0 && base != nil && base.Port != 0 && base.Vars["_original_port"] != 0 {
+					entry := *host
+					entry.Port, entry.ListDefault = base.Port, false
+					entry.Vars = maps.Clone(host.Vars)
+					delete(entry.Vars, "_original_port")
+					group.Hosts[name] = &entry
+				}
 				continue
 			}
 			if host == nil && msl.definedInGroup(name) {
@@ -310,6 +319,12 @@ func joinHost(earlier, later *types.Host) *types.Host {
 	add(&host.HostLine, later.HostLine)
 	add(&host.ConnectionSecrets, later.ConnectionSecrets)
 	setConnectionFields(&host)
+	host.ListDefault = false // a joined host takes the plain port of a group
+	if host.HostLine != nil && !slices.ContainsFunc(ConnectionNames["ansible_port"], func(k string) bool { return settingOf(&host, k) != nil }) {
+		host.Vars["_original_port"] = 0
+	} else {
+		delete(host.Vars, "_original_port")
+	}
 	return &host
 }
 

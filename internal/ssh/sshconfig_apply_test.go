@@ -80,3 +80,22 @@ func TestSSHConfigKeepsPortOfAnyName(t *testing.T) {
 		t.Errorf("ansible_ssh_port lost to the ssh config: %d", h.Port)
 	}
 }
+
+func TestExplicitSSHPort22(t *testing.T) {
+	h := types.Host{Name: "example.com", Port: 22, Vars: map[string]any{"_original_port": 0}}
+	pool := &ConnectionPool{}
+	key := pool.getConnectionKey(h)
+	h.Vars["_original_port"] = 22
+	if pool.getConnectionKey(h) == key {
+		t.Fatal("explicit port shares a connection with the SSH config port")
+	}
+	applySSHConfig(&h, func(_, key string) string {
+		if key == "Port" {
+			return "2222"
+		}
+		return ""
+	})
+	if h.Port != 22 {
+		t.Errorf("port = %d", h.Port)
+	}
+}

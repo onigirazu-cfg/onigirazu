@@ -855,6 +855,7 @@ Examples:
 			// === EXECUTION ===
 			log.Info("Starting playbook execution")
 			// -u / --private-key apply to the loaded inventory
+			executionEngine.SetRemoteUser(remoteUser)
 			if remoteUser != "" || privateKey != "" {
 				inventoryManager.ApplyHostOverrides(remoteUser, privateKey)
 			}
@@ -1439,7 +1440,7 @@ func saveRunSnapshot(homeDir, playbookPath string, result *types.PlaybookResult,
 					snapshotMgr.AddResourceSnapshot(snapshot, r)
 				} else {
 					snapshotMgr.AddResourceSnapshot(snapshot, rollback.ResourceSnapshot{
-						Type: task.Module, Host: r.Host, Connection: r.Connection, Module: task.Module, TaskName: task.TaskName,
+						Type: task.Module, Host: r.Host, Connection: r.Connection, User: r.User, Port: r.Port, Module: task.Module, TaskName: task.TaskName,
 						Action: "modified", State: map[string]interface{}{"reason": "the module keeps no previous state"},
 					})
 				}

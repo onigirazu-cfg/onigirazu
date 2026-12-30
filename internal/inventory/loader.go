@@ -582,7 +582,7 @@ func (msl *MultiSourceLoader) replaceHostVars(name string, host *types.Host, onl
 			continue
 		}
 		for k, v := range host.Vars {
-			if _, set := entry.Vars[k]; !set {
+			if _, set := entry.Vars[k]; !set || k == "_original_port" {
 				continue
 			}
 			entry.Vars[k] = v
@@ -623,10 +623,9 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			if host.Address != "" && host.Address != existingHost.Address {
 				existingHost.Address = host.Address
 			}
-			if host.Port != 0 && host.Port != existingHost.Port {
+			if host.Port != 0 && host.Vars["_original_port"] != 0 {
+				existingHost.ListDefault = false
 				existingHost.Port = host.Port
-			}
-			if _, marked := host.Vars["_original_port"]; !marked && host.Port != 0 {
 				delete(existingHost.Vars, "_original_port") // the port is set now
 			}
 			if host.User != "" && host.User != existingHost.User {
@@ -653,6 +652,9 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 					existingHost.Vars = make(map[string]interface{})
 				}
 				for k, v := range host.Vars {
+					if k == "_original_port" {
+						continue
+					}
 					existingHost.Vars[k] = v
 				}
 				msl.replaceHostVars(hostname, &host, false)

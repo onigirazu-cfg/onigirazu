@@ -155,9 +155,10 @@ func rollbackTemplates(lookup func(string, string, string) (string, error)) *tem
 	return tmpl
 }
 
-func undoHosts(ctx context.Context, inv *inventory.Manager, resolve func(context.Context, types.Host, string) (types.Host, error)) func(string, string) (types.Host, error) {
+func undoHosts(ctx context.Context, inv *inventory.Manager, resolve func(context.Context, types.Host, rollback.ResourceSnapshot) (types.Host, error)) func(rollback.ResourceSnapshot) (types.Host, error) {
 	ctx = context.WithoutCancel(ctx)
-	return func(name, connection string) (types.Host, error) {
+	return func(saved rollback.ResourceSnapshot) (types.Host, error) {
+		name := saved.Host
 		hosts, err := inv.GetHosts(name)
 		if err != nil {
 			return types.Host{}, err
@@ -165,7 +166,7 @@ func undoHosts(ctx context.Context, inv *inventory.Manager, resolve func(context
 		if len(hosts) == 0 {
 			return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
 		}
-		return resolve(ctx, hosts[0], connection)
+		return resolve(ctx, hosts[0], saved)
 	}
 }
 

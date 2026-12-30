@@ -11,21 +11,21 @@ import (
 // the file back: its old content, mode and owner, or its absence. seq is the
 // task's position in the run; later changes are undone first.
 func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnapshot, bool) {
-	connection := t.Connection
+	r := ResourceSnapshot{Connection: t.Connection, User: t.UndoUser, Port: t.UndoPort}
 	if t.Target != nil {
-		host, connection = t.Target.Name, t.Target.ConnectionType()
+		host, r.Connection = t.Target.Name, t.Target.ConnectionType()
+		r.User, r.Port = t.Target.PlayUser, t.Target.PlayPort
 	} else if t.Delegate != "" {
 		host = t.Delegate
 	}
+	r.Host = host
 	before := t.Before
 	if before == nil {
-		return ResourceSnapshot{Host: host, Connection: connection}, false
+		return r, false
 	}
 	path, _ := before["path"].(string)
-	r := ResourceSnapshot{
-		Type: "file", Identifier: path, Host: host, Connection: connection, State: before,
-		Action: "modified", Module: t.Module, TaskName: t.TaskName,
-	}
+	r.Type, r.Identifier, r.State = "file", path, before
+	r.Action, r.Module, r.TaskName = "modified", t.Module, t.TaskName
 	args := map[string]interface{}{}
 	for _, k := range []string{"_become", "_become_user", "_become_method"} {
 		if v, ok := before[k]; ok {

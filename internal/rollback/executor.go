@@ -17,11 +17,11 @@ type RollbackExecutor struct {
 	logger          interfaces.Logger
 	maxConcurrency  int
 	// hosts resolves a host name of the snapshot to how to reach it
-	hosts func(name, connection string) (types.Host, error)
+	hosts func(ResourceSnapshot) (types.Host, error)
 }
 
 // WithHosts sets how host names are resolved (from the inventory)
-func (re *RollbackExecutor) WithHosts(resolve func(name, connection string) (types.Host, error)) *RollbackExecutor {
+func (re *RollbackExecutor) WithHosts(resolve func(ResourceSnapshot) (types.Host, error)) *RollbackExecutor {
 	re.hosts = resolve
 	return re
 }
@@ -143,7 +143,7 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		host = *target
 	} else if re.hosts != nil {
 		var err error
-		if host, err = re.hosts(resource.Host, resource.Connection); err != nil {
+		if host, err = re.hosts(*resource); err != nil {
 			return fmt.Errorf("host %s: %w", resource.Host, err)
 		}
 	}

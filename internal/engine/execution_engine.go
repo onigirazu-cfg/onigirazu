@@ -144,8 +144,10 @@ type ExecutionEngine struct {
 	handlers *playHandlers
 
 	// Task defaults for the current play. Plays run one at a time.
-	playDefaults types.Task
-	playBecome   becomeSettings
+	playDefaults   types.Task
+	connectionPlay *types.Play
+	remoteUser     string // apply -u
+	playBecome     becomeSettings
 	// environment of the play being executed
 	playEnvironment any
 	playVariables   map[string]any
@@ -664,7 +666,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 		for _, host := range play.Hosts {
 			for i, task := range host.Tasks {
 				if target := task.Target; target != nil {
-					h := &types.Host{Name: target.Name}
+					h := &types.Host{Name: target.Name, PlayUser: target.PlayUser, PlayPort: target.PlayPort}
 					if connection := target.ConnectionType(); connection != "" {
 						h.Vars = map[string]any{"ansible_connection": connection}
 					}
@@ -854,7 +856,7 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 	resolved := make([]types.Host, 0, len(hosts))
 	connectionErrors := make(map[string]error)
 	for _, host := range hosts {
-		h, err := e.resolvePlayConnection(ctx, host, playVars0, play.Connection)
+		h, err := e.resolvePlayConnection(ctx, host, playVars0, play)
 		if err != nil {
 			connectionErrors[host.Name] = err
 			health.unresolved = append(health.unresolved, host.Name)
@@ -3207,16 +3209,32 @@ func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variabl
 	case "localhost", "127.0.0.1", "::1":
 		return types.Host{Name: name, Address: "127.0.0.1", Vars: map[string]interface{}{"onigirazu_connection": "local"}}, nil
 	}
+	e.mutex.RLock()
+	play := &types.Play{}
+	inPlay := false
+	if current := e.connectionPlay; current != nil {
+		inPlay = slices.Contains(e.playHosts, name) || slices.Contains(e.batchHosts, name)
+		if inPlay {
+			play = current
+		} else {
+			play.RemoteUser, play.Port = current.RemoteUser, current.Port
+		}
+	}
+	e.mutex.RUnlock()
 	hosts, err := e.inventoryMgr.GetHosts(name)
 	if err != nil {
 		return types.Host{}, err
 	}
 	for _, h := range hosts {
 		if h.Name == name {
-			return e.resolveConnection(ctx, h, variables)
+			return e.resolvePlayConnection(ctx, h, variables, play)
 		}
 	}
-	return types.Host{Name: name, Address: name, Port: 22, Vars: map[string]interface{}{}}, nil
+	h := types.Host{Name: name, Address: name, User: e.remoteUser, Port: 22, Vars: map[string]any{"_original_port": 0}}
+	if !inPlay && play.RemoteUser == "" && play.Port == nil {
+		return h, nil
+	}
+	return e.resolvePlayConnection(ctx, h, variables, play)
 }
 
 // executeBlock runs block / rescue / always for every host, hosts in
@@ -3417,6 +3435,9 @@ func (e *ExecutionEngine) SetRolesPath(dir string) {
 	e.roleLoader = parser.NewRoleLoader(e.logger, dir)
 }
 
+// SetRemoteUser sets the login of -u for delegates outside the inventory
+func (e *ExecutionEngine) SetRemoteUser(user string) { e.remoteUser = user }
+
 // SetForceBecome turns become on for every play (-b), optionally as user
 func (e *ExecutionEngine) SetForceBecome(become bool, user string) {
 	e.forceBecome, e.forceBecomeUser = become, user
@@ -3541,6 +3562,7 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 	e.mutex.Lock()
 	e.playBecome = becomeSettings{Become: play.Become, Expr: play.BecomeExpr, User: play.BecomeUser, Method: play.BecomeMethod}
 	e.playEnvironment = play.Environment
+	e.connectionPlay = play
 	e.playDefaults = play.TaskDefaults()
 	e.playVariables = play.Vars
 	if e.forceBecome {
@@ -3556,6 +3578,7 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 		e.mutex.Lock()
 		e.playBecome = becomeSettings{}
 		e.playEnvironment = nil
+		e.connectionPlay = nil
 		e.playDefaults = types.Task{}
 		e.playVariables = nil
 		e.mutex.Unlock()

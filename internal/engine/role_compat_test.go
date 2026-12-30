@@ -404,7 +404,7 @@ func TestFactsAcrossPlays(t *testing.T) {
 		disk.UseDir(dir)
 		sf, ok := disk.Get(h.Name)
 		require.True(t, ok)
-		require.Equal(t, &cache.FactSource{Connection: "winrm", Address: addr, Port: port}, sf.Source)
+		require.Equal(t, &cache.FactSource{Connection: "winrm", Address: addr, Port: port, User: &h.User}, sf.Source)
 		e.factsGatherer = facts.NewGathererWithCache(disk)
 	}
 }

@@ -278,7 +278,7 @@ func (d *InlineInventoryDetector) ParseInlineInventory(input string) (*types.Inv
 // Format: [user@]host[:port]
 func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index int) *types.Host {
 	var user, address string
-	port := 22
+	port := 0
 
 	// Check for user@host format
 	if strings.Contains(hostSpec, "@") {
@@ -312,6 +312,10 @@ func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index 
 		Port:    port,
 		User:    user,
 		Vars:    make(map[string]interface{}),
+	}
+	if port == 0 {
+		host.Port, host.ListDefault = 22, true
+		host.Vars["_original_port"] = 0
 	}
 	// "localhost," is also the inventory of a run without one: this machine,
 	// whatever port or connection group_vars has for the other hosts

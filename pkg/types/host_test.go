@@ -304,7 +304,7 @@ func TestUnsupportedPlayKeywordsWarn(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(text), &plays); err != nil {
 		t.Fatal(err)
 	}
-	if len(plays[0].Warnings) != 4 {
+	if len(plays[0].Warnings) != 2 || plays[0].RemoteUser != "deploy" || plays[0].Port != 2222 {
 		t.Errorf("%q", plays[0].Warnings)
 	}
 }

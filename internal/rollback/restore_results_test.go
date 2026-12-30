@@ -52,9 +52,9 @@ func TestRestoreTarget(t *testing.T) {
 		return types.TaskResult{Success: true}, nil
 	}})
 	vars := map[string]any{"ansible_connection": "local"}
-	ex := NewRollbackExecutor(sm, registry, &mockLogger{}).WithHosts(func(name, connection string) (types.Host, error) {
-		require.Equal(t, "local", connection)
-		return types.Host{Name: name, Vars: vars, Address: "192.0.2.11"}, nil
+	ex := NewRollbackExecutor(sm, registry, &mockLogger{}).WithHosts(func(saved ResourceSnapshot) (types.Host, error) {
+		require.Equal(t, "local", saved.Connection)
+		return types.Host{Name: saved.Host, Vars: vars, Address: "192.0.2.11"}, nil
 	})
 	task := types.TaskResult{Host: "app", Module: "copy", Changed: true, Delegate: "delegate",
 		Target: &types.Host{Name: "delegate", Address: "192.0.2.10", Password: "private-value", Vars: map[string]any{"ansible_connection": "local"}},
