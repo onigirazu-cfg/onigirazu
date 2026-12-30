@@ -96,6 +96,9 @@ def inventory(name):
         top = shuffled({"vars": common, "children": tree, "hosts": plain(loose)})
         form = R.choice(["all", "all", "beside", "groups"])
         if form == "groups" and not common and not loose:
+            for g in ("web", "db", "edge"):  # a group without hosts yet
+                if g not in groups and R.random() < .3:
+                    tree[g] = R.choice([None, {}])
             return name + ".yml", json.dumps(tree)
         if form == "beside":  # some groups are next to all
             beside = {g: tree.pop(g) for g in list(tree) if R.random() < .5}

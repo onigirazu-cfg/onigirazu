@@ -115,13 +115,19 @@ func (msl *MultiSourceLoader) finishJoined() {
 // finishUngrouped puts the hosts that are in no group but "all" into "ungrouped"
 // and takes those with a group out of it, over all sources, as Ansible does.
 func (msl *MultiSourceLoader) finishUngrouped() {
-	grouped := make(map[string]bool)
+	grouped, listed := make(map[string]bool), make(map[string]bool)
 	for name, group := range msl.groupMap {
-		if name == "all" || name == "ungrouped" || group == nil {
+		if group == nil {
 			continue
 		}
-		for host := range group.Hosts {
-			grouped[host] = true
+		for host, entry := range group.Hosts {
+			listed[host] = true
+			if entry != nil && entry.Name != "" { // the key may be another name
+				listed[entry.Name] = true
+			}
+			if name != "all" && name != "ungrouped" {
+				grouped[host] = true
+			}
 		}
 	}
 	ungrouped := msl.groupMap["ungrouped"]
@@ -130,9 +136,10 @@ func (msl *MultiSourceLoader) finishUngrouped() {
 			return grouped[name] && ansibleStyle(host)
 		})
 	}
-	for name, joined := range msl.joined.hosts {
-		host := msl.hostMap[name]
-		if joined.native || host == nil || grouped[name] {
+	for name, host := range msl.hostMap {
+		// a host in the list of a native file may be in no group, not even "all"
+		joined := msl.joined.hosts[name]
+		if grouped[name] || listed[name] && (joined == nil || joined.native) {
 			continue
 		}
 		if ungrouped == nil {

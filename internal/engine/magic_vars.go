@@ -253,6 +253,7 @@ func (s *inventorySnapshot) get(inv interfaces.InventoryManager) (hosts []types.
 		names = append(names, h.Name)
 	}
 	groups["all"] = names
+	groups["ungrouped"] = []interface{}{} // Ansible has it also when it is empty
 	groupNames := inv.ListGroups()
 	sort.Strings(groupNames)
 	for _, name := range groupNames {
