@@ -405,8 +405,13 @@ host's own variables win over both.
 
 - `-i a.yml -i b.ini` (or `-i a.yml,b.ini`): sources are merged; for the same host or
   group the later source wins; a group has the hosts and children of all sources.
-  A host kept from an earlier source has its earlier settings in that group; its
-  entries in other groups win for `all` and for parent groups.
+  A host of INI and Ansible YAML files has the settings of all these files in every
+  group, as in Ansible: a later file replaces only the settings it names. A port in the
+  host name counts only in the first file that lists the host.
+  In the native formats a host may differ from group to group, so a host kept from an
+  earlier source has its earlier settings in that group; its entries in other groups win
+  for `all` and for parent groups. This also holds for a host that is described in both
+  kinds of files.
 - `-i inventory/`: every `.yml`, `.yaml`, `.json`, `.ini` and `.toml` file (alphabetically)
   and then every executable in the directory tree is loaded. Other files, hidden
   directories and `group_vars/`/`host_vars/` are skipped.
