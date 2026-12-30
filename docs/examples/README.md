@@ -18,8 +18,6 @@ Set `check_mode`, `no_log`, `ignore_unreachable` and `timeout` on a play to appl
 
 ```yaml
 - hosts: all
-  remote_user: deploy
-  port: 2222
   check_mode: true
   no_log: true
   timeout: 30s
@@ -33,7 +31,7 @@ Set `check_mode`, `no_log`, `ignore_unreachable` and `timeout` on a play to appl
 
 Even with `--check`, a play or task with `check_mode: false` can make real changes. A task with `no_log: false` can print values registered by earlier tasks.
 
-Like `connection`, `remote_user` and `port` accept templates and apply only to the play's own hosts. Inventory settings, connection variables and `apply -u` take precedence. Run `onigirazu validate play.yml` to find unknown play keys and warnings about unsupported ones.
+`remote_user` and `port` of a play have no effect, set `ansible_user` and `ansible_port` in the inventory or in `vars` of the play. Run `onigirazu validate play.yml` to find unknown play keys and warnings about unsupported ones.
 
 ### Simple Task Execution
 

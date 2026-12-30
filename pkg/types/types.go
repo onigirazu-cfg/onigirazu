@@ -916,8 +916,6 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 // Play represents a set of tasks to execute
 type Play struct {
 	Warnings          []string      `yaml:"-" json:"-"`
-	RemoteUser        string        `yaml:"remote_user,omitempty"`
-	Port              string        `yaml:"port,omitempty"`
 	CheckMode         *bool         `yaml:"check_mode,omitempty"`
 	NoLog             bool          `yaml:"no_log,omitempty"`
 	IgnoreUnreachable bool          `yaml:"ignore_unreachable,omitempty"`
@@ -1561,9 +1559,9 @@ func (p *Play) UnmarshalYAML(value *yaml.Node) error {
 		switch key {
 		case "collections":
 			continue
-		case "become_exe", "become_flags", "debugger", "diff", "fact_path", "gather_subset", "gather_timeout", "module_defaults", "order", "run_once", "vars_prompt":
+		case "become_exe", "become_flags", "debugger", "diff", "fact_path", "gather_subset", "gather_timeout", "module_defaults", "order", "port", "remote_user", "run_once", "validate_argspec", "vars_prompt":
 			// "never" and "inventory" are what happens anyway
-			if val.Value != "never" && val.Value != "inventory" {
+			if (key != "debugger" || val.Value != "never") && (key != "order" || val.Value != "inventory") {
 				unsupported = append(unsupported, key)
 			}
 			continue

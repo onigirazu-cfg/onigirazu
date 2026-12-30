@@ -35,7 +35,7 @@ func (e *ExecutionEngine) ResolveUndoConnection(ctx context.Context, host types.
 			host.Vars["onigirazu_connection"] = saved
 		}
 	}
-	return e.resolveHostConnection(ctx, host, nil, &types.Play{}, true)
+	return e.resolveHostConnection(ctx, host, nil, "", true)
 }
 
 // resolveConnection freezes a host's connection settings before the play connects.
@@ -44,25 +44,15 @@ func (e *ExecutionEngine) resolveConnection(ctx context.Context, host types.Host
 }
 
 func (e *ExecutionEngine) resolvePlayConnection(ctx context.Context, host types.Host, playVars map[string]interface{}, keyword string) (types.Host, error) {
-	return e.resolveHostConnection(ctx, host, playVars, &types.Play{Connection: keyword}, false)
+	return e.resolveHostConnection(ctx, host, playVars, keyword, false)
 }
 
-func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.Host, playVars map[string]any, play *types.Play, fixedType bool) (types.Host, error) {
+func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.Host, playVars map[string]any, keyword string, fixedType bool) (types.Host, error) {
 	vars := e.layerHostVariables(&host, playVars, false, nil)
 	// as for tasks: ansible_user: "{{ login }}" with login: "{{ deploy_user }}"
 	ctx = e.lazyVariables(ctx, &host, vars, true, fixedType, playVars)
 	if pending := expression.Scope(ctx); len(pending) > 0 {
 		vars = e.mergeVariables(vars, pending)
-	}
-	render := func(key, raw string) (string, error) {
-		if !hasTemplate(raw) {
-			return raw, nil
-		}
-		value, err := e.renderEvaluation(ctx, raw, vars)
-		if err != nil {
-			return "", fmt.Errorf("host %s: %s: %w", host.Name, key, err)
-		}
-		return value, nil
 	}
 	unused := false
 	resolve := func(secret bool, names ...string) (string, string, bool, error) {
@@ -113,9 +103,12 @@ func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.
 			return host, err
 		}
 		if connection == "" {
-			connection, err = render("connection", play.Connection)
-			if err != nil {
-				return host, err
+			connection = keyword
+			if hasTemplate(keyword) {
+				connection, err = e.renderEvaluation(ctx, keyword, vars)
+				if err != nil {
+					return host, fmt.Errorf("host %s: connection: %w", host.Name, err)
+				}
 			}
 		}
 	}
@@ -144,12 +137,6 @@ func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.
 		if err != nil {
 			return host, err
 		}
-		if !present && field.target == &host.User && host.User == "" && !unused {
-			host.User, err = render("remote_user", play.RemoteUser)
-			if err != nil {
-				return host, err
-			}
-		}
 		if present {
 			if name == "onigirazu_ssh_private_key_file" && strings.HasPrefix(value, "~/") {
 				if home, err := os.UserHomeDir(); err == nil {
@@ -165,14 +152,6 @@ func (e *ExecutionEngine) resolveHostConnection(ctx context.Context, host types.
 	value, name, present, err := resolve(false, inventory.ConnectionNames["ansible_port"]...)
 	if err != nil {
 		return host, err
-	}
-	original, marked := host.Vars["_original_port"].(int)
-	if !present && !unused && play.Port != "" && host.Vars["port"] == nil && (host.Port == 0 || host.Port == 22 && marked && original == 0) {
-		name, present = "port", true
-		value, err = render(name, play.Port)
-		if err != nil {
-			return host, err
-		}
 	}
 	if present {
 		port, err := strconv.Atoi(strings.TrimSpace(value))

@@ -273,9 +273,6 @@ func (p *InventoryParser) parseSimpleHostLine(line string, lineNum int) *types.H
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
-	if address == line {
-		host.Vars["_original_port"] = 0
-	}
 
 	return host
 }
@@ -1170,16 +1167,6 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 	for name := range setOn {
 		if _, set := own[name]; !set && name != types.LoginInName {
 			host.Emptied = append(host.Emptied, name)
-		}
-	}
-
-	if !hasPort && host.Port == 22 {
-		host.Vars["_original_port"] = 0
-		for _, key := range types.ConnectionNames["ansible_port"] {
-			if own[key] != nil {
-				delete(host.Vars, "_original_port")
-				break
-			}
 		}
 	}
 

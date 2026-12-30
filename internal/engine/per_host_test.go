@@ -718,3 +718,26 @@ func TestPlayCheckOverrideAndHiddenFailure(t *testing.T) {
 	require.Equal(t, noLogMessage, task.Error)
 	require.Equal(t, map[string]any{"censored": noLogMessage}, task.Output)
 }
+
+func TestPlayIgnoresUnreachableFacts(t *testing.T) {
+	for _, ignore := range []string{"true", "false"} {
+		e, config, _, _, registry, _ := createTestEngine()
+		config.On("GetDryRun").Return(false)
+		e.templateEngine = template.NewEngine()
+		play := parseRolePlay(t, e, map[string]string{"play.yml": "- hosts: all\n  ignore_unreachable: " + ignore + `
+  tasks:
+    - setup:
+    - debug: {msg: ok}
+`})
+		registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(types.TaskResult{Success: true}, nil)
+		host := types.Host{Name: "example.com", Address: "127.0.0.1", Port: 1, User: "deploy", Password: "x", Vars: map[string]any{"ansible_connection": "ssh", "ansible_port": 1}}
+		_, err := e.executePlayOn(t.Context(), play, []types.Host{host})
+		if ignore == "true" {
+			require.NoError(t, err)
+			registry.AssertNumberOfCalls(t, "ExecuteTask", 1)
+		} else {
+			require.Error(t, err)
+			registry.AssertNotCalled(t, "ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+		}
+	}
+}

@@ -1493,13 +1493,3 @@ func TestAnsibleGroupsOnlyWarning(t *testing.T) {
 	_, err = p.parseYamlInventory([]byte("all: {vars: {tier: edge}}"))
 	require.ErrorContains(t, err, "no valid hosts found in Ansible inventory")
 }
-
-func TestInventoryDefaultPort(t *testing.T) {
-	p := NewInventoryParser(&mockLogger{})
-	for _, name := range []string{"example.com", "example.com:22"} {
-		inline := NewInlineInventoryDetector(&mockLogger{}).parseHostSpecification(name, 0)
-		for _, vars := range []map[string]any{inline.Vars, p.parseSimpleHostLine(name, 1).Vars, p.parseIniHostLine(name, 1).Vars} {
-			require.Equal(t, name == "example.com", vars["_original_port"] == 0, name)
-		}
-	}
-}

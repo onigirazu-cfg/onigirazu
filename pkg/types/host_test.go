@@ -297,3 +297,14 @@ func TestKeywordForms(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+func TestUnsupportedPlayKeywordsWarn(t *testing.T) {
+	var plays []Play
+	text := "- hosts: all\n  remote_user: deploy\n  port: 2222\n  validate_argspec: false\n  fact_path: inventory\n  order: inventory\n"
+	if err := yaml.Unmarshal([]byte(text), &plays); err != nil {
+		t.Fatal(err)
+	}
+	if len(plays[0].Warnings) != 4 {
+		t.Errorf("%q", plays[0].Warnings)
+	}
+}

@@ -70,8 +70,6 @@ func TestPlayConnectionAndDelegate(t *testing.T) {
 	}).Return(types.TaskResult{Success: true}, nil)
 	play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
   connection: local
-  remote_user: deploy
-  port: 2222
   gather_facts: false
   tasks:
     - name: there
@@ -90,8 +88,6 @@ func TestPlayConnectionAndDelegate(t *testing.T) {
 	for i, name := range []string{"web1", "app", "app", "web1", "app2"} {
 		require.Equal(t, name, targets[i].Name)
 		require.Equal(t, name != "web1", ssh.IsLocal(targets[i]))
-		require.Equal(t, name != "web1", targets[i].User == "deploy")
-		require.Equal(t, name != "web1", targets[i].Port == 2222)
 	}
 	require.Equal(t, "web1", result.Hosts[0].Tasks[0].Target.Name)
 	delegate, err := e.delegateHost(t.Context(), "web1", map[string]any{"ansible_connection": "docker"})
@@ -478,36 +474,4 @@ func TestUndoConnection(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.ResolveUndoConnection(t.Context(), h, "ssh")
 	require.Error(t, err)
-}
-
-func TestPlayLoginDefaults(t *testing.T) {
-	for _, tt := range []struct {
-		name, user, override string
-		port                 int
-		extra                map[string]any
-		wantUser             string
-		wantPort             int
-	}{
-		{"defaults", "", "", 0, nil, "deploy", 2222},
-		{"inventory", "inventory", "", 22, nil, "inventory", 22},
-		{"user flag", "", "cli", 0, nil, "cli", 2222},
-		{"extra", "inventory", "", 22, map[string]any{"ansible_user": "extra", "ansible_port": 2223}, "extra", 2223},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			m := inventory.NewManager(nil, logger.New(false), nil)
-			h := &types.Host{Name: "example.com", Address: "192.0.2.1", User: tt.user, Port: tt.port}
-			all := &types.Group{Name: "all", Hosts: map[string]*types.Host{h.Name: h}}
-			require.NoError(t, m.SetInventory(&types.Inventory{Groups: map[string]*types.Group{"all": all}}))
-			m.ApplyHostOverrides(tt.override, "")
-			hosts, err := m.GetHosts("all")
-			require.NoError(t, err)
-			require.Len(t, hosts, 1)
-			e := NewAdhocEngine(template.NewEngine(), m, tt.extra)
-			play := &types.Play{RemoteUser: "{{ login }}", Port: "{{ endpoint }}"}
-			got, err := e.resolveHostConnection(t.Context(), hosts[0], map[string]any{"login": "deploy", "endpoint": 2222}, play, false)
-			require.NoError(t, err)
-			require.Equal(t, tt.wantUser, got.User)
-			require.Equal(t, tt.wantPort, got.Port)
-		})
-	}
 }

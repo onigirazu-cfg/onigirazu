@@ -124,6 +124,9 @@ func buildVerifyReport(playbook string, result *types.PlaybookResult) *VerifyRep
 					r.Errors[host.Host] = logger.Scrub(t.Error)
 					continue
 				}
+				if len(checks) == 0 && t.Output["censored"] != nil {
+					checks = []map[string]interface{}{{"check": "hidden by no_log", "ok": true}}
+				}
 				for _, c := range checks {
 					check := maps.Clone(c)
 					for _, field := range []string{"check", "detail"} {

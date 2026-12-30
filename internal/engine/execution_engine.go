@@ -853,7 +853,7 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 	resolved := make([]types.Host, 0, len(hosts))
 	connectionErrors := make(map[string]error)
 	for _, host := range hosts {
-		h, err := e.resolveHostConnection(ctx, host, playVars0, play, false)
+		h, err := e.resolvePlayConnection(ctx, host, playVars0, play.Connection)
 		if err != nil {
 			connectionErrors[host.Name] = err
 			health.unresolved = append(health.unresolved, host.Name)
@@ -873,7 +873,17 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 
 	// Gather facts if enabled (before setting play variables so they can use facts)
 	if play.GatherFacts {
-		if err := e.hostsLeftAfterFacts(e.gatherFacts(ctx, hosts), hosts, result); err != nil {
+		failed := e.gatherFacts(ctx, hosts)
+		if play.IgnoreUnreachable {
+			maps.DeleteFunc(failed, func(name string, err error) bool {
+				skip := isUnreachableError(err.Error())
+				if skip {
+					e.logger.Warn("host %s is unreachable, continuing without facts (ignore_unreachable)", name)
+				}
+				return skip
+			})
+		}
+		if err := e.hostsLeftAfterFacts(failed, hosts, result); err != nil {
 			result.EndTime = time.Now()
 			return result, err
 		}
