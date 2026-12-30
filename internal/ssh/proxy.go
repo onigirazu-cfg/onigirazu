@@ -6,10 +6,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	sshconfig "github.com/kevinburke/ssh_config"
 	"golang.org/x/crypto/ssh"
@@ -146,7 +146,7 @@ func readSigner(path string) (ssh.Signer, error) {
 func ExpandHome(p string) string {
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, rest)
+			return home + "/" + rest // not cleaned: ".." after a symlink
 		}
 	}
 	return p
@@ -156,6 +156,11 @@ func ExpandHome(p string) string {
 // over its stdin and stdout
 func proxyCommandConn(command string, host types.Host, address string) (net.Conn, error) {
 	h, p, _ := net.SplitHostPort(address)
+	for name, value := range map[string]string{"%h": h, "%r": host.User} {
+		if strings.Contains(command, name) && !safeInCommand(value) {
+			return nil, fmt.Errorf("ProxyCommand: host %s: the value of %s has characters that a shell would run", host.Name, name)
+		}
+	}
 	r := strings.NewReplacer("%h", h, "%p", p, "%r", host.User, "%%", "%")
 	// #nosec G204 -- the ProxyCommand comes from the inventory, as in ssh
 	cmd := exec.Command("sh", "-c", r.Replace(command))
@@ -172,6 +177,13 @@ func proxyCommandConn(command string, host types.Host, address string) (net.Conn
 		return nil, fmt.Errorf("ProxyCommand: %w", err)
 	}
 	return &cmdConn{cmd: cmd, in: stdin, out: stdout, addr: pipeAddr(address)}, nil
+}
+
+// safeInCommand reports whether a host or login can stand in a shell command
+// as one word. ssh refuses such names too.
+func safeInCommand(s string) bool {
+	return !strings.HasPrefix(s, "-") && !strings.ContainsAny(s, "'`\"$\\;&<>|(){}*?[]#~!") &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 // cmdConn is a net.Conn over a command's stdin and stdout

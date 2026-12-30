@@ -53,9 +53,6 @@ func (e *Executor) Execute(
 ) (*Summary, error) {
 	startTime := time.Now()
 
-	// -e ansible_user=deploy wins over the inventory, as in a playbook run
-	e.inventoryMgr.SetConnectionOverrides(opts.Variables)
-
 	// Get target hosts
 	hosts, err := e.getTargetHosts(hostPattern)
 	if err != nil {
@@ -163,6 +160,15 @@ func (e *Executor) executeOnHost(
 		Host: host,
 		Task: task,
 	}
+
+	// -e ansible_user=deploy wins over the inventory, as in a playbook run
+	host, err := engine.AdhocConnection(ctx, e.templates, e.inventoryMgr, host, opts.Variables)
+	if err != nil {
+		result.Error = err
+		result.Duration = time.Since(startTime)
+		return result
+	}
+	result.Host = host
 
 	module, err := e.moduleRegistry.GetModule(task.Module)
 	if err != nil {

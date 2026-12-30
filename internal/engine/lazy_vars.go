@@ -19,11 +19,20 @@ type inventoryKey struct{}
 
 // AdhocVariables resolves inventory definitions with the same rules as a play.
 func AdhocVariables(ctx context.Context, templates interfaces.TemplateEngine, inv *inventory.Manager, host types.Host, vars, extra map[string]interface{}) context.Context {
-	e := ExecutionEngine{templateEngine: templates, extraVars: extra}
+	return adhocEngine(templates, inv, extra).lazyHostContext(ctx, &host, vars)
+}
+
+// AdhocConnection resolves the connection settings of a host as a play does.
+func AdhocConnection(ctx context.Context, templates interfaces.TemplateEngine, inv *inventory.Manager, host types.Host, extra map[string]interface{}) (types.Host, error) {
+	return adhocEngine(templates, inv, extra).resolveConnection(ctx, host, extra)
+}
+
+func adhocEngine(templates interfaces.TemplateEngine, inv *inventory.Manager, extra map[string]interface{}) *ExecutionEngine {
+	e := &ExecutionEngine{templateEngine: templates, extraVars: extra}
 	if inv != nil {
 		e.inventoryMgr = inv
 	}
-	return e.lazyHostContext(ctx, &host, vars)
+	return e
 }
 
 // Keep original definitions separate from data. A task may override
