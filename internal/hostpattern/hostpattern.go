@@ -217,18 +217,40 @@ func glob(pattern string) func(string) bool {
 				continue
 			}
 			i = len(pattern) - len(set) + end + 1
-			expr += "["
-			if negated {
-				expr += "^"
-			}
-			expr += strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "^", `\^`).Replace(set[:end]) + "]"
+			expr += charClass([]rune(set[:end]), negated)
 		default:
 			expr += regexp.QuoteMeta(char)
 		}
 	}
 	re, err := regexp.Compile(expr + "$")
-	if err != nil { // a set such as [z-a] has no characters
+	if err != nil { // a pattern that is not valid UTF-8
 		return func(name string) bool { return name == pattern }
 	}
 	return re.MatchString
+}
+
+// charClass drops a range that runs backwards and keeps the rest of the set,
+// as fnmatch does: [z-a0-9] is [0-9].
+func charClass(set []rune, negated bool) string {
+	var class strings.Builder
+	for i := 0; i < len(set); i++ {
+		low, high := set[i], set[i]
+		if i+2 < len(set) && set[i+1] == '-' {
+			high = set[i+2]
+			i += 2
+		}
+		if low <= high {
+			fmt.Fprintf(&class, `\x{%x}-\x{%x}`, low, high)
+		}
+	}
+	switch {
+	case class.Len() > 0 && negated:
+		return "[^" + class.String() + "]"
+	case class.Len() > 0:
+		return "[" + class.String() + "]"
+	case negated:
+		return "."
+	default:
+		return `[^\x{0}-\x{10ffff}]` // matches nothing
+	}
 }

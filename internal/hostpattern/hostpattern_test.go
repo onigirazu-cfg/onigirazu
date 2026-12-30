@@ -107,9 +107,19 @@ func TestGlob(t *testing.T) {
 		{"web[^1]", "web1", true}, {"web[]x]", "web]", true}, {"web[", "web[", true}, {"web[!", "web[!", true},
 		{"web[!]", "web[!]", true}, {"w.b", "web", false}, {`w\*`, `w\x`, true}, {"web?", "web12", false}, {"web[z-a]", "webz", false},
 		{"Web*", "web1", false}, {"*", "", true}, {"n?", "n\u00e9", true}, {"web[0-9][0-9]", "web12", true},
+		{"web[z-a0-9]", "web1", true}, {"web[z-a0-9]", "webz", false}, {"web[!z-a]", "webq", true}, {"web[a-c-e]", "web-", true},
 	} {
 		if got := Glob(tc.pattern, tc.name); got != tc.want {
 			t.Errorf("%s with %s: %v", tc.pattern, tc.name, got)
 		}
+	}
+}
+
+func TestExcludeWithBackwardRange(t *testing.T) {
+	got, err := Select("all:!web[z-a0-9]", Inventory{
+		Hosts: []string{"web1", "db1"}, Groups: map[string][]string{"all": {"web1", "db1"}},
+	})
+	if err != nil || len(got) != 1 || got[0] != "db1" {
+		t.Errorf("hosts %v, error %v", got, err)
 	}
 }
