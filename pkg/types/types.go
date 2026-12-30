@@ -1350,6 +1350,9 @@ var WithLookups = map[string]bool{
 
 // Group represents a host group
 type Group struct {
+	// FileVars are the variables of Vars that come from group_vars files: they
+	// win over the variables that any group has in the inventory itself.
+	FileVars map[string]interface{} `yaml:"-" json:"-"`
 	// KeptChildren are the children only an earlier inventory source lists.
 	KeptChildren map[string]bool        `yaml:"-" json:"-"`
 	Name         string                 `yaml:"name" json:"name"`

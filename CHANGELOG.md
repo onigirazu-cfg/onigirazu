@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check inventories with `group_vars`:** variables from `group_vars` files win over the variables that any group has in the inventory itself, as in Ansible. A value in `group_vars/all.yml` lost to the inline variables of a child group.
+- IPv6 addresses work as host names in INI inventories, with a port as `[2001:db8::1]:2222`. The name was cut at its first colon, so different hosts became one named `2001`.
 - **Check `command` tasks with `~` or `$`:** `command` expands a leading `~` or `~user`, `$VAR` and `${VAR}` in each word on the target host, as in Ansible, also inside single quotes. They reached the program as written, so `command: ls ~/app` failed. `expand_argument_vars: false` keeps the old behavior. The security policy checks the expanded command too.
 - `command`, and `command` of `docker_container` and `podman`, keep a backslash before `$` or a backquote inside double quotes, as Ansible does: `"\$HOME"` lost it. A command that ends in a backslash fails. `docker_container` checks the command before it removes a container to create it again.
 - **Check paths with `~` or `$`:** path arguments expand `~`, `~user`, `$VAR` and `${VAR}` on the target host, with the home and environment of the user the task runs as, as in Ansible. They were taken literally: `file: path=~/x` made a directory named `~`, `stat` reported an existing file as missing and `creates` ran a command it should have skipped. Unknown names stay as written. A file an older version created under such a literal name is an orphan now: `apply` removes it, `serve` and `listen` keep it. See [Paths](docs/modules/README.md#paths) for the arguments.

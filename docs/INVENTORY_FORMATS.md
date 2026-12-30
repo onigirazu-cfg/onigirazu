@@ -368,7 +368,9 @@ As in Ansible, variables are also read from `group_vars/<group>.yml` and
 `host_vars/<host>.yml` (`.yaml`, `.json`, no extension, or a directory of such files
 merged in name order). They are looked up next to each inventory file, inside an
 inventory directory, and, for `apply`/`plan`/`drift`, next to the playbook (read last,
-so they win). They override variables written in the inventory itself.
+so they win). They override variables written in the inventory itself: a value in
+`group_vars/all.yml` also wins over the `vars` of a child group in the inventory. A
+host's own variables win over both.
 
 ## Several sources and directories
 
@@ -384,7 +386,8 @@ An empty group such as `pending:` is accepted. A cycle in group children, even a
 files, is an error that names the groups; lenient mode warns and skips the child.
 
 For a host's effective variables, the engine applies `all` first, then its groups in
-ascending inheritance depth and name order, then the host's own variables. Later
+ascending inheritance depth and name order, then the `group_vars` files of the same groups
+in that order, then the host's own variables. Later
 assignments win, so child groups override parents and host variables override groups.
 
 When a host has different connection settings in several groups (in several files, or in the

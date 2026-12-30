@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -872,11 +872,7 @@ type iniHostLines struct {
 // line wins, as in Ansible.
 func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines map[string]*iniHostLines) {
 	for name, host := range hostLines {
-		// the name of an IPv6 address is cut at its first colon: other machines
-		// may have the same one
-		if len(host.lines) < 2 || slices.ContainsFunc(host.lines, func(line string) bool {
-			return strings.Count(strings.Fields(line)[0], ":") > 1
-		}) {
+		if len(host.lines) < 2 {
 			continue
 		}
 		// The entries share one map of variables: the loader puts the values of
@@ -896,6 +892,24 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 	}
 }
 
+// splitIniHostPort splits host:port. An IPv6 address has a port only when it is
+// in brackets, as in [2001:db8::1]:2222.
+func splitIniHostPort(spec string) (host, port string, hasPort bool) {
+	if strings.Contains(spec, "://") {
+		return spec, "", false
+	}
+	if _, err := netip.ParseAddr(spec); err == nil {
+		return spec, "", false
+	}
+	if inner, rest, ok := strings.Cut(strings.TrimPrefix(spec, "["), "]"); ok && strings.HasPrefix(spec, "[") {
+		if _, err := netip.ParseAddr(inner); err == nil {
+			// anything else after the bracket is a wrong port
+			return inner, strings.TrimPrefix(rest, ":"), rest != ""
+		}
+	}
+	return strings.Cut(spec, ":")
+}
+
 // laterIniHostWords are the words of a further line of a host. First come those
 // of user@host:port at its start, as settings that replace the earlier ones.
 func laterIniHostWords(line string) (words [][]string) {
@@ -905,13 +919,24 @@ func laterIniHostWords(line string) (words [][]string) {
 		words = append(words, []string{"ansible_user=" + user})
 		spec = rest
 	}
-	if _, value, ok := strings.Cut(spec, ":"); ok && !strings.Contains(spec, "://") {
+	if _, value, ok := splitIniHostPort(spec); ok {
 		var port int
 		if _, err := fmt.Sscanf(value, "%d", &port); err == nil && port > 0 {
 			words = append(words, []string{"ansible_port=" + strconv.Itoa(port)})
 		}
 	}
 	return append(words, parts[1:])
+}
+
+// quoteCloses tells whether the quote open before the word i ends in the line.
+// A lone apostrophe is not a quote.
+func quoteCloses(words []string, i int) bool {
+	for end := i + 1; end <= len(words); end++ {
+		if !openQuote(words[:end]) {
+			return true
+		}
+	}
+	return false
 }
 
 // openQuote tells whether a quote opened in the words is still open after them
@@ -942,7 +967,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 	}
 
 	hostSpec := parts[0]
-	var user, address, name string
+	var user, name string
 	port := 22
 	own := map[string]interface{}{}
 	quoted := false // the word is inside a quoted value
@@ -974,17 +999,14 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 		hostSpec = userParts[1]
 	}
 
-	if strings.Contains(hostSpec, ":") && !strings.Contains(hostSpec, "://") {
-		portParts := strings.SplitN(hostSpec, ":", 2)
-		address = portParts[0]
-		if _, err := fmt.Sscanf(portParts[1], "%d", &port); err != nil {
+	address, portText, hasPort := splitIniHostPort(hostSpec)
+	if hasPort {
+		if _, err := fmt.Sscanf(portText, "%d", &port); err != nil {
 			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, hostSpec) // the line may have passwords
 			port = 22
 		} else if port > 0 {
 			own["ansible_port"] = port
 		}
-	} else {
-		address = hostSpec
 	}
 
 	name = address
@@ -1020,10 +1042,8 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 				varParts := strings.SplitN(words[i], "=", 2)
 				key := strings.TrimSpace(varParts[0])
 				value := strings.TrimSpace(varParts[1])
-				// text in the quotes of a further line is not a setting
-				if lineOf > 0 && quoted && slices.ContainsFunc(words[i:], func(word string) bool {
-					return strings.ContainsAny(word, `'"`)
-				}) {
+				// text in quotes is not a setting for the other groups of the host
+				if len(further) > 0 && quoted && quoteCloses(words, i) {
 					continue
 				}
 

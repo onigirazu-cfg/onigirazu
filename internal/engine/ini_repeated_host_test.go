@@ -30,6 +30,7 @@ func TestIniRepeatedHost(t *testing.T) {
 		{"quote in the user", "[web]\n" + full + "\n[db]\no'connor@app ansible_host=192.0.2.2\n[db:vars]\nansible_host=192.0.2.9\n", "192.0.2.2", "o'connor", "secret", 2201, "edge"},
 		{"setting inside a note", "[web]\n" + full + "\n[db]\napp note=\"check ansible_user=backup ansible_port=1 before\"\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
 		{"address inside a note", "[web]\n" + full + "\n[db]\napp note=\"use ansible_host=192.0.2.9 here\"\n", "192.0.2.1", "deploy", "secret", 2201, "edge"},
+		{"address inside a note of the first line", "[web]\napp note=\"was ansible_host=192.0.2.9 before\" tier=edge\n[db]\napp ansible_host=192.0.2.1 ansible_user=ops ansible_port=2201 ansible_password=secret\n[x]\napp\n", "192.0.2.1", "ops", "secret", 2201, "edge"},
 		{"first line has them", "[web]\nops@app:2202 ansible_host=192.0.2.1\n[db]\napp ansible_password=secret\n", "192.0.2.1", "ops", "secret", 2202, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,6 +142,33 @@ func TestIniSourcesAndSingleLines(t *testing.T) {
 		{"quoted user on a further line", "zulu", [][2]string{
 			{"a.ini", "[alpha]\napp\n[zulu]\ndeploy@app ansible_user=\"deploy\"\n[zulu:vars]\nansible_user=fallback\n"},
 		}, nil, "deploy"},
+		{"bracketed IPv6", "west", [][2]string{
+			{"a.ini", "[east]\n[2001:db8::1]:2201 tier=east\n[west]\nops@[2001:db8::2]:2201 tier=west\n"},
+			{"b.ini", "[east]\n[2001:db8::1]:2201 tier=updated\n"},
+		}, "west", "ops"},
+		{"another machine under the same key", "blue", [][2]string{
+			{"a.ini", "[blue]\napp ansible_host=192.0.2.1 ansible_ssh_user=deploy tier=blue\n"},
+			{"b.yml", "groups:\n  green:\n    hosts:\n      app:\n        name: green.example.com\n        address: 192.0.2.2\n        vars: {ansible_ssh_user: backup, tier: green}\n"},
+		}, "blue", "deploy"},
+		{"hierarchy in the earlier file", "target", [][2]string{
+			{"a.ini", "[target]\napp tier=child\n[zulu:children]\nalpha\n[alpha]\n"},
+			{"b.yml", "groups:\n  alpha:\n    hosts:\n      app:\n        vars: {tier: child}\n  zulu:\n    hosts:\n      app:\n        vars: {tier: parent}\n"},
+		}, "child", ""},
+		{"own name, same machine", "web", [][2]string{
+			{"a.ini", "[web]\napp ansible_host=192.0.2.10 tier=canary\n"},
+			{"b.yml", "groups:\n  monitored:\n    hosts:\n      app:\n        name: app.example.com\n        address: 192.0.2.10\n        vars: {tier: stable}\n"},
+		}, "stable", ""},
+		{"apostrophe before a setting", "monitored", [][2]string{
+			{"a.ini", "[web]\napp note=worker's ansible_user=deploy label=\"production\"\n[monitored]\napp\n"},
+		}, nil, "deploy"},
+		{"siblings with a parent in the earlier file", "target", [][2]string{
+			{"a.ini", "[target]\napp tier=base\n[zulu:children]\nalpha\nbeta\n[alpha]\n[beta]\n"},
+			{"b.yml", "groups:\n  alpha:\n    hosts:\n      app:\n        vars: {tier: canary}\n  beta:\n    hosts:\n      app:\n        vars: {tier: stable}\n"},
+		}, "stable", ""},
+		{"deeper native group wins over a later name", "target", [][2]string{
+			{"a.ini", "[target]\napp tier=base\n"},
+			{"b.yml", "groups:\n  alpha:\n    children: [beta]\n  beta:\n    hosts:\n      app:\n        vars: {tier: deep}\n  zulu:\n    hosts:\n      app:\n        vars: {tier: top}\n"},
+		}, "deep", ""},
 		{"native YAML after INI", "zulu", [][2]string{
 			{"a.ini", "[alpha]\napp tier=production\n[zulu]\napp\n"},
 			{"b.yml", "groups:\n  middle:\n    hosts:\n      app:\n        vars: {tier: staging}\n"},
@@ -173,4 +201,16 @@ func TestIniSourcesAndSingleLines(t *testing.T) {
 			require.Equal(t, tc.user, got.User)
 		})
 	}
+}
+
+func TestIniIPv6Names(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	require.NoError(t, os.WriteFile(path, []byte("[a]\n2001:db8::1 tier=one\n[b]\nops@[2001:db8::2]:2201\n[c]\n2001:db8::1\n"), 0o600))
+	inv, err := parser.NewEnhancedParser(nil, logger.New(false)).ParseInventory(t.Context(), path)
+	require.NoError(t, err)
+	one, two := inv.Groups["c"].Hosts["2001:db8::1"], inv.Groups["b"].Hosts["2001:db8::2"]
+	require.NotNil(t, one)
+	require.NotNil(t, two)
+	require.Equal(t, []any{"2001:db8::1", 22, "one"}, []any{one.Address, one.Port, one.Vars["tier"]})
+	require.Equal(t, []any{"2001:db8::2", 2201, "ops"}, []any{two.Address, two.Port, two.User})
 }
