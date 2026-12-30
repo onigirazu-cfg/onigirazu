@@ -29,5 +29,5 @@ echo "$count inventories, seed $seed"
 "${python[@]}" "$HERE/gen.py" "$count" "$seed" > "$WORK/cases.json"
 cd "$ROOT"
 ONIGIRAZU_INVENTORY_CASES="$WORK/cases.json" go test -count=1 -v -run '^TestInventoryLikeAnsible$' ./internal/engine/ > "$WORK/out" 2>&1 ||
-  { grep -v '\[INFO\]' "$WORK/out" | head -100; exit 1; }
+  { grep -vE '\[(INFO|WARN)\]' "$WORK/out" | head -100; exit 1; }
 grep 'inventories agree' "$WORK/out"

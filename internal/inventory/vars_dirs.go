@@ -3,9 +3,10 @@ package inventory
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
@@ -16,11 +17,12 @@ import (
 )
 
 // Variables from group_vars/ and host_vars/ next to an inventory source, as in
-// Ansible: <dir>/group_vars/<group>.yml (or .yaml, .json, or a directory of
-// such files merged in name order) and the same for host_vars/<host>. They
-// override the variables written in the inventory itself.
+// Ansible: <dir>/group_vars/<group> is a file or a directory of such files
+// merged in name order, otherwise <group>.yml, .yaml or .json is read. The same
+// for host_vars/<host>. They override the variables written in the inventory.
 
-var varsFileExts = map[string]bool{".yml": true, ".yaml": true, ".json": true, "": true}
+// varsFileExts are the forms of a file name; the first one that exists is read
+var varsFileExts = []string{"", ".yml", ".yaml", ".json"}
 
 // loadVarsDirs reads group_vars and host_vars in dir into the loader state;
 // later sources override earlier ones
@@ -36,83 +38,113 @@ func (msl *MultiSourceLoader) loadVarsDirs(dir string) error {
 		if err != nil {
 			return err
 		}
+		labels := msl.varsSources.Hosts
+		known := func(name string) bool { return msl.hostMap[name] != nil }
+		if kind == "group_vars" {
+			labels = msl.varsSources.Groups
+			known = func(name string) bool { return msl.groupMap[name] != nil }
+		}
+		found := make(map[string]map[string]string) // name -> form -> path
 		for _, e := range entries {
-			name := e.Name()
-			if strings.HasPrefix(name, ".") {
+			file := e.Name()
+			if strings.HasPrefix(file, ".") {
 				continue
 			}
-			path := filepath.Join(dir, kind, name)
-			var vars map[string]interface{}
-			if e.IsDir() {
-				if msl.trackSources {
-					labels := msl.varsSources.Hosts
-					if kind == "group_vars" {
-						labels = msl.varsSources.Groups
-					}
-					vars, err = readVarsDirTracked(path, labels, name)
-				} else {
-					vars, err = readVarsDir(path)
-				}
-			} else {
-				ext := filepath.Ext(name)
-				if !varsFileExts[ext] {
-					continue
-				}
-				name = strings.TrimSuffix(name, ext)
-				vars, err = readVarsFile(path)
-				if msl.trackSources && err == nil {
-					labels := msl.varsSources.Hosts
-					if kind == "group_vars" {
-						labels = msl.varsSources.Groups
-					}
-					recordVarSources(labels, name, vars, path)
-				}
+			path := filepath.Join(dir, kind, file)
+			name, ext := file, filepath.Ext(file)
+			// "db.example.com" is a name, "note.txt" is not one of ours
+			if ext != "" && slices.Contains(varsFileExts, ext) && !isDir(path) {
+				name = strings.TrimSuffix(file, ext)
+			} else if ext = ""; filepath.Ext(file) != "" && !known(name) {
+				continue
 			}
-			if err != nil {
-				return fmt.Errorf("%s: %w", path, err)
+			if found[name] == nil {
+				found[name] = make(map[string]string)
+			}
+			found[name][ext] = path
+		}
+		for name, forms := range found {
+			var files []string
+			used := ""
+			for _, ext := range varsFileExts {
+				path, ok := forms[ext]
+				switch {
+				case !ok:
+				case used != "":
+					msl.logger.Warn("%s is not read, %s is there, as in Ansible", path, used)
+				case isDir(path):
+					used = path
+					if files, err = varsFilesIn(path); err != nil {
+						return err
+					}
+				default:
+					used, files = path, []string{path}
+				}
 			}
 			if target[name] == nil {
 				target[name] = make(map[string]interface{})
 			}
-			for k, v := range vars {
-				target[name][k] = v
+			own := make(map[string]interface{})
+			for _, path := range files {
+				vars, err := readVarsFile(path)
+				if err != nil {
+					return fmt.Errorf("%s: %w", path, err)
+				}
+				if msl.trackSources {
+					recordVarSources(labels, name, vars, path)
+				}
+				maps.Copy(target[name], vars)
+				maps.Copy(own, vars)
+				msl.logger.Debug("Loaded %d variables from %s", len(vars), path)
 			}
-			msl.logger.Debug("Loaded %d variables from %s", len(vars), path)
+			if kind == "group_vars" && len(own) > 0 {
+				dirs := make([]map[string]interface{}, msl.varsDirsRead+1)
+				copy(dirs, msl.groupVarsDirs[name])
+				dirs[msl.varsDirsRead] = own
+				msl.groupVarsDirs[name] = dirs
+			}
 		}
 	}
+	msl.varsDirsRead++
 	return nil
 }
 
-func readVarsDir(dir string) (map[string]interface{}, error) {
-	return readVarsDirTracked(dir, nil, "")
+// isDir follows links.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
-func readVarsDirTracked(dir string, labels map[string]map[string]string, name string) (map[string]interface{}, error) {
-	entries, err := os.ReadDir(dir)
+// varsFilesIn are the files of a directory such as group_vars/web and of the
+// directories in it, in name order.
+func varsFilesIn(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir) // sorted by name
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(entries))
+	var files []string
 	for _, e := range entries {
-		if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") && varsFileExts[filepath.Ext(e.Name())] {
-			names = append(names, e.Name())
+		name, ext := e.Name(), filepath.Ext(e.Name())
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, "~") {
+			continue
 		}
-	}
-	sort.Strings(names)
-	merged := make(map[string]interface{})
-	for _, n := range names {
-		vars, err := readVarsFile(filepath.Join(dir, n))
+		path := filepath.Join(dir, name)
+		if !isDir(path) {
+			if slices.Contains(varsFileExts, ext) {
+				files = append(files, path)
+			}
+			continue
+		}
+		if ext != "" {
+			continue
+		}
+		inner, err := varsFilesIn(path)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", n, err)
+			return nil, err
 		}
-		if labels != nil {
-			recordVarSources(labels, name, vars, filepath.Join(dir, n))
-		}
-		for k, v := range vars {
-			merged[k] = v
-		}
+		files = append(files, inner...)
 	}
-	return merged, nil
+	return files, nil
 }
 
 func readVarsFile(path string) (map[string]interface{}, error) {
@@ -142,7 +174,7 @@ func (msl *MultiSourceLoader) applyVarsFiles() {
 		if group.Vars == nil {
 			group.Vars = make(map[string]interface{})
 		}
-		group.FileVars = vars
+		group.FileVars = msl.groupVarsDirs[name]
 		for k, v := range vars {
 			group.Vars[k] = v
 			if msl.trackSources {

@@ -47,6 +47,11 @@ type MultiSourceLoader struct {
 	// more directories with group_vars/ and host_vars/ (the playbook's),
 	// read after the sources, so they win
 	extraVarsDirs []string
+	// those of the sources; read when all hosts and groups are known
+	varsDirs []string
+	// group_vars of each directory: group -> number of the directory -> variables
+	groupVarsDirs map[string][]map[string]interface{}
+	varsDirsRead  int
 }
 
 // TrackSources enables variable source tracking for subsequent loads.
@@ -107,6 +112,8 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	msl.groupMap = make(map[string]*types.Group)
 	msl.hostOrder = make([]string, 0)
 	msl.bareKept = make(map[groupMember]bool)
+	msl.varsDirs, msl.varsDirsRead = nil, 0
+	msl.groupVarsDirs = make(map[string][]map[string]interface{})
 	msl.joined = joinedHosts{hosts: make(map[string]*joinedHost)}
 	msl.groupVarsFiles = make(map[string]map[string]interface{})
 	msl.hostVarsFiles = make(map[string]map[string]interface{})
@@ -134,6 +141,11 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	msl.finishJoined()
 	msl.finishUngrouped()
 
+	for _, dir := range msl.varsDirs {
+		if err := msl.loadVarsDirs(dir); err != nil {
+			return nil, fmt.Errorf("failed to load group_vars/host_vars: %w", err)
+		}
+	}
 	for _, dir := range msl.extraVarsDirs {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
@@ -196,9 +208,7 @@ func (msl *MultiSourceLoader) loadSingleSource(ctx context.Context, path string)
 	if info.IsDir() {
 		varsDir = absPath
 	}
-	if err := msl.loadVarsDirs(varsDir); err != nil {
-		return fmt.Errorf("failed to load group_vars/host_vars: %w", err)
-	}
+	msl.varsDirs = append(msl.varsDirs, varsDir)
 
 	// Handle different source types
 	if info.IsDir() {
