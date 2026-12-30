@@ -926,56 +926,25 @@ func splitIniHostPort(spec string) (host, port string, hasPort bool) {
 
 // laterIniHostWords are the words of a further line of a host. First come those
 // of user@host:port at its start, as settings that replace the earlier ones.
-func laterIniHostWords(line string) (words [][]string) {
-	parts := strings.Fields(line)
+func laterIniHostWords(parts []string) (words []string) {
 	spec := parts[0]
 	if user, rest, ok := strings.Cut(spec, "@"); ok {
-		words = append(words, []string{types.LoginInName + "=" + user})
+		words = append(words, types.LoginInName+"="+user)
 		spec = rest
 	}
 	if _, value, ok := splitIniHostPort(spec); ok {
 		var port int
 		if _, err := fmt.Sscanf(value, "%d", &port); err == nil && port > 0 {
-			words = append(words, []string{"ansible_port=" + strconv.Itoa(port)})
+			words = append(words, "ansible_port="+strconv.Itoa(port))
 		}
 	}
-	return append(words, parts[1:])
-}
-
-// quoteCloses tells whether the quote open before the word i ends in the line.
-// A lone apostrophe is not a quote.
-func quoteCloses(words []string, i int) bool {
-	for end := i + 1; end <= len(words); end++ {
-		if !openQuote(words[:end]) {
-			return true
-		}
-	}
-	return false
-}
-
-// openQuote tells whether a quote opened in the words is still open after them
-func openQuote(words []string) bool {
-	var quote rune
-	escaped := false
-	for _, c := range strings.Join(words, " ") {
-		switch {
-		case escaped:
-			escaped = false
-		case c == '\\' && quote != '\'':
-			escaped = true
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case c == quote:
-			quote = 0
-		}
-	}
-	return quote != 0
+	return append(words, parts[1:]...)
 }
 
 // parseIniHostLine parses a host from INI format: its line and any further
 // lines of the same host
 func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...string) *types.Host {
-	parts := strings.Fields(line)
+	parts, warning := iniWords(line)
 	if len(parts) == 0 {
 		return nil
 	}
@@ -984,8 +953,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 	var user, name string
 	port := 22
 	own := map[string]interface{}{}
-	quoted := false // the word is inside a quoted value
-	lineOf := 0     // the line of the host the word is on
+	lineOf := 0 // the line of the host the word is on
 	setOn := map[string]int{}
 	// the value of an earlier line does not come back
 	replaceEarlier := func(name string) {
@@ -994,14 +962,10 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 		}
 		setOn[name] = lineOf
 	}
-	// quotes and templates are not read here: such a value does not replace the
-	// one of a group
+	// an empty value and a template do not replace the value of a group
 	setOwn := func(name, value string) bool {
-		if quoted || value == "" {
-			return false
-		}
 		replaceEarlier(name)
-		if !strings.ContainsAny(value[:1], `'"`) && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+		if value != "" && !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
 			own[name] = value
 			return true
 		}
@@ -1016,13 +980,24 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 	}
 
 	address, portText, hasPort := splitIniHostPort(hostSpec)
+	if warning != "" {
+		warning += ", quote the value"
+	}
 	if hasPort {
 		if _, err := fmt.Sscanf(portText, "%d", &port); err != nil {
-			p.logger.Warn("Invalid port in line %d: %s, using default 22", lineNum, hostSpec) // the line may have passwords
+			if warning != "" {
+				warning += ". "
+			}
+			warning += "invalid port, using default 22"
 			port = 22
 		} else if port > 0 {
 			own["ansible_port"] = port
 		}
+	}
+
+	// The join reparses lines that already emitted their warnings.
+	if len(further) == 0 && warning != "" {
+		p.logger.Warn("INI host line %d: %s", lineNum, warning)
 	}
 
 	name = address
@@ -1036,33 +1011,14 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 		HostLine: own,
 	}
 
-	type lineWords struct {
-		line  int
-		words []string
-	}
-	all := []lineWords{{0, parts[1:]}}
-	for n, more := range further {
-		for _, words := range laterIniHostWords(more) {
-			all = append(all, lineWords{n + 1, words})
+	words := parts[1:]
+	for lineOf = 0; lineOf <= len(further); lineOf++ {
+		if lineOf > 0 {
+			parts, _ = iniWords(further[lineOf-1])
+			words = laterIniHostWords(parts)
 		}
-	}
-	for _, part := range all { // quotes and comments end with their line
-		words := part.words
-		lineOf = part.line
-		for i := range words {
-			quoted = openQuote(words[:i])
-			if strings.HasPrefix(words[i], "#") && !quoted {
-				break // the rest is a comment
-			}
-			if strings.Contains(words[i], "=") {
-				varParts := strings.SplitN(words[i], "=", 2)
-				key := strings.TrimSpace(varParts[0])
-				value := strings.TrimSpace(varParts[1])
-				// text in quotes is not a setting
-				if quoted && quoteCloses(words, i) {
-					continue
-				}
-
+		for _, word := range words {
+			if key, value, ok := strings.Cut(word, "="); ok {
 				if key == types.LoginInName { // of a further line
 					if own["onigirazu_user"] == nil && own["ansible_ssh_user"] == nil {
 						delete(own, "ansible_user")
@@ -1085,7 +1041,7 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 					// not for the connection, but it still replaces the group's
 					if n, err := strconv.Atoi(value); setting != "ansible_port" {
 						setOwn(key, value)
-					} else if err == nil && n > 0 && !quoted {
+					} else if err == nil && n > 0 {
 						replaceEarlier(key)
 						own[key] = n
 					}
@@ -1098,16 +1054,14 @@ func (p *InventoryParser) parseIniHostLine(line string, lineNum int, further ...
 				case "ansible_port":
 					if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 						host.Port = port
-						if !quoted {
-							replaceEarlier(key)
-						}
-						if _, err := strconv.Atoi(value); err == nil && port > 0 && !quoted {
+						replaceEarlier(key)
+						if _, err := strconv.Atoi(value); err == nil && port > 0 {
 							own[key] = port
 						}
 					}
 				case "ansible_user":
 					host.User = value
-					if usable := setOwn(key, value); usable || !quoted && value != "" && setOn[types.LoginInName] < lineOf {
+					if usable := setOwn(key, value); usable || setOn[types.LoginInName] < lineOf {
 						delete(own, types.LoginInName)
 					}
 				case "ansible_ssh_private_key_file":

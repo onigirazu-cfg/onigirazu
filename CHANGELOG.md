@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check INI inventories with `#`, a backslash or quotes on a host line:** [host lines](docs/INVENTORY_FORMATS.md#ini) now follow Ansible's quoting rules. Quotes are removed and spaces inside them stay in the value. An unquoted `#` starts a comment even within a value, and an unquoted backslash escapes the next character. Use single quotes to keep both, as in `label='rack #2'` and `ansible_user='CORP\admin'`.
 - **Check inventories that use `ansible_ssh_user`, `ansible_ssh_host`, `ansible_ssh_port` or two names for one setting:** connection names now follow [Ansible priority](docs/INVENTORY_FORMATS.md#host-variables). For example, a group's `ansible_ssh_user` wins over a host's `ansible_user`. `ansible_ssh_host` was ignored and now sets the address. `ansible_ssh_password` is read too. Text such as `ansible_user=x` inside a quoted value of an INI host line is no longer a setting.
 - A password in `host_vars` wins over the one a YAML or dynamic inventory gives the host. Variables from `host_vars` no longer stay in the cached output of an inventory script after the file is gone.
 - **Check inventories with `group_vars`:** variables from `group_vars` files win over the variables that any group has in the inventory itself, as in Ansible. A value in `group_vars/all.yml` lost to the inline variables of a child group.

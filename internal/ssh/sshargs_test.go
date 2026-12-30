@@ -25,6 +25,7 @@ func TestParseSSHArgs(t *testing.T) {
 		{"-o ProxyJump=bastion", sshOptions{ProxyJump: "bastion"}},
 		{"-o ProxyJump=none", sshOptions{}},
 		{`-o ProxyCommand="ssh -W %h:%p bastion"`, sshOptions{ProxyCommand: "ssh -W %h:%p bastion"}},
+		{`-o ProxyCommand="ssh -W %h:%p bastion.example.com"`, sshOptions{ProxyCommand: "ssh -W %h:%p bastion.example.com"}},
 		{`-o 'ProxyCommand ssh -W %h:%p bastion'`, sshOptions{ProxyCommand: "ssh -W %h:%p bastion"}},
 		{"-o proxycommand=none -C -v", sshOptions{}},
 	}
