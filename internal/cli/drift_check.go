@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/diffview"
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -150,7 +152,8 @@ func runPlaybookContext(ctx context.Context, args []string) (*types.PlaybookResu
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if result == nil && err != nil {
+	// a pattern that names no hosts was not checked, the plays before it do not make up for it
+	if err != nil && (result == nil || errors.Is(err, hostpattern.ErrInvalid)) {
 		return nil, err
 	}
 	return result, nil

@@ -137,7 +137,10 @@ func runRollback(cmd *cobra.Command, args []string) error {
 	}
 	executor.WithHosts(func(name string) (types.Host, error) {
 		hosts, err := invManager.GetHosts(name)
-		if err != nil || len(hosts) == 0 {
+		if err != nil {
+			return types.Host{}, err
+		}
+		if len(hosts) == 0 {
 			return types.Host{}, fmt.Errorf("not in the inventory")
 		}
 		return hosts[0], nil

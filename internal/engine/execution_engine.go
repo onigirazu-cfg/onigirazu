@@ -23,6 +23,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/asyncjob"
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
 	"github.com/onigirazu-cfg/onigirazu/internal/facts"
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/managed"
@@ -567,6 +568,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.callbackPlaybookStart(ctx, playbook)
 
 	// Execute each play
+	var patternErr error
 	contextCancelled := false
 	for i, play := range playbook.Plays {
 		// Check for context cancellation (graceful shutdown)
@@ -606,6 +608,10 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 			e.logger.Error("Play '%s' failed: %v", play.Name, err)
 			result.Failed = true
 			result.Error = err.Error()
+			if errors.Is(err, hostpattern.ErrInvalid) {
+				patternErr = err
+				break
+			}
 
 			// Check if error is due to context cancellation (graceful shutdown)
 			if err == context.Canceled || strings.Contains(err.Error(), "context canceled") {
@@ -701,7 +707,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 		return result, fmt.Errorf("task execution canceled: %w", ctx.Err())
 	}
 
-	return result, nil
+	return result, patternErr
 }
 
 // executePlay executes a single play
@@ -3147,11 +3153,13 @@ func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variabl
 	case "localhost", "127.0.0.1", "::1":
 		return types.Host{Name: name, Address: "127.0.0.1", Vars: map[string]interface{}{"onigirazu_connection": "local"}}, nil
 	}
-	if hosts, err := e.inventoryMgr.GetHosts(name); err == nil {
-		for _, h := range hosts {
-			if h.Name == name {
-				return e.resolveConnection(ctx, h, variables)
-			}
+	hosts, err := e.inventoryMgr.GetHosts(name)
+	if err != nil {
+		return types.Host{}, err
+	}
+	for _, h := range hosts {
+		if h.Name == name {
+			return e.resolveConnection(ctx, h, variables)
 		}
 	}
 	return types.Host{Name: name, Address: name, Port: 22, Vars: map[string]interface{}{}}, nil

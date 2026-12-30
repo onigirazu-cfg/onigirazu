@@ -17,6 +17,32 @@ script or a list of hosts.
 A file with another or no extension is detected from its content: executable script,
 plain list, then JSON, YAML, TOML and INI are tried in that order.
 
+## Host patterns
+
+A play's `hosts:` selects its targets. `--limit` narrows that selection.
+Both accept the same patterns.
+
+| Pattern | Meaning |
+|---------|---------|
+| `web:db`, `web,db`, `web db` | Hosts in either group, once each |
+| `web:&db` | Hosts in both groups |
+| `web:&db:!web3` | Hosts in both groups except `web3` |
+| `!web3` | All hosts except `web3` |
+| `we*`, `web?`, `web[ab]` | Case-sensitive globs on group and host names |
+| `~web\d+` | Names starting with `web` followed by digits |
+| `web[0]`, `web[-1]` | First or last host in `web` |
+| `web[0:2]`, `web[1:]` | First three hosts or all hosts from the second onward |
+
+Plain names and patterns are combined first. Each `&` narrows the result.
+Each `!` then removes hosts. With only `&` or `!` parts, selection starts with `all`.
+Subscripts count from zero in inventory order and include the end index.
+Regexes match from the start of a name and use Go's RE2 syntax. Lookahead
+is unsupported. An invalid regex stops the run,
+and so does an index a group does not have, such as `web[9]` with three hosts.
+
+One difference from Ansible: a glob or regex never matches the group `all` by its name. `a*` selects the
+hosts and groups that start with `a`. Ansible selects every host, because `all` starts with `a` too.
+
 ## YAML
 
 ```yaml

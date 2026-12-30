@@ -492,7 +492,10 @@ Examples:
 				AutoRollback: autoRollback, Scope: rollbackScope})
 			restorer := rollback.NewRollbackExecutor(nil, moduleRegistry, log).WithHosts(func(name string) (types.Host, error) {
 				hosts, err := inventoryManager.GetHosts(name)
-				if err != nil || len(hosts) == 0 {
+				if err != nil {
+					return types.Host{}, err
+				}
+				if len(hosts) == 0 {
 					return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
 				}
 				return hosts[0], nil
