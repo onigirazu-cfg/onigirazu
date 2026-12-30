@@ -223,7 +223,8 @@ type Inventory struct {
 
 // Task represents a single task
 type Task struct {
-	Name string `yaml:"name"`
+	Warnings []string `yaml:"-" json:"-"`
+	Name     string   `yaml:"name"`
 	// NameGenerated: the task had no name and the parser gave it one; results
 	// show the module name instead, as Ansible does (keys keep the name)
 	NameGenerated bool                   `yaml:"-" json:"-"`
@@ -325,12 +326,69 @@ type Task struct {
 	OnceGroup string `yaml:"-" json:"-"`
 }
 
-// UnmarshalYAML implements custom YAML unmarshaling for Task
-// Supports both old syntax (with args:) and new syntax (inline args)
-func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
-	// First try to unmarshal as a map to get all fields
+// TaskKeyError identifies invalid task keys in files loaded during expansion.
+type TaskKeyError string
+
+func (e TaskKeyError) Error() string { return string(e) }
+
+// taskAction checks Ansible syntax before any key can be mistaken for a module.
+func (t *Task) taskAction(fields map[string]any, reserved map[string]bool, line int) (string, error) {
+	var actions, unsupported []string
+	keys := slices.Sorted(maps.Keys(fields))
+	for _, key := range keys {
+		v := fields[key]
+		switch key {
+		case "collections":
+			continue
+		case "any_errors_fatal", "become_exe", "become_flags", "connection", "debugger", "diff", "module_defaults", "port", "remote_user":
+			if v == nil || v == "" || key == "debugger" && v == "never" {
+				continue
+			}
+			if defaults, ok := v.(map[string]any); key == "module_defaults" && ok && len(defaults) == 0 {
+				continue
+			}
+			unsupported = append(unsupported, key)
+		case "block", "include", "include_tasks", "import_tasks":
+			actions = append(actions, key)
+		default:
+			if !reserved[key] {
+				actions = append(actions, key)
+			}
+		}
+	}
+	name := t.Name
+	if name == "" && len(actions) > 0 {
+		name = actions[0]
+	}
+	label := fmt.Sprintf("line %d: task %q", line, name)
+	for _, key := range unsupported {
+		t.Warnings = append(t.Warnings, fmt.Sprintf("task %q: %s is not supported and has no effect", name, key))
+	}
+	if len(actions) > 1 {
+		return "", TaskKeyError(fmt.Sprintf("%s: conflicting action statements: %s", label, strings.Join(actions, ", ")))
+	}
+	if _, block := fields["block"]; block {
+		for _, key := range keys {
+			switch key {
+			case "register", "loop", "loop_control", "until", "retries", "delay", "changed_when", "failed_when", "async", "poll":
+			default:
+				if !strings.HasPrefix(key, "with_") {
+					continue
+				}
+			}
+			return "", TaskKeyError(fmt.Sprintf("%s: '%s' is not a valid attribute for a block", label, key))
+		}
+	}
+	if len(actions) == 1 && !reserved[actions[0]] {
+		return actions[0], nil
+	}
+	return "", nil
+}
+
+// UnmarshalYAML accepts both explicit module: and Ansible task syntax.
+func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 	var taskMap map[string]interface{}
-	if err := unmarshal(&taskMap); err != nil {
+	if err := value.Decode(&taskMap); err != nil {
 		return err
 	}
 	shortModuleKeys(taskMap)
@@ -386,6 +444,16 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	for key := range taskMap {
 		if strings.HasPrefix(key, "with_") {
 			reservedFields[key] = true
+		}
+	}
+
+	t.Name, _ = taskMap["name"].(string)
+	var action string
+	if _, explicit := taskMap["module"]; !explicit {
+		var err error
+		action, err = t.taskAction(taskMap, reservedFields, value.Line)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -485,25 +553,15 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		t.Loop = &Loop{Lookup: name, Terms: value}
 	}
 
-	// block / rescue / always: nested task lists
-	for key, target := range map[string]*[]Task{"block": &t.Block, "rescue": &t.Rescue, "always": &t.Always} {
-		raw, ok := taskMap[key]
-		if !ok {
-			continue
+	// Decode nested tasks from the original nodes to keep their line numbers.
+	if taskMap["block"] != nil || taskMap["rescue"] != nil || taskMap["always"] != nil {
+		var nested struct{ Block, Rescue, Always []Task }
+		if err := value.Decode(&nested); err != nil {
+			return err
 		}
-		data, err := yaml.Marshal(raw)
-		if err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
-		if err := yaml.Unmarshal(data, target); err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
+		t.Block, t.Rescue, t.Always = nested.Block, nested.Rescue, nested.Always
 	}
 
-	// Extract basic fields
-	if name, ok := taskMap["name"].(string); ok {
-		t.Name = name
-	}
 	// Extract module field first (will be overridden later if it's a map)
 	if module, ok := taskMap["module"].(string); ok {
 		t.Module = module
@@ -595,6 +653,7 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	case string:
 		t.Notify = []string{notify}
 	case []interface{}:
+		t.Notify = []string{} // an empty list stops the notify of a block
 		for _, n := range notify {
 			if nStr, ok := n.(string); ok {
 				t.Notify = append(t.Notify, nStr)
@@ -761,46 +820,10 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 					}
 				}
 			}
-		} else {
-			// New simplified syntax: check for non-reserved fields that are maps
-			// These represent module definitions (e.g., package:, user:, template:)
-			moduleFound := false
-			for key, value := range taskMap {
-				if !reservedFields[key] {
-					// Check if this field is a map (indicating it's a module definition)
-					if moduleMap, ok := value.(map[string]interface{}); ok {
-						// This is the new syntax: field name is the module name
-						t.Module = key
-						t.Args = moduleMap
-						moduleFound = true
-						break
-					} else if moduleMapInterface, ok := value.(map[interface{}]interface{}); ok {
-						// Handle map[interface{}]interface{} (YAML default)
-						t.Module = key
-						t.Args = make(map[string]interface{})
-						for k, v := range moduleMapInterface {
-							if keyStr, ok := k.(string); ok {
-								t.Args[keyStr] = v
-							}
-						}
-						moduleFound = true
-						break
-					}
-				}
-			}
-
-			// If no module found with new syntax, fallback to inline args
-			if !moduleFound {
-				for key, value := range taskMap {
-					if !reservedFields[key] {
-						t.Args[key] = value
-					}
-				}
-			}
 		}
 	}
 
-	if err := t.applyShortForm(taskMap, reservedFields); err != nil {
+	if err := t.applyShortForm(taskMap, action); err != nil {
 		return err
 	}
 	CanonicalArgs(t.Module, t.Args)
@@ -1622,7 +1645,21 @@ func (p *Play) UnmarshalYAML(value *yaml.Node) error {
 	for _, key := range unsupported {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("play %q: %s is not supported and has no effect", p.Name, key))
 	}
+	for _, list := range [][]Task{p.PreTasks, p.Tasks, p.PostTasks, p.Handlers, p.HealthCheck} {
+		p.AddTaskWarnings(list)
+	}
 	return nil
+}
+
+// AddTaskWarnings collects warnings before include tasks are replaced.
+func (p *Play) AddTaskWarnings(tasks []Task) {
+	for i := range tasks {
+		t := &tasks[i]
+		p.Warnings = append(p.Warnings, t.Warnings...)
+		p.AddTaskWarnings(t.Block)
+		p.AddTaskWarnings(t.Rescue)
+		p.AddTaskWarnings(t.Always)
+	}
 }
 
 // UnmarshalYAML accepts the Ansible forms of a role reference: a bare name

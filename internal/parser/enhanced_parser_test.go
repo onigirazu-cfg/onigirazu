@@ -951,3 +951,32 @@ func TestPlayKeywords(t *testing.T) {
 		require.ErrorContains(t, err, key)
 	}
 }
+
+func TestTaskKeywordWarnings(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "roles/demo/tasks"), 0700))
+	for path, src := range map[string]string{
+		"roles/demo/tasks/main.yml": "- {name: role, debug: {}, remote_user: hidden}",
+		"more.yml":                  "- {name: included, debug: {}, connection: hidden}",
+		"play.yml": `- hosts: all
+  roles: [demo]
+  tasks:
+    - block:
+        - {name: nested, debug: {}, diff: true, loop: [a, b]}
+    - include_tasks: more.yml
+    - import_tasks: more.yml
+    - include_role: {name: demo}
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, path), []byte(src), 0600))
+	}
+	log := &mockLogger{warnMessages: []string{}}
+	book, err := NewEnhancedParser(&mockTemplateEngine{}, log).ParsePlaybook(t.Context(), filepath.Join(dir, "play.yml"))
+	require.NoError(t, err)
+	require.Len(t, log.warnMessages, 3)
+	require.ElementsMatch(t, []string{
+		`task "nested": diff is not supported and has no effect`,
+		`task "included": connection is not supported and has no effect`,
+		`task "role": remote_user is not supported and has no effect`,
+	}, book.Plays[0].Warnings)
+}

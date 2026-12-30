@@ -22,14 +22,19 @@ import (
 
 const maxImportDepth = 16
 
+type playSource struct {
+	path  string
+	index int
+}
+
 // expandImportPlaybooks returns the playbook with its imports replaced by
-// their plays, and the directory each play came from (nil: no imports)
-func expandImportPlaybooks(content []byte, dir string, depth int) ([]byte, []string, error) {
+// their plays, and the source of each play (nil: no imports)
+func expandImportPlaybooks(content []byte, path string, depth int) ([]byte, []playSource, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(content, &doc); err != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.SequenceNode {
 		return content, nil, nil // the plays: form, or an error the parser reports
 	}
-	plays, dirs, found, err := importItems(doc.Content[0], dir, depth)
+	plays, sources, found, err := importItems(doc.Content[0], path, depth)
 	if err != nil || !found {
 		return content, nil, err
 	}
@@ -37,21 +42,21 @@ func expandImportPlaybooks(content []byte, dir string, depth int) ([]byte, []str
 	if err != nil {
 		return nil, nil, err
 	}
-	return out, dirs, nil
+	return out, sources, nil
 }
 
-func importItems(seq *yaml.Node, dir string, depth int) ([]*yaml.Node, []string, bool, error) {
+func importItems(seq *yaml.Node, source string, depth int) ([]*yaml.Node, []playSource, bool, error) {
 	if depth > maxImportDepth {
 		return nil, nil, false, fmt.Errorf("import_playbook nested deeper than %d", maxImportDepth)
 	}
 	var plays []*yaml.Node
-	var dirs []string
+	var sources []playSource
 	found := false
-	for _, item := range seq.Content {
+	for i, item := range seq.Content {
 		target, isImport := importTarget(item)
 		if !isImport {
 			plays = append(plays, item)
-			dirs = append(dirs, dir)
+			sources = append(sources, playSource{source, i})
 			continue
 		}
 		found = true
@@ -63,7 +68,7 @@ func importItems(seq *yaml.Node, dir string, depth int) ([]*yaml.Node, []string,
 		}
 		path := target
 		if !filepath.IsAbs(path) {
-			path = filepath.Join(dir, path)
+			path = filepath.Join(filepath.Dir(source), path)
 		}
 		data, err := vault.ReadFile(path) // #nosec G304 -- a playbook the playbook imports
 		if err != nil {
@@ -76,7 +81,7 @@ func importItems(seq *yaml.Node, dir string, depth int) ([]*yaml.Node, []string,
 		if len(sub.Content) == 0 || sub.Content[0].Kind != yaml.SequenceNode {
 			return nil, nil, false, fmt.Errorf("import_playbook %s: not a list of plays", target)
 		}
-		subPlays, subDirs, _, err := importItems(sub.Content[0], filepath.Dir(path), depth+1)
+		subPlays, subSources, _, err := importItems(sub.Content[0], path, depth+1)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -85,9 +90,9 @@ func importItems(seq *yaml.Node, dir string, depth int) ([]*yaml.Node, []string,
 			applyImportOptions(play, vars, tags)
 		}
 		plays = append(plays, subPlays...)
-		dirs = append(dirs, subDirs...)
+		sources = append(sources, subSources...)
 	}
-	return plays, dirs, found, nil
+	return plays, sources, found, nil
 }
 
 func importTarget(item *yaml.Node) (string, bool) {

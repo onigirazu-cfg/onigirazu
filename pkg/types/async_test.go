@@ -1,13 +1,14 @@
 package types
 
-import "testing"
+import (
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
 
 func TestTaskAsyncPoll(t *testing.T) {
 	var task Task
-	if err := task.UnmarshalYAML(func(v interface{}) error {
-		*(v.(*map[string]interface{})) = map[string]interface{}{"command": "sleep 1", "async": 60, "poll": "5"}
-		return nil
-	}); err != nil {
+	if err := yaml.Unmarshal([]byte(`{command: sleep 1, async: 60, poll: "5"}`), &task); err != nil {
 		t.Fatal(err)
 	}
 	if task.Module != "command" || task.Async != 60 || task.Poll != 5 || !task.PollSet {

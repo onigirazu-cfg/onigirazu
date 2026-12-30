@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check tasks for misspelled keys:** A typo such as `whenn` next to `debug` now stops the run. The task used to run without its condition. Blocks reject task options that had no effect, such as `loop` and `register`. `notify` of a block was ignored, now it applies to its tasks without a `notify` of their own.
+- `apply`, `validate` and `lint` warn about unsupported task keywords such as `remote_user` and `module_defaults`. A mapping under `module_defaults` could previously be mistaken for the module.
 - **Check playbooks for play keywords that had no effect:** `check_mode`, `no_log`, `ignore_unreachable` and `timeout` of a play are the defaults of its tasks. They were ignored without a message: a play with `check_mode: true` made real changes, and one with `no_log: true` printed secrets. `timeout` of a task was ignored too, it limits each attempt now. A template in `no_log` hides the output, before it hid nothing.
 - An unknown key of a play, such as a typo, stops the run, as in Ansible. `apply` and `validate` warn about keywords of Ansible that have no effect here, such as `remote_user`, `port` or `module_defaults`. A template in `check_mode`, `ignore_unreachable` or `timeout` is an error, before it was ignored.
 - `ignore_unreachable` hides only a lost connection. It also hid a failed command with words such as "connection refused" in its output.
