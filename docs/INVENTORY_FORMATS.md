@@ -37,7 +37,8 @@ Plain names and patterns are combined first. Each `&` narrows the result.
 Each `!` then removes hosts. With only `&` or `!` parts, selection starts with `all`.
 Subscripts count from zero in inventory order and include the end index.
 Regexes match from the start of a name and use Go's RE2 syntax. Lookahead
-is unsupported. An invalid regex stops the run.
+is unsupported. An invalid regex stops the run,
+and so does an index a group does not have, such as `web[9]` with three hosts.
 
 One difference from Ansible: a glob or regex never matches the group `all` by its name. `a*` selects the
 hosts and groups that start with `a`. Ansible selects every host, because `all` starts with `a` too.

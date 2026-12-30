@@ -1,6 +1,7 @@
 package hostpattern
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -26,9 +27,6 @@ func TestSelect(t *testing.T) {
 		{"web[1:]", "web2 web3"},
 		{"web[0-1]", "web1 web2"},
 		{"web[0:2]", "web1 web2 web3"},
-		{"web[9]", ""},
-		{"web[-4]", ""},
-		{"web[12]", ""},
 		{"app[0]", "app[0]"},
 		{"web[ab]", "weba webb"},
 		{"web[!ab]", "web1 web2 web3"},
@@ -53,6 +51,9 @@ func TestSelect(t *testing.T) {
 		{"web[1:9]", "web2 web3"},
 		{"web[2:1]", ""},
 		{"a*", "aabb app[0]"},
+		{"web1,~^2001:db8::1$", "web1 2001:db8::1"},
+		{"web[1-3]:!web[^1]", "web2 web3"},
+		{"edge[5:9]", ""},
 		{"web:!a*", "web1 web2 web3"},
 		{"~[ad]", "web2 web3 db1 aabb app[0]"},
 	} {
@@ -80,5 +81,18 @@ func TestDottedGroupAndHost(t *testing.T) {
 	got, err := Select("db.example.com", inv)
 	if err != nil || !slices.Equal(got, inv.Hosts) {
 		t.Fatalf("got %v, %v, want %v", got, err, inv.Hosts)
+	}
+}
+
+func TestSelectErrors(t *testing.T) {
+	inv := Inventory{Hosts: []string{"web1"}, Groups: map[string][]string{"all": {"web1"}, "web": {"web1"}, "none": nil}}
+	for _, pattern := range []string{"web[9]", "web[12]", "all:!web[9]", "all:!web[-2]", "~["} {
+		_, err := Select(pattern, inv)
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", pattern, err)
+		}
+	}
+	if got, err := Select("none[0]", inv); err != nil || len(got) != 0 {
+		t.Errorf("none[0]: %v, %v", got, err)
 	}
 }

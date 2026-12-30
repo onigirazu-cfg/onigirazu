@@ -48,3 +48,19 @@ func TestExplicitLocalhostInPattern(t *testing.T) {
 		require.Equal(t, address, hosts[0].Address, pattern)
 	}
 }
+
+func TestPatternKeepsTheEntryOfItsGroup(t *testing.T) {
+	m := createTestManager()
+	require.NoError(t, m.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
+		"blue":  {Name: "blue", Hosts: map[string]*types.Host{"app": {Name: "app", Address: "192.0.2.1"}}},
+		"green": {Name: "green", Hosts: map[string]*types.Host{"app": {Name: "app", Address: "192.0.2.2"}}},
+	}}))
+	for pattern, address := range map[string]string{
+		"green": "192.0.2.2", "green:!missing": "192.0.2.2", "blue:&green": "192.0.2.1", "app:missing": "192.0.2.1",
+	} {
+		hosts, err := m.GetHosts(pattern)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		require.Equal(t, address, hosts[0].Address, pattern)
+	}
+}

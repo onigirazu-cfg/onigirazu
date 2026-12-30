@@ -46,7 +46,9 @@ func (inv Inventory) Parts(pattern string) []string {
 		if strings.HasPrefix(name, "!") || strings.HasPrefix(name, "&") {
 			name = name[1:]
 		}
-		if !strings.HasPrefix(name, "~") && inv.known(name) {
+		// in a list with commas the colons belong to the regex, as in Ansible
+		regex := strings.HasPrefix(name, "~")
+		if regex && strings.Contains(pattern, ",") || !regex && inv.known(name) {
 			add(part)
 			continue
 		}
@@ -140,19 +142,24 @@ func (inv Inventory) match(part string) ([]string, error) {
 	if sub == nil {
 		return names, nil
 	}
-	return applySubscript(names, sub), nil
+	selected, ok := applySubscript(names, sub)
+	if !ok && len(names) > 0 { // all:!web[9] must not run on every host
+		return nil, fmt.Errorf("%w %q: %s has %d hosts", ErrInvalid, sub[0], part, len(names))
+	}
+	return selected, nil
 }
 
-func applySubscript(names, sub []string) []string {
+// applySubscript reports false for a single index that is out of range.
+func applySubscript(names, sub []string) ([]string, bool) {
 	if sub[2] != "" {
 		i, _ := strconv.Atoi(sub[2])
 		if i < 0 {
 			i += len(names)
 		}
 		if i < 0 || i >= len(names) {
-			return nil
+			return nil, false
 		}
-		return names[i : i+1]
+		return names[i : i+1], true
 	}
 	start, _ := strconv.Atoi(sub[3])
 	end := len(names) - 1
@@ -161,9 +168,9 @@ func applySubscript(names, sub []string) []string {
 		end = min(end, n)
 	}
 	if start > end {
-		return nil
+		return nil, true
 	}
-	return names[start : end+1]
+	return names[start : end+1], true
 }
 
 func (inv Inventory) enumerate(matches func(string) bool) []string {
@@ -186,9 +193,11 @@ func (inv Inventory) enumerate(matches func(string) bool) []string {
 	return names
 }
 
-// Glob matches a whole name. Ansible uses ! for a negated character class.
+// a character class is negated by ! in Ansible, ^ and \ are ordinary characters
+var fnmatch = strings.NewReplacer(`\`, `\\`, "[!", "[^", "[^", `[\^`)
+
+// Glob matches a whole name. A pattern with an open bracket is a plain name.
 func Glob(pattern, name string) bool {
-	pattern = strings.ReplaceAll(pattern, "[!", "[^")
-	ok, _ := path.Match(pattern, name)
-	return ok
+	ok, err := path.Match(fnmatch.Replace(pattern), name)
+	return ok || err != nil && pattern == name
 }
