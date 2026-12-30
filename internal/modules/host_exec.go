@@ -223,11 +223,21 @@ func installScript(args map[string]interface{}, tmp, path string, existing remot
 		}
 		return cmd + "-m " + octal(mode) + " " + shellQuote(tmp) + " " + shellQuote(path)
 	}
-	if !existing.Exists {
-		return install("", "")
-	}
 	owner, group := wantedOwner(args, path)
-	return "{ " + install(cmp.Or(owner, existing.Owner), cmp.Or(group, existing.Group)) + " 2>/dev/null || " + install(owner, group) + "; }"
+	script := install(owner, group)
+	if existing.Exists {
+		script = "{ " + install(cmp.Or(owner, existing.Owner), cmp.Or(group, existing.Group)) + " 2>/dev/null || " + script + "; }"
+	}
+	if owner == "" && group == "" {
+		return script
+	}
+	// install(1) replaces the file before it sets the owner: try the owner on
+	// an empty file first, so that a refusal leaves the file as it was
+	want := owner
+	if group != "" {
+		want += ":" + group
+	}
+	return "{ o=$(mktemp) && { chown " + shellQuote(want) + " \"$o\"; r=$?; rm -f \"$o\"; [ $r = 0 ]; } && " + script + "; }"
 }
 
 // inlineInstallScript writes data to tmp from the command line and installs
@@ -377,6 +387,7 @@ mkdir -p "$(dirname "$p")"
 t=$(mktemp)
 trap 'rm -f "$t"' EXIT
 printf '%%s' %s | base64 -d > "$t"
+[ -z "$wo$wg" ] || chown "$wo${wg:+:$wg}" "$t"
 [ -n "$o" ] && install -m "$m" -o "$o" -g "$g" "$t" "$p" 2>/dev/null || install -m "$m" ${wo:+-o "$wo"} ${wg:+-g "$wg"} "$t" "$p"`,
 		q, shellQuote(modeString(mode)), shellQuote(wantOwner), shellQuote(wantGroup), shellQuote(base64.StdEncoding.EncodeToString(data)))
 	if _, err := runShellOnHost(ctx, host, args, script); err != nil {

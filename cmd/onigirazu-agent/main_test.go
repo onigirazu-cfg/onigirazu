@@ -127,7 +127,7 @@ func TestGetent(t *testing.T) {
 	if id, err := getent("group", "team", want); id != "4711" || err != nil {
 		t.Errorf("%q %v", id, err)
 	}
-	if _, err := getent("group", "nobody-knows", want); err != want {
+	if _, err := getent("group", "--", want); err != want {
 		t.Errorf("%v", err)
 	}
 }

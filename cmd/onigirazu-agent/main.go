@@ -380,6 +380,9 @@ func writeFile(request []byte) error {
 // getent finds the id of a name from a directory service such as SSSD: the
 // agent is built without cgo and reads only /etc/passwd and /etc/group
 func getent(database, name string, lookupErr error) (string, error) {
+	if strings.HasPrefix(name, "-") {
+		return "", lookupErr // getent would take it as an option
+	}
 	out, err := exec.Command("getent", database, name).Output() // #nosec G204 -- no shell, the name is one argument
 	if f := strings.Split(string(out), ":"); err == nil && len(f) > 2 {
 		return f[2], nil

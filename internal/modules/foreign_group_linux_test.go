@@ -30,6 +30,9 @@ func TestInstallScriptForeignGroup(t *testing.T) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: login, Gid: login}}
 		out, err := cmd.CombinedOutput()
 		require.Equal(t, asked, err != nil, string(out))
+		if got, _ := os.ReadFile(dest); asked {
+			require.Equal(t, "old", string(got), "a refusal leaves the file as it was")
+		}
 		delete(args, "group")
 	}
 	got, _ := os.ReadFile(dest)
