@@ -27,6 +27,7 @@ func TestInventoryLikeAnsible(t *testing.T) {
 	var cases []struct {
 		Files [][2]string
 		Want  map[string]map[string]any
+		Hosts map[string][]string
 	}
 	require.NoError(t, json.Unmarshal(data, &cases))
 	require.NotEmpty(t, cases)
@@ -49,23 +50,25 @@ func TestInventoryLikeAnsible(t *testing.T) {
 		require.NoError(t, err, "case %d: %q", i, c.Files)
 		m := inventory.NewManager(p, log, nil)
 		require.NoError(t, m.SetInventory(inv), "case %d: %q", i, c.Files)
-		for _, group := range []string{"all", "web", "db", "edge"} {
+		for _, group := range []string{"all", "ungrouped", "web", "db", "edge"} {
 			hosts, _ := m.GetHosts(group) // an error means no such group
-			seen := make(map[string]bool)
+			names := []string{}
 			for _, listed := range hosts {
-				seen[listed.Name] = true
+				names = append(names, listed.Name)
+				if c.Want[listed.Name] == nil {
+					differ("%s in %s is not a host in Ansible", listed.Name, group)
+					continue
+				}
 				h, err := e.resolveConnection(t.Context(), listed, nil)
 				require.NoError(t, err, "case %d: %q", i, c.Files)
 				port := fmt.Sprint(h.Port)
 				if h.Port == 22 {
 					port = ""
 				}
-				vars, ok := m.AnsibleHostVars(h.Name)
-				require.True(t, ok, h.Name)
 				got := map[string]any{"address": h.Address, "port": port, "user": h.User, "password": h.Password,
 					"key": h.KeyFile, "become": h.BecomePassword, "tier": "", "value": "unset"}
 				for _, name := range []string{"tier", "value"} {
-					if v, ok := vars[name]; ok {
+					if v, ok := listed.Vars[name]; ok {
 						got[name] = v
 					}
 				}
@@ -83,11 +86,9 @@ func TestInventoryLikeAnsible(t *testing.T) {
 					}
 				}
 			}
-			for name, want := range c.Want {
-				groups, _ := want["groups"].([]any)
-				if member := group == "all" || slices.Contains(groups, any(group)); member != seen[name] {
-					differ("%s in %s: %v, Ansible has %v", name, group, seen[name], member)
-				}
+			slices.Sort(names) // the order is a known difference, see compat/README.md
+			if !slices.Equal(names, c.Hosts[group]) {
+				differ("hosts of %s: %v, Ansible has %v", group, names, c.Hosts[group])
 			}
 		}
 		if len(diffs) > 0 {

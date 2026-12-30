@@ -39,6 +39,8 @@ compat/inventory/run.sh 1500 1      # the run of the workflow
 
 ## Known differences
 
+- The order of hosts: onigirazu runs the hosts of every group in the order in which the inventory first lists
+  them, Ansible in the order of each group. It shows in `serial` batches and in the host of `run_once`.
 - A `when:` that is not a boolean (`when: some_string`): ansible-core 2.19+ fails the task,
   onigirazu treats it as truthy/falsy.
 - A debug `msg` that is a whole boolean expression: Ansible keeps the boolean (`true`), onigirazu

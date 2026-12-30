@@ -16,6 +16,7 @@ from ansible.inventory.manager import InventoryManager
 from ansible.parsing.dataloader import DataLoader
 from ansible.playbook.play_context import PlayContext
 from ansible.plugins.loader import become_loader, connection_loader, init_plugin_loader
+from ansible.utils.display import Display
 from ansible.vars.manager import VariableManager
 
 COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
@@ -58,6 +59,13 @@ def settings(chance, share):
     return {R.choice(names): value(field) for field, names in NAMES.items() if R.random() < chance}
 
 
+def quoted(text):
+    """A value on an INI host line, where the outer quotes go first."""
+    if not any(c in text for c in " '\"#"):
+        return text
+    return "'" + text + "'" if "'" not in text else '"' + text.replace('"', '\\"') + '"'
+
+
 def host_name():
     return R.choice(["app", "app", "other", "n[1:2]", "n[2:3]:2222", "app:2201", "app:2202"])
 
@@ -78,7 +86,10 @@ def inventory(name):
     for group, (hosts, own) in groups.items():
         text += f"[{group}]" + R.choice(["", "", " # note"]) + "\n"
         for host, words in hosts.items():
-            text += host + "".join(f" {k}={v}" for k, v in words.items()) + "\n"
+            line = host + "".join(f" {k}={v}" for k, v in words.items())
+            if R.random() < .3:
+                line += " value=" + quoted(R.choice(VALUES))
+            text += line + "\n"
         lines = [f"{k}={v}" for k, v in own.items()]
         if R.random() < .5:
             lines.append("value" + R.choice(["=", " = "]) + R.choice(VALUES))
@@ -96,6 +107,7 @@ def option(field, variables):
 
 
 def main():
+    Display().warning = lambda *args, **kwargs: None  # groups that a case does not have
     init_plugin_loader()
     connection_loader.get("ssh", PlayContext(), "/dev/null")
     become_loader.get("sudo")
@@ -114,13 +126,13 @@ def main():
             manager = InventoryManager(loader=loader, sources=paths)
             reader = VariableManager(loader=loader, inventory=manager)
             want = {}
+            members = {g: sorted(h.name for h in manager.get_hosts(g)) for g in ("all", "ungrouped", "web", "db", "edge")}
             for host in manager.get_hosts():
                 variables = reader.get_vars(host=host)
                 want[host.name] = {field: option(field, variables) for field in OPTIONS}
                 want[host.name]["tier"] = variables.get("tier", "")
                 want[host.name]["value"] = variables.get("value", "unset")
-                want[host.name]["groups"] = sorted(g.name for g in host.get_groups() if g.name != "all")
-            cases.append({"files": files, "want": want})
+            cases.append({"files": files, "want": want, "hosts": members})
     json.dump(cases, sys.stdout)
 
 
