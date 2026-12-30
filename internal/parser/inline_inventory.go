@@ -313,6 +313,11 @@ func (d *InlineInventoryDetector) parseHostSpecification(hostSpec string, index 
 		User:    user,
 		Vars:    make(map[string]interface{}),
 	}
+	// "localhost," is also the inventory of a run without one: this machine,
+	// whatever port or connection group_vars has for the other hosts
+	if hostSpec == "localhost" && user == "" {
+		host.Vars["ansible_connection"] = "local"
+	}
 
 	d.logger.Debug("Parsed inline host: name=%s, address=%s, port=%d, user=%s", name, address, port, user)
 	return host

@@ -702,6 +702,7 @@ func (m *Manager) validateHosts(inventory *types.Inventory) error {
 
 // processGroupVariables processes and merges group variables
 func (m *Manager) processGroupVariables(inventory *types.Inventory) {
+	redactPasswords(inventory.LocalhostVars)
 	for _, group := range inventory.Groups {
 		if group.Vars == nil {
 			group.Vars = make(map[string]interface{})

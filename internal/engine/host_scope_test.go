@@ -9,6 +9,7 @@ import (
 
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/inventory"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -377,8 +378,10 @@ func TestImplicitLocalhostScope(t *testing.T) {
 	e.inventoryMgr = inv
 	require.NoError(t, inv.SetInventory(&types.Inventory{Groups: map[string]*types.Group{
 		"all": {Name: "all", Hosts: map[string]*types.Host{"example.com": {Name: "example.com"}},
-			Vars: map[string]any{"ansible_host": "192.0.2.9", "ansible_port": 2222, "ansible_connection": "ssh"}},
-	}}))
+			Vars: map[string]any{"ansible_host": "192.0.2.9", "ansible_port": 2222, "ansible_connection": "ssh",
+				"ansible_user": "{{ login_of_other_hosts }}"}},
+	}, LocalhostVars: map[string]any{"ansible_become_password": "localhost-example-secret"}}))
+	require.NotContains(t, logger.Scrub("localhost-example-secret"), "example")
 	local, err := inv.GetHosts("localhost")
 	require.NoError(t, err)
 	h, err := e.resolveConnection(t.Context(), local[0], nil)

@@ -1457,3 +1457,12 @@ func TestAnsibleHostConnectionTemplatesStayInVars(t *testing.T) {
 		})
 	}
 }
+
+func TestInlineLocalhostIsLocal(t *testing.T) {
+	parser := NewInventoryParser(&mockLogger{})
+	for source, want := range map[string]any{"localhost,": "local", "localhost:2222,": nil, "deploy@localhost,": nil, "example.com,": nil} {
+		inv, err := parser.ParseInventoryOrInline(t.Context(), source)
+		require.NoError(t, err)
+		require.Equal(t, want, inv.Hosts[0].Vars["ansible_connection"], source)
+	}
+}
