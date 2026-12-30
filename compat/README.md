@@ -25,8 +25,22 @@ Needs docker, `ansible-playbook` (ansible-core, e.g. `uv tool install ansible-co
 the docker-test-lab VM. A case is a plain Ansible playbook for `hosts: all`; write results under
 `/root/compat` or print them with `debug`.
 
+## Inventories
+
+`compat/inventory/run.sh [count] [seed]` makes random INI and YAML inventories of one to three files, reads
+them with ansible-core and with onigirazu, and compares the groups, connection settings and variables of
+every host. It needs only ansible-core and go. The workflow runs it with a fixed seed; without a seed it takes
+a random one and prints it. Differences that are on purpose (`docs/INVENTORY_FORMATS.md`) are not generated.
+
+```bash
+compat/inventory/run.sh 5000        # look for new differences
+compat/inventory/run.sh 1500 1      # the run of the workflow
+```
+
 ## Known differences
 
+- The order of hosts: onigirazu runs the hosts of every group in the order in which the inventory first lists
+  them, Ansible in the order of each group. It shows in `serial` batches and in the host of `run_once`.
 - A `when:` that is not a boolean (`when: some_string`): ansible-core 2.19+ fails the task,
   onigirazu treats it as truthy/falsy.
 - A debug `msg` that is a whole boolean expression: Ansible keeps the boolean (`true`), onigirazu
