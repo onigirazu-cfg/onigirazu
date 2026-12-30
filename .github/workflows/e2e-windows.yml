@@ -15,6 +15,7 @@ on:
       - 'e2e/cases-windows/**'
       - 'e2e/terraform-windows/**'
       - '.github/workflows/e2e-windows.yml'
+      - 'scripts/ci/install-terraform.sh'
   workflow_dispatch:
     inputs:
       cases:

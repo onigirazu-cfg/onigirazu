@@ -9,6 +9,7 @@ on:
     paths:
       - 'bench/**'
       - '.github/workflows/bench.yml'
+      - 'scripts/ci/install-terraform.sh'
   workflow_dispatch:
     inputs:
       hosts:
