@@ -20,7 +20,6 @@ var hostRange = regexp.MustCompile(`^\[([0-9]+|[a-zA-Z])?:([0-9]+|[a-zA-Z])(:[0-
 // Ansible, a range of numbers that ends before it starts has no names.
 func expandHostRange(pattern string) ([]string, error) {
 	names := []string{""}
-	empty := false
 	for {
 		i := strings.IndexByte(pattern, '[')
 		if i < 0 {
@@ -67,8 +66,7 @@ func expandHostRange(pattern string) ([]string, error) {
 			if letters {
 				return nil, errRangeEmpty
 			}
-			empty = true
-			continue
+			return nil, nil
 		}
 		// Check the product before allocating, even for multiple ranges.
 		if (end-start)/step >= maxRangeNames/len(names) {
@@ -89,9 +87,6 @@ func expandHostRange(pattern string) ([]string, error) {
 			}
 		}
 		names = expanded
-	}
-	if empty {
-		return nil, nil
 	}
 	for i := range names {
 		names[i] += pattern
