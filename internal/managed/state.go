@@ -43,8 +43,11 @@ const (
 type Record struct {
 	Host       string `json:"host"`
 	Connection string `json:"connection,omitempty"`
-	Type       string `json:"type"`
-	ID         string `json:"id"`
+	// User and Port are set when the play gave them
+	User string `json:"user,omitempty"`
+	Port int    `json:"port,omitempty"`
+	Type string `json:"type"`
+	ID   string `json:"id"`
 	// Tasks are the keys of the tasks that claim it; none: an orphan
 	Tasks []string `json:"tasks"`
 	// TaskName is the name of the task that claimed it last
@@ -302,7 +305,7 @@ func (s *State) indexRecords() {
 				prev.FirstApplied, prev.Before, prev.Origin = r.FirstApplied, r.Before, r.Origin
 			}
 			prev.HadDelegation = prev.HadDelegation || r.HadDelegation
-			prev.Moved = prev.Moved || r.Moved || prev.Connection != r.Connection
+			prev.Moved = prev.Moved || r.Moved || prev.Connection != r.Connection || prev.Port != r.Port
 			prev.PreventDestroy = prev.PreventDestroy || r.PreventDestroy
 			continue
 		}
@@ -439,6 +442,8 @@ func keepClaim(key string, r *Record, hr *hostRun, scopes Scopes) bool {
 }
 
 type claim struct {
+	user       string
+	port       int
 	connection string
 	delegated  bool
 	key, task  string
@@ -467,9 +472,9 @@ func (hr *hostRun) add(t types.TaskResult) {
 	if hr.declared[t.TaskKey] == nil {
 		hr.declared[t.TaskKey] = map[string]bool{}
 	}
-	connection := ""
+	connection, user, port := "", "", 0
 	if t.Target != nil {
-		connection = t.Target.ConnectionType()
+		connection, user, port = t.Target.ConnectionType(), t.Target.PlayUser, t.Target.PlayPort
 	}
 	for _, res := range t.Resources {
 		if res.Absent {
@@ -478,14 +483,14 @@ func (hr *hostRun) add(t types.TaskResult) {
 		}
 		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
 		hr.claimed[recordKey("", res.Type, res.ID)] = true
-		hr.claims = append(hr.claims, claim{connection: connection, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
+		hr.claims = append(hr.claims, claim{connection: connection, user: user, port: port, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
 	}
 }
 
 func (s *State) claim(host string, c claim, now time.Time) {
 	r := s.Find(host, c.res.Type, c.res.ID)
 	if r == nil {
-		r = &Record{Host: host, Connection: c.connection, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
+		r = &Record{Host: host, Connection: c.connection, Port: c.port, Type: c.res.Type, ID: c.res.ID, Origin: originOf(c.res),
 			Before: c.res.Before, FirstApplied: now}
 		s.Resources = append(s.Resources, r)
 		if s.index != nil {
@@ -498,8 +503,8 @@ func (s *State) claim(host string, c claim, now time.Time) {
 		r.Tasks = append(r.Tasks, c.key)
 	}
 	r.HadDelegation = r.HadDelegation || c.delegated
-	r.Moved = r.Moved || r.Connection != c.connection
-	r.Connection = c.connection
+	r.Moved = r.Moved || r.Connection != c.connection || r.Port != c.port
+	r.Connection, r.User, r.Port = c.connection, c.user, c.port
 	r.TaskName = c.task
 	r.LastApplied = now
 	r.PreventDestroy = c.res.PreventDestroy
@@ -585,5 +590,9 @@ func UndoResult(r *Record) types.TaskResult {
 		// a directory onigirazu made may hold data someone else put there
 		before["_keep_nonempty_dir"] = true
 	}
-	return types.TaskResult{Host: r.Host, Connection: r.Connection, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
+	t := types.TaskResult{Host: r.Host, Connection: r.Connection, TaskName: r.TaskName, Module: r.Type, Changed: true, Before: before}
+	if r.User != "" || r.Port != 0 {
+		t.Target = &types.Host{Name: r.Host, PlayUser: r.User, PlayPort: r.Port, Vars: map[string]any{"ansible_connection": r.Connection}}
+	}
+	return t
 }

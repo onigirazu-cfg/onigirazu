@@ -453,4 +453,7 @@ func TestJoinedExplicitPort(t *testing.T) {
 		require.Equal(t, 22, hosts[0].Port)
 		require.Equal(t, 22, hosts[0].Vars["_original_port"], files)
 	}
+	hosts, err := loadFiles(t, [2]string{"a.ini", "[web]\nexample.com\n"}, [2]string{"b.yml", "all: {children: {web: {hosts: {example.com: {}}, vars: {port: 2201}}}}"}).GetHosts("web")
+	require.NoError(t, err)
+	require.Equal(t, 2201, hosts[0].Port)
 }

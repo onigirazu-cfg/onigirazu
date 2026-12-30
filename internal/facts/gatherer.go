@@ -57,7 +57,7 @@ func NewGathererWithCache(fc *cache.FactsCache) *Gatherer {
 }
 
 func factSource(host types.Host) cache.FactSource {
-	return cache.FactSource{Connection: host.ConnectionType(), Address: host.Address, Port: host.Port, User: new(host.User)}
+	return cache.FactSource{Connection: host.ConnectionType(), Address: host.Address, Port: host.Port, Port22: host.Vars["_original_port"] == 22, User: new(host.User)}
 }
 
 // GatherFacts collects system facts from a host
@@ -65,7 +65,7 @@ func (g *Gatherer) GatherFacts(ctx context.Context, host types.Host) (*cache.Sys
 	// Check cache first
 	if facts, found := g.cache.Get(host.Name); found {
 		s := facts.Source
-		if s == nil || s.Connection == host.ConnectionType() && s.Address == host.Address && s.Port == host.Port && (s.User == nil || *s.User == host.User) {
+		if s == nil || s.Connection == host.ConnectionType() && s.Address == host.Address && s.Port == host.Port && s.Port22 == (host.Vars["_original_port"] == 22) && (s.User == nil || *s.User == host.User) {
 			return facts, nil
 		}
 	}

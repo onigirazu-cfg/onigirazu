@@ -855,6 +855,7 @@ Examples:
 			// === EXECUTION ===
 			log.Info("Starting playbook execution")
 			// -u / --private-key apply to the loaded inventory
+			executionEngine.SetRemoteUser(remoteUser)
 			if remoteUser != "" || privateKey != "" {
 				inventoryManager.ApplyHostOverrides(remoteUser, privateKey)
 			}

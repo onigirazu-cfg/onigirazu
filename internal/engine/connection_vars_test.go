@@ -570,6 +570,14 @@ func TestDelegatePlayLogin(t *testing.T) {
 		require.Equal(t, name, h.User)
 		require.Equal(t, port, h.Port)
 	}
+	e.playHosts = append(e.playHosts, "localhost")
+	h, err := e.delegateHost(t.Context(), "localhost", nil)
+	require.NoError(t, err)
+	require.Equal(t, "local", h.ConnectionType())
+	e.SetRemoteUser("ops")
+	h, err = e.delegateHost(t.Context(), "192.0.2.9", nil)
+	require.NoError(t, err)
+	require.Equal(t, "ops", h.User)
 }
 
 func TestPlayLoginSnapshot(t *testing.T) {

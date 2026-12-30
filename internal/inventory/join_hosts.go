@@ -319,8 +319,8 @@ func joinHost(earlier, later *types.Host) *types.Host {
 	add(&host.HostLine, later.HostLine)
 	add(&host.ConnectionSecrets, later.ConnectionSecrets)
 	setConnectionFields(&host)
-	host.ListDefault = host.HostLine != nil && !slices.ContainsFunc(ConnectionNames["ansible_port"], func(k string) bool { return settingOf(&host, k) != nil })
-	if host.ListDefault {
+	host.ListDefault = false // a joined host takes the plain port of a group
+	if host.HostLine != nil && !slices.ContainsFunc(ConnectionNames["ansible_port"], func(k string) bool { return settingOf(&host, k) != nil }) {
 		host.Vars["_original_port"] = 0
 	} else {
 		delete(host.Vars, "_original_port")

@@ -146,7 +146,7 @@ type ExecutionEngine struct {
 	// Task defaults for the current play. Plays run one at a time.
 	playDefaults   types.Task
 	connectionPlay *types.Play
-	batchTargets   []types.Host
+	remoteUser     string // apply -u
 	playBecome     becomeSettings
 	// environment of the play being executed
 	playEnvironment any
@@ -866,7 +866,6 @@ func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, ho
 	}
 	health.hosts, health.vars = resolved, playVars0
 	e.mutex.Lock()
-	e.batchTargets = resolved
 	e.policy.anyErrorsFatal = play.AnyErrorsFatal
 	e.mutex.Unlock()
 	if err := e.hostsLeftAfterPreparation(connectionErrors, hosts, result, "Connection variables", "connection variables: ", ""); err != nil {
@@ -3206,16 +3205,14 @@ func runOnceTask(task *types.Task) *types.Task {
 // delegateHost resolves a delegate_to name: localhost, an inventory host,
 // or else an address to reach with the default connection settings
 func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variables map[string]interface{}) (types.Host, error) {
+	switch name {
+	case "localhost", "127.0.0.1", "::1":
+		return types.Host{Name: name, Address: "127.0.0.1", Vars: map[string]interface{}{"onigirazu_connection": "local"}}, nil
+	}
 	e.mutex.RLock()
 	play := &types.Play{}
 	inPlay := false
 	if current := e.connectionPlay; current != nil {
-		for _, h := range e.batchTargets {
-			if h.Name == name {
-				e.mutex.RUnlock()
-				return h, nil
-			}
-		}
 		inPlay = slices.Contains(e.playHosts, name) || slices.Contains(e.batchHosts, name)
 		if inPlay {
 			play = current
@@ -3224,9 +3221,6 @@ func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variabl
 		}
 	}
 	e.mutex.RUnlock()
-	if !inPlay && (name == "localhost" || name == "127.0.0.1" || name == "::1") {
-		return types.Host{Name: name, Address: "127.0.0.1", Vars: map[string]interface{}{"onigirazu_connection": "local"}}, nil
-	}
 	hosts, err := e.inventoryMgr.GetHosts(name)
 	if err != nil {
 		return types.Host{}, err
@@ -3236,7 +3230,7 @@ func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variabl
 			return e.resolvePlayConnection(ctx, h, variables, play)
 		}
 	}
-	h := types.Host{Name: name, Address: name, Port: 22, Vars: map[string]any{"_original_port": 0}}
+	h := types.Host{Name: name, Address: name, User: e.remoteUser, Port: 22, Vars: map[string]any{"_original_port": 0}}
 	if !inPlay && play.RemoteUser == "" && play.Port == nil {
 		return h, nil
 	}
@@ -3441,6 +3435,9 @@ func (e *ExecutionEngine) SetRolesPath(dir string) {
 	e.roleLoader = parser.NewRoleLoader(e.logger, dir)
 }
 
+// SetRemoteUser sets the login of -u for delegates outside the inventory
+func (e *ExecutionEngine) SetRemoteUser(user string) { e.remoteUser = user }
+
 // SetForceBecome turns become on for every play (-b), optionally as user
 func (e *ExecutionEngine) SetForceBecome(become bool, user string) {
 	e.forceBecome, e.forceBecomeUser = become, user
@@ -3582,7 +3579,6 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 		e.playBecome = becomeSettings{}
 		e.playEnvironment = nil
 		e.connectionPlay = nil
-		e.batchTargets = nil
 		e.playDefaults = types.Task{}
 		e.playVariables = nil
 		e.mutex.Unlock()

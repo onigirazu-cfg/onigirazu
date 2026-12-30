@@ -15,7 +15,8 @@ type FactSource struct {
 	Connection string  `json:"connection"`
 	Address    string  `json:"address"`
 	Port       int     `json:"port"`
-	User       *string `json:"user,omitempty"` // nil in caches written before the login was recorded
+	Port22     bool    `json:"port_22,omitempty"` // 22 was asked for, SSH config does not replace it
+	User       *string `json:"user,omitempty"`    // nil in caches written before the login was recorded
 }
 
 // SystemFacts represents cached system facts for a host
