@@ -47,6 +47,45 @@ func TestShellWords(t *testing.T) {
 	}
 }
 
+// the cases follow shlex.split of Python, which Ansible uses for ssh arguments
+func TestShellWordsBackslash(t *testing.T) {
+	for in, want := range map[string][]string{
+		`a\ b c`:         {"a b", "c"},
+		`"a \"b\" c" d`:  {`a "b" c`, "d"},
+		`"a\\b" "a\nb"`:  {`a\b`, `a\nb`},
+		`'a\b' 'a\'`:     {`a\b`, `a\`},
+		`\"a b\"`:        {`"a`, `b"`},
+		`\\ x`:           {`\`, "x"},
+		`C:\\keys\\id`:   {`C:\keys\id`},
+		`last\`:          {`last\`},
+		`-o "A=\"x y\""`: {"-o", `A="x y"`},
+	} {
+		if got := shellWords(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("shellWords(%s) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// an option inside the quoted bastion command is not for the target host
+func TestEscapedQuotesInProxyCommand(t *testing.T) {
+	args := `-o ProxyCommand="ssh -W %h:%p -o \"StrictHostKeyChecking=no\" bastion"`
+	if DisablesHostKeyCheck(args) {
+		t.Error("the host key check of the target is off")
+	}
+	want := `ssh -W %h:%p -o "StrictHostKeyChecking=no" bastion`
+	if got := parseSSHArgs(args).ProxyCommand; got != want {
+		t.Errorf("ProxyCommand = %q, want %q", got, want)
+	}
+	// nested quotes: still for the bastion only
+	args = `-o "ProxyCommand=ssh -o \"ProxyCommand=ssh -o StrictHostKeyChecking=no a\" b"`
+	if DisablesHostKeyCheck(args) {
+		t.Error("the host key check of the target is off with a nested command")
+	}
+	if !DisablesHostKeyCheck(args + " -o StrictHostKeyChecking=no") {
+		t.Error("the option of the target itself is lost")
+	}
+}
+
 func TestJumpConfigExplicit(t *testing.T) {
 	target := types.Host{User: "deploy", InsecureIgnoreHostKey: true}
 	name, addr, cfg, err := jumpConfig("admin@203.0.113.5:2222", target, nil, nil, 5*time.Second)

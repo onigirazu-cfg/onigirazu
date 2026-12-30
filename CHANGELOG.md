@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Security, check hosts behind a bastion:** a backslash in `ansible_ssh_common_args` and `ansible_ssh_extra_args` escapes the next character, as in Ansible. Escaped quotes inside a `ProxyCommand` were cut apart, and `StrictHostKeyChecking=no` meant for the bastion could turn off the host key check of the target. A backslash that belongs to the value needs single quotes or another backslash.
 - [INI and Ansible YAML inventories](docs/INVENTORY_FORMATS.md#ini) now expand host ranges such as `web[01:03].example.com`. Before, INI cut the name at the first colon and YAML kept the range as one host.
 - **Security:** `healthcheck --format json` no longer writes the password and the variables of each host into the report. Check stored reports and change passwords that others could read there.
 - `onigirazu inventory` and `healthcheck` accept several `-i` and read every source in `ANSIBLE_INVENTORY`, like `apply`. `healthcheck` also uses `group_vars` and `host_vars` next to the inventory, so it connects with the same address and login as `apply`.

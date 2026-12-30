@@ -82,14 +82,24 @@ func DisablesHostKeyCheck(args string) bool {
 	return false
 }
 
-// shellWords splits like a POSIX shell: quotes group, backslash escapes
+// shellWords splits as shlex.split of Python, which Ansible uses: quotes group,
+// a backslash escapes any character outside quotes and only " and \ inside
+// double quotes. An unclosed quote and a last backslash are kept, not refused.
 func shellWords(s string) []string {
 	var words []string
 	var cur strings.Builder
 	inWord := false
 	var quote rune
-	for _, r := range s {
+	runes := []rune(s)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		escapes := r == '\\' && quote != '\'' && i+1 < len(runes) &&
+			(quote == 0 || runes[i+1] == '"' || runes[i+1] == '\\')
 		switch {
+		case escapes:
+			i++
+			cur.WriteRune(runes[i])
+			inWord = true
 		case quote != 0:
 			if r == quote {
 				quote = 0
