@@ -52,6 +52,7 @@ func TestChangesAndMarkRolledBack(t *testing.T) {
 		{TaskName: "b"},
 		{TaskName: "c", Changed: true, Failed: true},
 		{TaskName: "a", Changed: true},
+		{TaskName: "a", Changed: true, Checked: true}, // planned only
 	}}}}
 	changes := changesOf(r)
 	require.Len(t, changes, 2)
@@ -61,4 +62,6 @@ func TestChangesAndMarkRolledBack(t *testing.T) {
 	e.markRolledBack(r, changes[:1])
 	assert.True(t, r.Hosts[0].Tasks[0].RolledBack)
 	assert.False(t, r.Hosts[0].Tasks[3].RolledBack)
+	e.markRolledBack(r, changes)
+	assert.False(t, r.Hosts[0].Tasks[4].RolledBack)
 }

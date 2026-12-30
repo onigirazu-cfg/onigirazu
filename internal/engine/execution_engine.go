@@ -1666,6 +1666,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			runCtx, cancelRun = context.WithTimeout(moduleCtx, limit)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
+		result.Checked = result.Checked || check
 		applyDiffKeyword(task, &result)
 		err = taskOutcome(&result, err, runCtx, moduleCtx, task)
 		cancelRun()

@@ -62,7 +62,7 @@ func (m *AsyncStatusModule) Execute(ctx context.Context, host types.Host, args m
 	result.Output["ansible_job_id"] = jid
 	result.Output["started"] = true
 	result.Output["finished"] = true
-	result.Changed = done.Changed
+	result.Changed, result.Checked = done.Changed, done.Checked
 	result.Success, result.Failed, result.Error = done.Success, done.Failed, done.Error
 	return result, nil
 }

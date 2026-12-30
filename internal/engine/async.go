@@ -48,6 +48,7 @@ func (e *ExecutionEngine) startAsyncJob(ctx context.Context, task, moduleTask *t
 		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskLimit(task))
 		defer cancel()
 		result, err := e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
+		result.Checked = *moduleTask.CheckMode
 		applyDiffKeyword(task, &result)
 		err = taskOutcome(&result, err, runCtx, ctx, task)
 		if err != nil && result.Error == "" {
@@ -57,7 +58,7 @@ func (e *ExecutionEngine) startAsyncJob(ctx context.Context, task, moduleTask *t
 	})
 	return e.finishTask(ctx, task, host, types.TaskResult{
 		TaskName: task.Name, Host: host.Name, Target: &target, Module: task.Module,
-		Success: true, Changed: true, Timestamp: time.Now(),
+		Success: true, Changed: true, Checked: *moduleTask.CheckMode, Timestamp: time.Now(),
 		Output: map[string]interface{}{
 			"ansible_job_id": jid, "started": true, "finished": false,
 			"results_file": "~/.ansible_async/" + jid,

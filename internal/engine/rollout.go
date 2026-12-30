@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -229,8 +230,13 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		report.UnhealthyHosts = unhealthy
 		report.Reason = reason
 		action := e.onUnhealthy(play)
-		if action == "rollback" && e.config != nil && e.config.GetDryRun() {
-			action = "stop" // check mode changed nothing
+		undo := batchChanges
+		if e.safe.Scope == "run" {
+			undo = append(slices.Clone(e.rolloutApplied), batchChanges...)
+		}
+		// a task with check_mode: false makes real changes in check mode too
+		if action == "rollback" && len(undo) == 0 && e.config != nil && e.config.GetDryRun() {
+			action = "stop"
 			reason += "; check mode, nothing to roll back"
 		}
 		e.logger.Warn("Play '%s': %s unhealthy (%s: %s); %s", play.Name, label, reason, strings.Join(unhealthy, ", "), action)
@@ -242,10 +248,6 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 			e.rolloutReports = append(e.rolloutReports, report)
 			continue
 		case "rollback":
-			undo := batchChanges
-			if e.safe.Scope == "run" {
-				undo = append(append([]types.TaskResult{}, e.rolloutApplied...), batchChanges...)
-			}
 			e.notifyBatch("rolling_back", report)
 			e.rollbackBatch(ctx, play, &health, undo, result, &report)
 			e.rolloutReports = append(e.rolloutReports, report)
@@ -284,7 +286,8 @@ func (e *ExecutionEngine) batchUnhealthy(batch []types.Host, unhealthy []string)
 	return names
 }
 
-// changesOf are the changed task results of a batch, in run order
+// changesOf are the changed task results of a batch, in run order, without
+// those of tasks in check mode: they changed nothing
 func changesOf(r *types.PlayResult) []types.TaskResult {
 	if r == nil {
 		return nil
@@ -292,7 +295,7 @@ func changesOf(r *types.PlayResult) []types.TaskResult {
 	var out []types.TaskResult
 	for _, h := range r.Hosts {
 		for _, t := range h.Tasks {
-			if t.Changed && !t.Failed {
+			if t.Changed && !t.Failed && !t.Checked {
 				if t.Host == "" || t.Target != nil {
 					t.Host = h.Host
 				}
@@ -364,7 +367,7 @@ func (e *ExecutionEngine) markRolledBack(result *types.PlayResult, undo []types.
 		for ti := range h.Tasks {
 			t := &h.Tasks[ti]
 			k := key{h.Host, t.TaskName}
-			if t.Changed && !t.Failed && count[k] > 0 {
+			if t.Changed && !t.Failed && !t.Checked && count[k] > 0 {
 				t.RolledBack = true
 				count[k]--
 			}

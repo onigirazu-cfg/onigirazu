@@ -1068,6 +1068,8 @@ type TaskResult struct {
 	Skipped  bool                   `json:"skipped"`
 	// Ignored: the task failed, but ignore_errors or a rescue section handled it
 	Ignored bool `json:"ignored,omitempty"`
+	// Checked: the task ran in check mode, Changed says what it would do
+	Checked bool `json:"-" yaml:"-"`
 	// RolledBack: a failed batch's rollback has undone this change
 	RolledBack bool `json:"rolled_back,omitempty"`
 	// Keep the execution target and outcome before failed_when for cleanup.
