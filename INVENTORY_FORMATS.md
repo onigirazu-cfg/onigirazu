@@ -119,6 +119,17 @@ themselves are removed. An unquoted `#` starts a comment even in the middle of a
 Outside quotes, a backslash escapes the next character. Inside double quotes it escapes
 only `"` and `\`. Single quotes keep every backslash, as in `ansible_user='CORP\admin'`.
 
+INI variables have types, as in Ansible. `5`, `1.5`, `True`, `False`, `None`, `[1, 2]` and
+`{'k': 'v'}` are read as Python literals. `true`, `yes` and `0755` are text. In a `:vars`
+section the quotes around a whole value are removed, and a comment after a literal is
+dropped (`count=8 # note`). Between these quotes a backslash escapes the quote and itself,
+so write a network path as `'\\\\server\share'`. Unlike in Ansible, these stay text:
+
+- a number that would print differently, such as `1.10` or `1_000`
+- a list without brackets, such as `80,443`
+- a number or a list in a variable for a secret (its name contains `pass`, `pwd`, `secret`,
+  `token`, `credential` or `psk`, or ends with `key` or `pin`)
+
 Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
