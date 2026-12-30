@@ -53,6 +53,9 @@ func (e *Executor) Execute(
 ) (*Summary, error) {
 	startTime := time.Now()
 
+	// -e ansible_user=deploy wins over the inventory, as in a playbook run
+	e.inventoryMgr.SetConnectionOverrides(opts.Variables)
+
 	// Get target hosts
 	hosts, err := e.getTargetHosts(hostPattern)
 	if err != nil {

@@ -121,11 +121,11 @@ func TestProxyCommandConn(t *testing.T) {
 func TestExpandHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	if got := expandHome("~/.ssh/id"); got != filepath.Join(home, ".ssh/id") {
+	if got := ExpandHome("~/.ssh/id"); got != filepath.Join(home, ".ssh/id") {
 		t.Errorf("expandHome = %q", got)
 	}
-	if got := expandHome("/abs"); got != "/abs" {
-		t.Errorf("expandHome(/abs) = %q", got)
+	if got := ExpandHome("/abs"); got != "/abs" {
+		t.Errorf("ExpandHome(/abs) = %q", got)
 	}
 }
 

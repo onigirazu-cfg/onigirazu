@@ -117,7 +117,7 @@ func jumpConfig(hop string, target types.Host, auth []ssh.AuthMethod, m *HostKey
 	}
 	methods := auth
 	if key := sshconfig.Get(name, "IdentityFile"); key != "" && key != "~/.ssh/identity" {
-		if signer, err := readSigner(expandHome(key)); err == nil {
+		if signer, err := readSigner(ExpandHome(key)); err == nil {
 			methods = append([]ssh.AuthMethod{ssh.PublicKeys(signer)}, auth...)
 		}
 	}
@@ -142,7 +142,8 @@ func readSigner(path string) (ssh.Signer, error) {
 	return withCertificate(signer, path, types.Host{})
 }
 
-func expandHome(p string) string {
+// ExpandHome replaces ~/ at the start of a path with the home directory.
+func ExpandHome(p string) string {
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, rest)
