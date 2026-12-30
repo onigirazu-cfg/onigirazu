@@ -122,7 +122,8 @@ only `"` and `\`. Single quotes keep every backslash, as in `ansible_user='CORP\
 INI variables have types, as in Ansible. `5`, `1.5`, `True`, `False`, `None`, `[1, 2]` and
 `{'k': 'v'}` are read as Python literals. `true`, `yes` and `0755` are text. In a `:vars`
 section the quotes around a whole value are removed, and a comment after a literal is
-dropped (`count=8 # note`). Unlike in Ansible, these stay text:
+dropped (`count=8 # note`). Between these quotes a backslash escapes the quote and itself,
+so write a network path as `'\\\\server\share'`. Unlike in Ansible, these stay text:
 
 - a number that would print differently, such as `1.10` or `1_000`
 - a list without brackets, such as `80,443`

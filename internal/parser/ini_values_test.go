@@ -33,10 +33,12 @@ func TestIniValueTypes(t *testing.T) {
 		{"x", "", "", ""},
 		{"db_password", "12345", "12345", "12345"},
 		{"db_password", "12345 # note", "12345", "12345 # note"},
-		{"db_password", "'12345'", "12345", "12345"},
+		{"db_password", "'12345'", "12345", "'12345'"},
 		{"x", `'it\'s # b' # note`, "it's # b", `'it\'s # b' # note`},
 		{"x", `'C:\Users'`, `C:\Users`, `C:\Users`},
 		{"x", "(80),443", "(80),443", "(80),443"},
+		{"api_password", `"it"`, "it", `"it"`},
+		{"bmc_credential", "False", "False", "False"},
 		{"ansible_password", "False", "False", "False"},
 		{"ansible_become_pass", "True # note", "True", "True # note"},
 		{"api_key", "[1]", "[1]", "[1]"},
@@ -59,4 +61,7 @@ func TestIniBracketedAddressWithComment(t *testing.T) {
 	inv, err := NewInventoryParser(&testLogger{}).parseIniInventory([]byte("[web]\n[2001:db8::1] # target\n"))
 	require.NoError(t, err)
 	require.Contains(t, inv.Groups["web"].Hosts, "2001:db8::1")
+	inv, err = NewInventoryParser(&testLogger{}).parseIniInventory([]byte("[web]\n[a:c] # targets\n"))
+	require.NoError(t, err)
+	require.Len(t, inv.Groups["web"].Hosts, 3)
 }

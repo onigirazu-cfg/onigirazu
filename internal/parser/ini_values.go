@@ -9,8 +9,9 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 )
 
-// iniHeaderWithComment is [web:vars] # note, and not an IPv6 host in brackets.
-var iniHeaderWithComment = regexp.MustCompile(`^\[[^:\[\]\s]+(:\w+)?\]\s*#`)
+// iniHeaderWithComment is [web:vars] # note, and not a host such as
+// [2001:db8::1] or [a:c].
+var iniHeaderWithComment = regexp.MustCompile(`^\[[^:\[\]\s]+(:(hosts|children|vars))?\]\s*#`)
 
 // iniText tells whether a variable holds a secret: its value is text, whatever
 // it looks like.
@@ -28,6 +29,9 @@ func iniText(key string) bool {
 // section, the whole value is given as it stands in the file, with its quotes
 // and a comment after it.
 func iniValue(key, text string, section bool) any {
+	if _, quoted := iniQuoted(text, section); quoted && !section && iniText(key) {
+		return text // the quotes of the line are gone, any others are its own
+	}
 	if value, ok := iniQuoted(text, section); ok {
 		return value
 	}
@@ -65,7 +69,7 @@ func iniValue(key, text string, section bool) any {
 // is a switch.
 func iniSecret(key string) bool {
 	key = strings.ToLower(key)
-	return slices.ContainsFunc([]string{"pass", "password", "passwd", "pwd", "secret", "token", "key", "pin", "psk"}, func(end string) bool {
+	return slices.ContainsFunc([]string{"pass", "password", "passwd", "pwd", "secret", "token", "key", "pin", "psk", "credential", "credentials"}, func(end string) bool {
 		return strings.HasSuffix(key, end)
 	})
 }
