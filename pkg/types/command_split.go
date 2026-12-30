@@ -9,6 +9,7 @@ import (
 // does, which Ansible uses: single quotes are literal, a backslash in double
 // quotes escapes only " and itself (a shell would also take $ and `), and
 // outside quotes it escapes the next char.
+// With an error it returns the words up to the end, for the security policy.
 // Operators such as > or | stay ordinary words (use shell: true for those).
 func SplitCommandLine(line string) ([]string, error) {
 	var words []string
@@ -57,7 +58,7 @@ func SplitCommandLine(line string) ([]string, error) {
 				cur.WriteRune(runes[i])
 				inWord = true
 			case c == '\\':
-				return nil, errors.New("nothing follows the last backslash of the command")
+				return append(words, cur.String()), errors.New("nothing follows the last backslash of the command")
 			default:
 				cur.WriteRune(c)
 				inWord = true
@@ -65,7 +66,7 @@ func SplitCommandLine(line string) ([]string, error) {
 		}
 	}
 	if quote != none {
-		return nil, errors.New("unterminated quote in the command")
+		return append(words, cur.String()), errors.New("unterminated quote in the command")
 	}
 	if inWord {
 		words = append(words, cur.String())

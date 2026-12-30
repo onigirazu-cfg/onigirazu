@@ -544,11 +544,12 @@ func (sv *SecurityValidator) validateKeyFile(keyFile string) error {
 	return nil
 }
 
-// dotGlob is a directory pattern that can match ".." (/srv/.?/etc)
-var dotGlob = regexp.MustCompile(`/\.[^/]*[*?\[][^/]*/`)
+// dotGlob is a pattern that can match ".." (/srv/.?/etc)
+var dotGlob = regexp.MustCompile(`(^|/)\.[*?\[]`)
 
-// validateWritePath checks a path a task writes on a managed host
-func (sv *SecurityValidator) validateWritePath(module, file string, expanded bool) error {
+// validateWritePath checks a path a task writes on a managed host. Errors do
+// not repeat it: a variable of the host may be a secret.
+func (sv *SecurityValidator) validateWritePath(task types.Task, module, file string, expanded bool) error {
 	if len(sv.config.AllowedDirectories)+len(sv.config.BlockedDirectories) == 0 {
 		return sv.validateFilePath(file)
 	}
@@ -558,13 +559,14 @@ func (sv *SecurityValidator) validateWritePath(module, file string, expanded boo
 	later := !expanded && module != "config" && module != "systemd" &&
 		(strings.HasPrefix(clean, "~") || strings.Contains(clean, "$"))
 	if !path.IsAbs(clean) && !later {
-		return fmt.Errorf("path must be absolute under a policy of directories: %s", file)
+		return fmt.Errorf("path must be absolute under a policy of directories")
 	}
 	// archive removes what a pattern matches: nothing blocked may begin like it
-	if i := strings.IndexAny(clean, "*?["); module == "archive" && i >= 0 {
-		if dotGlob.MatchString(clean) {
-			return fmt.Errorf("pattern may leave its directory: %s", file)
+	if module == "archive" && file != task.Args["dest"] && strings.ContainsAny(file, "*?[") {
+		if dotGlob.MatchString(file) {
+			return fmt.Errorf("pattern may leave its directory")
 		}
+		i := strings.IndexAny(clean+"*", "*?[")
 		for _, blocked := range sv.config.BlockedDirectories {
 			if strings.HasPrefix(path.Clean(blocked), clean[:i]) {
 				return fmt.Errorf("pattern may match blocked directory: %s", blocked)
@@ -614,7 +616,7 @@ func (sv *SecurityValidator) isAllowedFileType(path string) bool {
 func (sv *SecurityValidator) validateTaskArgs(task types.Task, expanded bool, result *ValidationResult) {
 	module := types.ShortModuleName(task.Module)
 	for _, path := range types.WritePaths(module, task.Args) {
-		if err := sv.validateWritePath(module, path, expanded); err != nil {
+		if err := sv.validateWritePath(task, module, path, expanded); err != nil {
 			if module == "copy" || module == "template" {
 				result.addViolation("invalid_dest_path", RuleTypePath, SeverityMedium,
 					fmt.Sprintf("Destination path validation failed: %v", err),
@@ -739,20 +741,20 @@ func (sv *SecurityValidator) validateTaskArgs(task types.Task, expanded bool, re
 
 // commandWords is a command as its program gets it, so that quotes,
 // backslashes and repeated spaces hide nothing from blocked_commands. The
-// lines of a shell script are separate commands; for shell this is best effort.
+// lines of a shell script are separate commands: they are read as a whole,
+// for quotes over several lines, and one by one, as a quote in a comment
+// spoils the lines after it. For shell this is best effort.
 func commandWords(command string, shell bool) string {
-	lines := []string{command}
+	texts := []string{command}
 	if shell {
-		lines = strings.Split(strings.ReplaceAll(command, "\\\n", ""), "\n")
+		command = strings.ReplaceAll(command, "\\\n", "")
+		texts = append(strings.Split(command, "\n"), strings.ReplaceAll(command, "\n", " \x00 "))
 	}
-	for i, line := range lines {
-		words, err := types.SplitCommandLine(line)
-		if err != nil {
-			words = nil
-		}
-		lines[i] = strings.Join(words, " ")
+	for i, text := range texts {
+		words, _ := types.SplitCommandLine(text)
+		texts[i] = strings.Join(words, " ")
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(texts, "\n")
 }
 
 func (sv *SecurityValidator) validateCommand(command string, shell bool, result *ValidationResult) {

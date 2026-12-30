@@ -1,6 +1,7 @@
 package types
 
 import (
+	"fmt"
 	"maps"
 	"path"
 	"strings"
@@ -39,7 +40,7 @@ var writePathArgs = map[string]string{
 func WritePaths(module string, args map[string]any) []string {
 	module = ShortModuleName(module)
 	key, ok := writePathArgs[module]
-	if !ok {
+	if !ok && module != "deb822_repository" {
 		return nil
 	}
 	args = maps.Clone(args)
@@ -73,8 +74,8 @@ func WritePaths(module string, args map[string]any) []string {
 			return nil
 		}
 	case "mount":
-		// the mount point of swap
-		if args["path"] == "none" {
+		// the mount point of swap; state present writes only fstab
+		if args["path"] == "none" && (state == "" || state == "present") {
 			return nil
 		}
 	case "config":
@@ -84,12 +85,20 @@ func WritePaths(module string, args map[string]any) []string {
 			return nil
 		}
 	case "yum_repository":
-		file, _ := args["file"].(string)
-		if file == "" {
+		file, ok := args["file"].(string)
+		if !ok {
 			file, _ = args["name"].(string)
+		}
+		if len(paths) == 0 && strings.Contains(file, "/") {
+			paths = []string{"/etc/yum.repos.d"}
 		}
 		for _, dir := range paths {
 			paths = append(paths, path.Join(dir, file+".repo"))
+		}
+	case "deb822_repository":
+		// a name is a file name, unless it leaves the directory
+		if name, _ := args["name"].(string); strings.Contains(name, "/") {
+			paths = []string{path.Join("/etc/apt/sources.list.d", name+".sources"), path.Join("/etc/apt/keyrings", name+".asc")}
 		}
 	case "copy":
 		// dest may be a directory: the file keeps its name in there
@@ -102,25 +111,28 @@ func WritePaths(module string, args map[string]any) []string {
 	return paths
 }
 
+// pathStrings are the paths in an argument; modules get a number as text
 func pathStrings(value any) []string {
 	var paths []string
-	add := func(s string) {
-		if s != "" {
-			paths = append(paths, s)
+	add := func(item any) {
+		switch item.(type) {
+		case string, int, int64, uint64, float64:
+			if s := fmt.Sprint(item); s != "" {
+				paths = append(paths, s)
+			}
 		}
 	}
 	switch v := value.(type) {
-	case string:
-		add(v)
 	case []string:
 		for _, s := range v {
 			add(s)
 		}
 	case []any:
 		for _, item := range v {
-			s, _ := item.(string)
-			add(s)
+			add(item)
 		}
+	default:
+		add(v)
 	}
 	return paths
 }

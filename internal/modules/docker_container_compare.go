@@ -77,7 +77,9 @@ func containerDiffs(inspect map[string]interface{}, args map[string]interface{},
 	switch c := args["command"].(type) {
 	case string:
 		if c != "" {
-			command, _ = types.SplitCommandLine(c)
+			if words, err := types.SplitCommandLine(c); err == nil {
+				command = words
+			}
 		}
 	case []interface{}:
 		for _, w := range c {

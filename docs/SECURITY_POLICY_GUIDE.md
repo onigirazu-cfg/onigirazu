@@ -54,6 +54,7 @@ The lists apply to the paths a task writes, creates, changes or deletes on the m
 | `config` | `path`, except for `get` and `validate` |
 | `systemd` | `path` of a unit that is written or removed |
 | `apt_key`, `yum_repository`, `sysctl` | `keyring`, `reposdir`, `sysctl_file` |
+| `yum_repository`, `deb822_repository` | the file, when its name has a `/` |
 | `pip`, `user` | `virtualenv`, `home` (unless `create_home: false`) |
 | `mysql_db`, `postgresql_db` | `target` with `state: dump` |
 
@@ -66,7 +67,7 @@ The lists apply to the paths a task writes, creates, changes or deletes on the m
   write it out in full.
 - For `copy` the file name of the source is checked under `dest` as well, since `dest` may be a directory.
 - `archive` with `remove` rejects a pattern that could match a blocked path, such as `/etc/*` when `/etc/shadow` is
-  blocked.
+  blocked, and names that begin with a dot and a wildcard (`/srv/.*`), which could match `..`.
 
 Not covered: symbolic links on the host, what is inside archives and copied directories, deleting or changing a
 parent of a blocked directory, paths a module uses without being told (such as `/etc/fstab`), Windows modules and

@@ -173,7 +173,9 @@ func TestPolicyDirectories(t *testing.T) {
 	}
 	assert.False(t, NewSecurityValidator(blocked).ValidateTask(types.Task{Module: "config", Args: map[string]any{"path": "~/x"}}).Valid,
 		"config expands nothing")
-	for glob, ok := range map[string]bool{"/etc/shado*": false, "/etc/*": false, "/srv/.?/etc/x": false, "/srv/*.log": true, "/srv/.cache*": true} {
+	assert.True(t, NewSecurityValidator(blocked).ValidateTask(types.Task{Module: "archive",
+		Args: map[string]any{"path": "/srv/x", "dest": "/etc/s[1].tgz", "remove": true}}).Valid, "dest is no pattern")
+	for glob, ok := range map[string]bool{"/etc/shado*": false, "/etc/*": false, "/srv/.?/etc/x": false, "/srv/.*": false, "/srv/a/.?/../../b": false, "/srv/*.log": true, "/srv/.cache*": true} {
 		assert.Equal(t, ok, NewSecurityValidator(blocked).ValidateTask(types.Task{Module: "archive",
 			Args: map[string]any{"path": glob, "dest": "/srv/a.tgz", "remove": true}}).Valid, glob)
 	}
@@ -197,9 +199,12 @@ func TestPolicyCommandWords(t *testing.T) {
 			assert.Equal(t, "blocked_command", r.Violations[0].Rule)
 		}
 		assert.True(t, check(`echo "hello world"`).Valid)
-		assert.True(t, check(`r"m" -rf '`).Valid)
+		assert.False(t, check(`r"m" -rf '`).Valid)
 		assert.Equal(t, module == "shell", check("echo rm\n-rf").Valid, "lines of a script are separate commands")
 	}
 	shell := types.Task{Module: "shell", Args: map[string]any{"cmd": "echo 'it\nis' ok\nr\"m\" \\\n-rf /x"}}
 	assert.False(t, v.ValidateTask(shell).Valid)
+	for _, cmd := range []string{`r"m" -rf / # don't`, "# don't\nr\"m\" -rf /", "echo 'a\nb'; r\"m\" -rf /", "echo 'a\nb' &&\nr\"m\" -rf /"} {
+		assert.False(t, v.ValidateTask(types.Task{Module: "shell", Args: map[string]any{"cmd": cmd}}).Valid, cmd)
+	}
 }
