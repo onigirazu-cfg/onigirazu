@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -159,7 +160,14 @@ func EffectiveProvenance(inv *types.Inventory, hostName string, sources Inventor
 				if labels == nil {
 					labels = make(map[string]string)
 				}
-				for alias := range entry.HostLine {
+				// a name takes the value of the nearest stronger one, a login in
+				// the host name is behind all names
+				aliases := slices.SortedFunc(maps.Keys(entry.HostLine), func(a, b string) int {
+					_, i := types.ConnectionSetting(a)
+					_, j := types.ConnectionSetting(b)
+					return j - i
+				})
+				for _, alias := range aliases {
 					setting, rank := types.ConnectionSetting(alias)
 					if alias == types.LoginInName {
 						setting, rank = "ansible_user", 0

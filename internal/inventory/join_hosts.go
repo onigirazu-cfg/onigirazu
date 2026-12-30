@@ -72,6 +72,8 @@ func (msl *MultiSourceLoader) joinHosts(inv *types.Inventory, source string) {
 				joined.labels[name] = source
 			}
 		}
+		left := settingNames(joined.host)
+		maps.DeleteFunc(joined.labels, func(name, _ string) bool { return !left[name] })
 	}
 	for _, group := range inv.Groups {
 		if group == nil {
@@ -118,10 +120,11 @@ func settingNames(host *types.Host) map[string]bool {
 	return names
 }
 
-// settingOf is the value of a setting under this name, nil when it is not set.
+// settingOf is the value of a setting under this name, nil when it is not set
+// or empty.
 func settingOf(host *types.Host, name string) interface{} {
 	for _, settings := range []map[string]interface{}{host.HostLine, host.ConnectionSecrets, host.Vars} {
-		if value := settings[name]; value != nil {
+		if value := settings[name]; value != nil && value != "" {
 			return value
 		}
 	}
@@ -141,9 +144,18 @@ func joinHost(earlier, later *types.Host) *types.Host {
 		delete(host.HostLine, name)
 		delete(host.ConnectionSecrets, name)
 	}
+	for _, name := range later.Emptied {
+		drop(name)
+	}
+	// deploy@app is the same as ansible_user, a stronger name keeps its value
+	_, login := later.HostLine[types.LoginInName]
+	if login && (settingOf(later, "onigirazu_user") != nil || settingOf(later, "ansible_ssh_user") != nil ||
+		settingOf(earlier, "onigirazu_user") != nil || settingOf(earlier, "ansible_ssh_user") != nil) {
+		login = false
+	}
 	add := func(to *map[string]interface{}, from map[string]interface{}) {
 		for name, value := range from {
-			if name == "ansible_port" && later.PortInName {
+			if name == "ansible_port" && later.PortInName || name == types.LoginInName && !login {
 				continue
 			}
 			if *to == nil {
@@ -159,9 +171,13 @@ func joinHost(earlier, later *types.Host) *types.Host {
 			}
 			host.PortInName = false
 		}
-		if name == types.LoginInName { // the same as ansible_user
-			drop("ansible_user")
-		} else if setting, _ := types.ConnectionSetting(name); setting == "ansible_user" {
+		if name == types.LoginInName {
+			if login {
+				drop("ansible_user")
+			}
+			continue
+		}
+		if setting, _ := types.ConnectionSetting(name); setting == "ansible_user" {
 			delete(host.HostLine, types.LoginInName)
 		}
 		drop(name)

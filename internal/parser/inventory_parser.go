@@ -1093,9 +1093,6 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 					}
 					continue
 				}
-				if key == "ansible_port" {
-					host.PortInName = false
-				}
 				setting, rank := types.ConnectionSetting(key)
 				// These names have always been visible to tasks as strings.
 				switch key {
@@ -1117,6 +1114,9 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 						replaceEarlier(key)
 						own[key] = n
 					}
+					if key == "ansible_port" && own[key] != nil && setOn[key] == lineOf {
+						host.PortInName = false
+					}
 					continue
 				}
 				switch setting {
@@ -1126,11 +1126,13 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 				case "ansible_port":
 					if isTemplate(value) {
 						setOwn(key, value)
+						host.PortInName = host.PortInName && key != "ansible_port"
 					} else if p, err := fmt.Sscanf(value, "%d", &port); err == nil && p > 0 {
 						host.Port = port
 						replaceEarlier(key)
 						if _, err := strconv.Atoi(value); err == nil && port > 0 {
 							own[key] = port
+							host.PortInName = host.PortInName && key != "ansible_port"
 						}
 					}
 				case "ansible_user":
@@ -1154,6 +1156,11 @@ func (p *InventoryParser) parseIniHostLineWithRange(line string, lineNum int, ra
 					host.Vars[key] = value
 				}
 			}
+		}
+	}
+	for name := range setOn {
+		if _, set := own[name]; !set && name != types.LoginInName {
+			host.Emptied = append(host.Emptied, name)
 		}
 	}
 

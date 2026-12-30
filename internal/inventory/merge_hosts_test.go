@@ -269,3 +269,12 @@ func TestYamlRangePortOfKnownHost(t *testing.T) {
 	}
 	assert.Equal(t, map[string]int{"app": 0, "s1": 2201, "s2": 2201, "s3": 2203}, ports)
 }
+
+func TestJoinedHostSourceOfWeakerName(t *testing.T) {
+	for range 20 {
+		_, _, files := loadMergedHosts(t, "ini",
+			"[web]\napp onigirazu_ssh_private_key_file=/keys/first\n",
+			"[db]\napp ansible_ssh_private_key_file=/keys/second\n[db:vars]\nansible_private_key_file=/keys/group\n")
+		require.Equal(t, "second.ini", files["ansible_private_key_file"])
+	}
+}

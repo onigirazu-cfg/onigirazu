@@ -12,7 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// the expected settings are those ansible-core gives
+// The expected settings are those ansible-core gives, except that an empty value
+// leaves the setting to the groups and boss@app is our own way to give a login.
 func TestHostSettingsInSeveralFiles(t *testing.T) {
 	const ini = "[web]\napp ansible_host=192.0.2.1 ansible_user=deploy ansible_password=one tier=edge\n"
 	const yml = "all: {children: {db: {hosts: {app: {ansible_host: 192.0.2.2, ansible_user: ops, ansible_become_password: two}}}}}\n"
@@ -31,6 +32,9 @@ func TestHostSettingsInSeveralFiles(t *testing.T) {
 		{"the first port in the name", []string{"a.ini", "[web]\napp:2201\n", "b.ini", "[db]\napp:2202\n"}, []any{"app", "", 2201, "", ""}},
 		{"a later port in the name", []string{"a.ini", "[web]\napp\n", "b.ini", "[db]\napp:2202\n"}, []any{"app", "", 22, "", ""}},
 		{"ansible_port after a port in the name", []string{"a.ini", "[web]\napp:2201\n", "b.ini", "[db]\napp:2202 ansible_port=2203\n"}, []any{"app", "", 2203, "", ""}},
+		{"an empty value", []string{"a.ini", ini, "b.ini", "[db]\napp ansible_password=''\n[db:vars]\nansible_password=group\n"}, []any{"192.0.2.1", "deploy", 22, "group", ""}},
+		{"an empty port", []string{"a.ini", "[web]\napp:2201\n", "b.ini", "[db]\napp:2202 ansible_port=\n"}, []any{"app", "", 2201, "", ""}},
+		{"a stronger name than the login", []string{"a.ini", "[web]\napp ansible_ssh_user=strong\n", "b.ini", "[db]\nboss@app\n[db:vars]\nonigirazu_user=group\n"}, []any{"app", "group", 22, "", ""}},
 		{"a template", []string{"a.ini", ini, "b.ini", "[db]\napp login=late ansible_user=\"{{ login }}\"\n"}, []any{"192.0.2.1", "late", 22, "one", ""}},
 		{"host_vars", []string{"a.ini", ini, "b.yml", yml, "host_vars/app.yml", "ansible_user: file\nansible_password: rotated\n"}, []any{"192.0.2.2", "file", 22, "rotated", "two"}},
 	} {
