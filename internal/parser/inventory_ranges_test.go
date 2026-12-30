@@ -60,6 +60,8 @@ func TestInvalidInventoryRanges(t *testing.T) {
 		inv, err := p.parseIniInventory([]byte("[web]\nnode" + pattern + " label=private"))
 		require.NoError(t, err)
 		require.Len(t, inv.Hosts, 1, pattern)
+		require.Equal(t, "node"+pattern, inv.Hosts[0].Name)
+		require.NotContains(t, inv.Hosts[0].HostLine, "ansible_port")
 		require.Equal(t, "private", inv.Hosts[0].Vars["label"])
 		require.Len(t, log.warnings, 1, pattern)
 		require.Contains(t, log.warnings[0], "line 2")
@@ -70,6 +72,29 @@ func TestInvalidInventoryRanges(t *testing.T) {
 	names, err := expandHostRange("r[1:500]n[1:200]")
 	require.NoError(t, err)
 	require.Len(t, names, 100000)
+}
+
+// Brackets that are no range change nothing.
+func TestBracketsWithoutRange(t *testing.T) {
+	log := &iniWarningLog{}
+	p := NewInventoryParser(log)
+	inv, err := p.parseIniInventory([]byte("[web]\n192.0.2.10#rack[3:1]\nweb[1:2]#old[a]\n[2001:db8::1]:2222 x=1\n"))
+	require.NoError(t, err)
+	var names []string
+	for _, h := range inv.Hosts {
+		names = append(names, h.Name)
+	}
+	require.Equal(t, []string{"192.0.2.10", "web1", "web2", "2001:db8::1"}, names)
+	require.Equal(t, 2222, inv.Hosts[3].Port)
+	require.Empty(t, log.warnings)
+
+	inv, err = p.autoDetectAndParse([]byte("192.0.2.10:2201\n192.0.2.10:2202\nweb.example.com#[rack]\n"), "hosts")
+	require.NoError(t, err)
+	require.Equal(t, 2201, inv.Hosts[0].Port, "still a simple list")
+
+	inv, err = p.parseYamlInventory([]byte("z: {hosts: {'[2001:db8::1]:2222': {}, common: {role: z}}}\na: {hosts: {common: {role: a}}}\n"))
+	require.NoError(t, err)
+	require.Equal(t, "z", inv.Groups["a"].Hosts["common"].Vars["role"])
 }
 
 // Ansible gives such a range no hosts and reads on.

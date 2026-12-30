@@ -94,8 +94,15 @@ func expandHostRange(pattern string) ([]string, error) {
 	return names, nil
 }
 
+// isHostRange tells whether a name is a range, also a wrong one.
+func isHostRange(name string) bool {
+	names, err := expandHostRange(name)
+	return err != nil || len(names) != 1 || names[0] != name
+}
+
+// iniHostField is the name on a host line, without a comment right after it.
 func iniHostField(line string) string {
-	if i := strings.IndexAny(line, " \t\r"); i >= 0 {
+	if i := strings.IndexAny(line, " \t\r#"); i >= 0 {
 		return line[:i]
 	}
 	return line

@@ -204,7 +204,7 @@ func (p *InventoryParser) parseSimpleList(data []byte) (*types.Inventory, error)
 		}
 
 		// A range needs INI quoting, port handling and repeated host lines.
-		if strings.Contains(iniHostField(line), "[") {
+		if isHostRange(iniHostField(line)) {
 			return p.parseIniInventory(data)
 		}
 
@@ -421,7 +421,7 @@ func (p *InventoryParser) parseAnsibleYamlInventory(data []byte) (*types.Invento
 				collectKeyOrder(root.Content[i].Value, root.Content[i+1], top, 1)
 			}
 			for path, keys := range top {
-				if strings.HasSuffix(path, "/hosts") && slices.ContainsFunc(keys, func(k string) bool { return strings.Contains(k, "[") }) {
+				if strings.HasSuffix(path, "/hosts") && slices.ContainsFunc(keys, isHostRange) {
 					order = top
 					break
 				}
@@ -904,6 +904,7 @@ type iniHostLines struct {
 // its groups, the settings of all of them as if they were on one line. A later
 // line wins, as in Ansible.
 func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines map[string]*iniHostLines) {
+	hosts := make(map[string]*types.Host)
 	for name, host := range hostLines {
 		if len(host.lines) < 2 {
 			continue
@@ -917,10 +918,11 @@ func (p *InventoryParser) joinIniHostLines(inventory *types.Inventory, hostLines
 				group.Hosts[name] = &entry
 			}
 		}
-		for i := range inventory.Hosts {
-			if inventory.Hosts[i].Name == name {
-				inventory.Hosts[i] = *joined
-			}
+		hosts[name] = joined
+	}
+	for i := range inventory.Hosts {
+		if joined := hosts[inventory.Hosts[i].Name]; joined != nil {
+			inventory.Hosts[i] = *joined
 		}
 	}
 }
@@ -939,6 +941,9 @@ func splitIniHostPort(spec string) (host, port string, hasPort bool) {
 			// anything else after the bracket is a wrong port
 			return inner, strings.TrimPrefix(rest, ":"), rest != ""
 		}
+	}
+	if strings.Contains(spec, "[") { // a range that could not be read has no port
+		return spec, "", false
 	}
 	return strings.Cut(spec, ":")
 }
