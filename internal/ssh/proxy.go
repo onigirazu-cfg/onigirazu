@@ -182,9 +182,9 @@ func proxyCommandConn(command string, host types.Host, address string) (net.Conn
 
 // safeInCommand reports whether a host or login can stand in a shell command
 // as one word. ssh refuses such names too. A backslash (DOMAIN\login) is
-// harmless unless it is the last character.
+// harmless in the middle; "\-o" would be an option again.
 func safeInCommand(s string) bool {
-	return !strings.HasPrefix(s, "-") && !strings.HasSuffix(s, `\`) && !strings.ContainsAny(s, "'`\"$;&<>|(){}*?[]#~!") &&
+	return !strings.HasPrefix(s, "-") && !strings.HasPrefix(s, `\`) && !strings.HasSuffix(s, `\`) && !strings.ContainsAny(s, "'`\"$;&<>|(){}*?[]#~!") &&
 		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 

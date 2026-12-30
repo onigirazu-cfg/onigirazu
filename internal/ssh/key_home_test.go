@@ -11,7 +11,7 @@ import (
 
 func TestProxyCommandRefusesShellCode(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "ran")
-	for _, bad := range []string{"$(touch " + mark + ")", "x;touch " + mark, "-oProxyCommand=x", "a b", "a\nb", "`id`", `end\`} {
+	for _, bad := range []string{"$(touch " + mark + ")", "x;touch " + mark, "-oProxyCommand=x", "a b", "a\nb", "`id`", `end\`, `\-oProxyCommand=x`} {
 		_, err := proxyCommandConn("echo %r", types.Host{Name: "app", User: bad}, "192.0.2.1:22")
 		require.ErrorContains(t, err, "%r", bad)
 		_, err = proxyCommandConn("echo %h", types.Host{Name: "app"}, "["+bad+"]:22")
