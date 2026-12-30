@@ -56,7 +56,7 @@ func TestPatternKeepsTheEntryOfItsGroup(t *testing.T) {
 		"green": {Name: "green", Hosts: map[string]*types.Host{"app": {Name: "app", Address: "192.0.2.2"}}},
 	}}))
 	for pattern, address := range map[string]string{
-		"green": "192.0.2.2", "green:!missing": "192.0.2.2", "blue:&green": "192.0.2.1", "app:missing": "192.0.2.1",
+		"green": "192.0.2.2", "green:!missing": "192.0.2.2", "all,green": "192.0.2.1", "green,all": "192.0.2.2", "blue:&green": "192.0.2.1", "app:missing": "192.0.2.1",
 	} {
 		hosts, err := m.GetHosts(pattern)
 		require.NoError(t, err)

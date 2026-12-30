@@ -174,7 +174,8 @@ func (m *Manager) hostsForPattern(pattern string) ([]types.Host, error) {
 		return m.getGroupHosts(group), nil
 	}
 	for h := range hostEntries(m.inventory.Groups, pattern) {
-		if h.Name == pattern { // the key of a group may be another name
+		// the key of a group may be another name; a comma always separates names
+		if h.Name == pattern && !strings.Contains(pattern, ",") {
 			return []types.Host{m.hostView(h)}, nil
 		}
 	}
@@ -209,10 +210,14 @@ func (m *Manager) hostsForPattern(pattern string) ([]types.Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	// a group in the pattern gives its own entry of a host, as the group alone does
+	// The first group that names a host gives its entry, as the group alone does.
+	// After "all" every host has one.
 	named := map[string]bool{}
 	for _, part := range inv.Parts(pattern) {
-		if g := m.inventory.Groups[part]; g != nil && part != "all" {
+		if part == "all" {
+			break
+		}
+		if g := m.inventory.Groups[part]; g != nil {
 			for _, h := range g.Hosts {
 				if !named[h.Name] {
 					named[h.Name] = true

@@ -4,12 +4,12 @@ package hostpattern
 import (
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var ErrInvalid = errors.New("invalid host pattern")
@@ -57,7 +57,7 @@ func (inv Inventory) Parts(pattern string) []string {
 		bracket := false
 		for i, r := range part {
 			switch {
-			case r == '[':
+			case r == '[' && strings.Contains(part[i:], "]"):
 				bracket = true
 			case r == ']':
 				bracket = false
@@ -121,9 +121,6 @@ func (inv Inventory) match(part string) ([]string, error) {
 		}), nil
 	}
 	if group, ok := inv.Groups[part]; ok {
-		if strings.Contains(part, ".") && slices.Contains(inv.Hosts, part) {
-			return append(slices.Clone(group), part), nil
-		}
 		return group, nil
 	}
 	if slices.Contains(inv.Hosts, part) {
@@ -137,7 +134,7 @@ func (inv Inventory) match(part string) ([]string, error) {
 	if group, ok := inv.Groups[part]; ok && !strings.ContainsAny(part, ".?*[") {
 		names = group
 	} else {
-		names = inv.enumerate(func(name string) bool { return Glob(part, name) })
+		names = inv.enumerate(glob(part))
 	}
 	if sub == nil {
 		return names, nil
@@ -193,11 +190,45 @@ func (inv Inventory) enumerate(matches func(string) bool) []string {
 	return names
 }
 
-// a character class is negated by ! in Ansible, ^ and \ are ordinary characters
-var fnmatch = strings.NewReplacer(`\`, `\\`, "[!", "[^", "[^", `[\^`)
+// Glob matches a whole name.
+func Glob(pattern, name string) bool { return glob(pattern)(name) }
 
-// Glob matches a whole name. A pattern with an open bracket is a plain name.
-func Glob(pattern, name string) bool {
-	ok, err := path.Match(fnmatch.Replace(pattern), name)
-	return ok || err != nil && pattern == name
+// glob compiles a pattern of Python's fnmatch: *, ?, [seq] and [!seq]. A bracket
+// that is not closed is an ordinary character.
+func glob(pattern string) func(string) bool {
+	expr := `(?s)^`
+	for i := 0; i < len(pattern); {
+		_, size := utf8.DecodeRuneInString(pattern[i:])
+		char := pattern[i : i+size]
+		i += size
+		switch char {
+		case "*":
+			expr += ".*"
+		case "?":
+			expr += "."
+		case "[":
+			set, negated := strings.CutPrefix(pattern[i:], "!")
+			end := -1
+			if set != "" { // a ] in the first place belongs to the set
+				end = strings.Index(set[1:], "]") + 1
+			}
+			if end <= 0 {
+				expr += `\[`
+				continue
+			}
+			i = len(pattern) - len(set) + end + 1
+			expr += "["
+			if negated {
+				expr += "^"
+			}
+			expr += strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "^", `\^`).Replace(set[:end]) + "]"
+		default:
+			expr += regexp.QuoteMeta(char)
+		}
+	}
+	re, err := regexp.Compile(expr + "$")
+	if err != nil { // a set such as [z-a] has no characters
+		return func(name string) bool { return name == pattern }
+	}
+	return re.MatchString
 }

@@ -54,6 +54,7 @@ func TestSelect(t *testing.T) {
 		{"web1,~^2001:db8::1$", "web1 2001:db8::1"},
 		{"web[1-3]:!web[^1]", "web2 web3"},
 		{"edge[5:9]", ""},
+		{"db:!missing[:!web3", "web2 db1"},
 		{"web:!a*", "web1 web2 web3"},
 		{"~[ad]", "web2 web3 db1 aabb app[0]"},
 	} {
@@ -79,8 +80,8 @@ func TestInvalidRegex(t *testing.T) {
 func TestDottedGroupAndHost(t *testing.T) {
 	inv := Inventory{Hosts: []string{"web1", "db.example.com"}, Groups: map[string][]string{"db.example.com": {"web1"}}}
 	got, err := Select("db.example.com", inv)
-	if err != nil || !slices.Equal(got, inv.Hosts) {
-		t.Fatalf("got %v, %v, want %v", got, err, inv.Hosts)
+	if err != nil || !slices.Equal(got, []string{"web1"}) { // the group, also in a longer pattern
+		t.Fatalf("got %v, %v, want web1", got, err)
 	}
 }
 
@@ -94,5 +95,21 @@ func TestSelectErrors(t *testing.T) {
 	}
 	if got, err := Select("none[0]", inv); err != nil || len(got) != 0 {
 		t.Errorf("none[0]: %v, %v", got, err)
+	}
+}
+
+func TestGlob(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"zone*", "zone/node", true}, {"web[a-]", "weba", true}, {"web[a-]", "web-", true}, {"web[!a-c]", "webb", false},
+		{"web[^1]", "web1", true}, {"web[]x]", "web]", true}, {"web[", "web[", true}, {"web[!", "web[!", true},
+		{"web[!]", "web[!]", true}, {"w.b", "web", false}, {`w\*`, `w\x`, true}, {"web?", "web12", false}, {"web[z-a]", "webz", false},
+		{"Web*", "web1", false}, {"*", "", true}, {"n?", "n\u00e9", true}, {"web[0-9][0-9]", "web12", true},
+	} {
+		if got := Glob(tc.pattern, tc.name); got != tc.want {
+			t.Errorf("%s with %s: %v", tc.pattern, tc.name, got)
+		}
 	}
 }

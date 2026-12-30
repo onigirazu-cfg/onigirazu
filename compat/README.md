@@ -41,6 +41,9 @@ compat/inventory/run.sh 1500 1      # the run of the workflow
 
 - A glob or regex in `hosts:` or `--limit` does not match the group `all` by its name: `a*` selects names that
   start with `a`, in Ansible every host.
+- A name that is both a group and a host selects the group. Ansible takes the host.
+- `web*[1]`, a subscript after a glob, counts the matching hosts once each in inventory order. Ansible counts the
+  hosts of matching groups first and can count a host twice.
 - The order of hosts: onigirazu runs the hosts of every group in the order in which the inventory first lists
   them, Ansible in the order of each group. It shows in `serial` batches and in the host of `run_once`.
 - A `when:` that is not a boolean (`when: some_string`): ansible-core 2.19+ fails the task,
