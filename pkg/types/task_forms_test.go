@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -202,4 +203,57 @@ func TestShortFormEscapes(t *testing.T) {
 	cmd, err := ShortFormArgs("shell", `printf 'a\n' > /tmp/x`)
 	require.NoError(t, err)
 	assert.Equal(t, `printf 'a\n' > /tmp/x`, cmd["cmd"])
+}
+
+func TestTaskActionConflicts(t *testing.T) {
+	for _, action := range []string{
+		"debug: {msg: ok}", "command: echo x", "ping:", "action: ping", "local_action: ping",
+		"action: {module: ping}", "local_action: {module: ping}",
+		"include: a", "include_tasks: a", "import_tasks: a", "include_role: {name: a}",
+		"import_role: {name: a}", "meta: flush_handlers", "block: []",
+	} {
+		var task Task
+		err := yaml.Unmarshal([]byte("name: demo\n"+action+"\nxwhen: false\n"), &task)
+		key, _, _ := strings.Cut(action, ":")
+		require.ErrorContains(t, err, `line 1: task "demo": conflicting action statements: `+key+", xwhen")
+	}
+	for range 50 {
+		var task Task
+		err := yaml.Unmarshal([]byte("debug: {}\ncopy: {}"), &task)
+		require.ErrorContains(t, err, "conflicting action statements: copy, debug")
+		require.NoError(t, yaml.Unmarshal([]byte("name: demo\ncopy: {}\nmodule_defaults: {copy: {mode: '0644'}}"), &task))
+		require.Equal(t, "copy", task.Module)
+		require.Equal(t, []string{`task "demo": module_defaults is not supported and has no effect`}, task.Warnings)
+	}
+}
+
+func TestBlockKeywords(t *testing.T) {
+	for _, key := range strings.Fields("register loop with_items with_fileglob until retries delay changed_when failed_when async poll") {
+		var task Task
+		err := yaml.Unmarshal([]byte("block: []\n"+key+": value"), &task)
+		require.ErrorContains(t, err, "'"+key+"' is not a valid attribute for a block")
+	}
+}
+
+func TestTaskKeywords(t *testing.T) {
+	for _, key := range strings.Fields("any_errors_fatal become_exe become_flags connection debugger diff module_defaults port remote_user") {
+		var task Task
+		require.NoError(t, yaml.Unmarshal([]byte("name: demo\nping:\n"+key+": hidden"), &task))
+		require.Equal(t, "ping", task.Module)
+		require.Equal(t, []string{`task "demo": ` + key + " is not supported and has no effect"}, task.Warnings)
+	}
+	var unnamed Task
+	require.NoError(t, yaml.Unmarshal([]byte("ping:\nport: 80"), &unnamed))
+	require.Equal(t, []string{`task "ping": port is not supported and has no effect`}, unnamed.Warnings)
+	for _, src := range []string{"module: uri\nport: 80", "module: {type: uri, port: 80}", "module: uri\nargs: {port: 80}"} {
+		var task Task
+		require.NoError(t, yaml.Unmarshal([]byte(src), &task))
+		require.Equal(t, 80, task.Args["port"])
+		require.Empty(t, task.Warnings)
+	}
+	var task Task
+	require.NoError(t, yaml.Unmarshal([]byte("<<: &defaults {debugger: never, collections: [demo], module_defaults: {}, port: null}\ncommand: echo x\nwith_items: [a]"), &task))
+	require.Empty(t, task.Warnings)
+	require.Equal(t, "command", task.Module)
+	require.NotNil(t, task.Loop)
 }

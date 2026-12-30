@@ -762,3 +762,10 @@ func TestTaskUnreachable(t *testing.T) {
 	hidden := censored(types.TaskResult{Module: "verify", Output: map[string]any{"passed": 2, "failed": 0, "checks": "x"}})
 	require.Equal(t, map[string]any{"censored": noLogMessage, "passed": 2, "failed": 0}, hidden.Output)
 }
+
+func TestBlockNotify(t *testing.T) {
+	block := &types.Task{Notify: []string{"block"}}
+	tasks := inheritBlock(block, []types.Task{{Name: "plain"}, {Name: "own", Notify: []string{"own"}}}, false)
+	require.Equal(t, []string{"block"}, tasks[0].Notify)
+	require.Equal(t, []string{"own"}, tasks[1].Notify)
+}

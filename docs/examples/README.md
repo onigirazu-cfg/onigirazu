@@ -33,6 +33,8 @@ Even with `--check`, a play or task with `check_mode: false` can make real chang
 
 `remote_user` and `port` of a play have no effect, set `ansible_user` and `ansible_port` in the inventory or in `vars` of the play. Run `onigirazu validate play.yml` to find unknown play keys and warnings about unsupported ones.
 
+A misspelled key such as `wehn` next to `debug` stops the run with a conflict between the two keys. `apply`, `validate` and `lint` warn when a task uses an unsupported keyword such as `module_defaults`.
+
 ### Simple Task Execution
 
 ```yaml

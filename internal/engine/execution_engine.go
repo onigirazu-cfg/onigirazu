@@ -3324,6 +3324,9 @@ func inheritBlock(block *types.Task, tasks []types.Task, rescuable bool) []types
 		t.Tags = append(append([]string{}, block.Tags...), t.Tags...)
 		inheritBecome(block, &t)
 		t.InheritDefaults(block)
+		if len(t.Notify) == 0 {
+			t.Notify = block.Notify
+		}
 		// environment and vars of the block, overridden by the task's own
 		t.Environment = inheritEnvironment(block.Environment, t.Environment)
 		t.Vars = mergeMaps(block.Vars, t.Vars)

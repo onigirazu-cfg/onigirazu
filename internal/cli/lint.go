@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/bridge"
 	"github.com/onigirazu-cfg/onigirazu/internal/config"
+	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
 
@@ -200,7 +204,15 @@ func lintFile(filename string, enabledRules, disabledRules map[string]bool) *Lin
 
 	// Run linting rules
 	if shouldRunRule("play-keyword", enabledRules, disabledRules) {
-		for _, play := range playbook.Plays {
+		// Keep the original tasks for the other rules, even if a role is missing.
+		plays := playbook.Plays
+		log := logger.NewEnhanced("error", logger.LogFormat("text"), io.Discard)
+		if expanded, err := parser.NewEnhancedParser(nil, log).ParsePlaybook(context.Background(), filename); err == nil {
+			plays = expanded.Plays
+		} else if _, ok := errors.AsType[types.TaskKeyError](err); ok {
+			result.addError("parse", err.Error(), filename, 0, "", "")
+		}
+		for _, play := range plays {
 			for _, warning := range play.Warnings {
 				result.addWarning("play-keyword", warning, filename, 0, play.Name, "")
 			}

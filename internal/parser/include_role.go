@@ -22,7 +22,8 @@ func (p *EnhancedParser) loadIncludedRole(ctx context.Context, task *types.Task,
 		return fmt.Errorf("%s %s: %w", task.Module, name, err)
 	}
 	role := *loaded // the cached role stays as it is
-	if from, _ := task.Args["tasks_from"].(string); from != "" {
+	from, _ := task.Args["tasks_from"].(string)
+	if from != "" {
 		if filepath.Ext(from) == "" {
 			from += ".yml"
 		}
@@ -31,7 +32,7 @@ func (p *EnhancedParser) loadIncludedRole(ctx context.Context, task *types.Task,
 			return fmt.Errorf("%s %s: %w", task.Module, name, err)
 		}
 	}
-	expanded, err := p.expandRole(ctx, &role, depth+1)
+	expanded, err := p.expandRole(ctx, &role, depth+1, from != "")
 	if err != nil {
 		return err
 	}
@@ -56,13 +57,17 @@ func (p *EnhancedParser) loadIncludedRole(ctx context.Context, task *types.Task,
 
 // Expand each invocation on a copy. The engine has a separate loader, so
 // keep the expanded dependencies alongside the role that requested them.
-func (p *EnhancedParser) expandRole(ctx context.Context, role *types.Role, depth int) (*types.Role, error) {
+func (p *EnhancedParser) expandRole(ctx context.Context, role *types.Role, depth int, alternateTasks bool) (*types.Role, error) {
 	order, err := p.roleLoader.ResolveDependencyOrder(ctx, role)
 	if err != nil {
 		return nil, err
 	}
 	for i, raw := range order {
 		r := *raw
+		if raw != role || !alternateTasks {
+			p.collectTaskWarnings(filepath.Join(r.Path, "tasks", "main.yml"), r.Tasks)
+		}
+		p.collectTaskWarnings(filepath.Join(r.Path, "handlers", "main.yml"), r.Handlers)
 		for _, part := range []struct {
 			list *[]types.Task
 			dir  string
