@@ -49,7 +49,8 @@ If the inventory lists `localhost`, it gets its own variables and those of its
 groups, including `all`. Check its address and port before running a play.
 For example, `ansible_host: 192.0.2.9` sends tasks to that address.
 Without a connection type, an address or a port it runs on the control machine;
-Ansible connects over SSH then. `-i localhost,` is always the control machine.
+Ansible connects over SSH then. `localhost` in a list such as
+`-i localhost,` is the control machine.
 
 Otherwise, naming `localhost` runs tasks on the control machine. It reads
 variables from `all`, `group_vars/all` and `host_vars/localhost`, but keeps
