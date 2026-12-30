@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -196,4 +197,52 @@ func TestApplyHostOverridesPreservesEffectiveConnectionVars(t *testing.T) {
 	}
 	assert.NotContains(t, hosts[0].Vars, "onigirazu_user")
 	assert.NotContains(t, hosts[0].Vars, "onigirazu_ssh_private_key_file")
+}
+
+func TestConnectionAliasPriority(t *testing.T) {
+	const strong = "ansible_ssh_host=192.0.2.1 ansible_ssh_user=deploy ansible_ssh_port=2201 ansible_ssh_password=first ansible_ssh_private_key_file=/first ansible_sudo_pass=elevated"
+	const weak = "ansible_host=192.0.2.2 ansible_user=other ansible_port=2202 ansible_ssh_pass=second ansible_private_key_file=/second ansible_become_pass=other"
+	yaml := strings.NewReplacer("=", ": ", " ", "\n")
+	inline := strings.NewReplacer("=", ": ", " ", ", ")
+	for _, pair := range [][2]string{{strong, weak}, {weak, strong}} {
+		group, host := pair[0], pair[1]
+		for _, tc := range []struct {
+			file, body string
+			files      map[string]string
+		}{
+			{"hosts.ini", "[web]\napp " + host + "\n[web:vars]\n" + strings.ReplaceAll(group, " ", "\n"), nil},
+			{"hosts.yml", "all:\n  vars: {" + inline.Replace(group) + "}\n  hosts:\n    app: {" + inline.Replace(host) + "}", nil},
+			{"hosts.ini", "[web]\napp\n", map[string]string{"group_vars/all.yml": yaml.Replace(group), "host_vars/app.yml": yaml.Replace(host)}},
+		} {
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			writeFiles(t, dir, map[string]string{tc.file: tc.body + "\n"})
+			p := parser.NewEnhancedParser(nil, &mockLogger{})
+			inv, err := NewMultiSourceLoader(p, &mockLogger{}, nil, 0).LoadFromMultipleSources(t.Context(), []string{filepath.Join(dir, tc.file)})
+			require.NoError(t, err)
+			m := NewManager(p, &mockLogger{}, nil)
+			require.NoError(t, m.SetInventory(inv))
+			hosts, err := m.GetHosts("all")
+			require.NoError(t, err)
+			require.Len(t, hosts, 1)
+			h := hosts[0]
+			require.Equal(t, []any{"192.0.2.1", "deploy", 2201, "first", "/first", "elevated"}, []any{h.Address, h.User, h.Port, h.Password, h.KeyFile, h.BecomePassword}, tc.body)
+			m.SetConnectionOverrides(map[string]any{"ansible_user": "cli", "ansible_password": "override"})
+			hosts, err = m.GetHosts("all")
+			require.NoError(t, err)
+			require.Equal(t, "cli", hosts[0].User)
+			require.Equal(t, "override", hosts[0].Password)
+		}
+	}
+}
+
+func TestYamlPasswordPriority(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"hosts.yml": "all:\n  hosts:\n    app: {ansible_ssh_password: first, ansible_ssh_pass: second}\n"})
+	p := parser.NewEnhancedParser(nil, &mockLogger{})
+	for range 50 {
+		inv, err := p.ParseInventory(t.Context(), filepath.Join(dir, "hosts.yml"))
+		require.NoError(t, err)
+		require.Equal(t, "first", inv.Hosts[0].Password)
+	}
 }

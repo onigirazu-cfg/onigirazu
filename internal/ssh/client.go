@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -647,9 +648,10 @@ func applySSHConfig(host *types.Host, get func(alias, key string) string) {
 	}
 	// the inventory defaults the port to 22: a port is explicit only when
 	// the host says so
-	_, explicitPort := host.Vars["ansible_port"]
-	_, explicitPort2 := host.Vars["onigirazu_port"]
-	if host.Port == 0 || (host.Port == 22 && !explicitPort && !explicitPort2) {
+	explicitPort := slices.ContainsFunc(types.ConnectionNames["ansible_port"], func(name string) bool {
+		return host.Vars[name] != nil
+	})
+	if host.Port == 0 || (host.Port == 22 && !explicitPort) {
 		if v := get(alias, "Port"); v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
 				host.Port = n

@@ -35,8 +35,9 @@ type Host struct {
 	Vars    map[string]interface{} `yaml:"vars,omitempty"`
 	// ConnectionSecrets preserves host-level password variables outside inventory listings.
 	ConnectionSecrets map[string]interface{} `yaml:"-" json:"-"`
-	// HostLine has the connection settings written on an INI host line, by their
-	// ansible_ name: they win over the variables of the host's groups.
+	// Ansible fields are copies of variables, unlike native inventory fields.
+	AnsibleHost bool `yaml:"-" json:"-"`
+	// HostLine keeps the original names of literal INI connection settings.
 	HostLine map[string]interface{} `yaml:"-" json:"-"`
 	// BecomePassword is given to sudo (ansible_become_password); never
 	// written anywhere

@@ -3022,11 +3022,11 @@ func (e *ExecutionEngine) layerHostVariables(host *types.Host, variables map[str
 	// and loop item, and merging step by step copied it four times
 	vars := make(map[string]interface{}, max(len(variables), len(e.variables), len(host.Vars), len(facts)))
 	scope, _ := variables[roleScopeKey].(roleVariableScope)
-	layers := []map[string]interface{}{scope.defaults, variables, e.variables, host.Vars}
+	var line, secrets map[string]interface{}
 	if !withFacts {
-		// literal passwords are for the connection only: tasks never had them
-		layers = append(layers, host.ConnectionSecrets)
+		line, secrets = host.HostLine, host.ConnectionSecrets
 	}
+	layers := []map[string]interface{}{scope.defaults, variables, e.variables, line, host.Vars, secrets}
 	for _, m := range layers {
 		for k, v := range m {
 			vars[k] = v

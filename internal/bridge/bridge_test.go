@@ -27,20 +27,26 @@ func TestAllowed(t *testing.T) {
 }
 
 func TestInventory(t *testing.T) {
-	host := types.Host{Name: "web1", Address: "10.0.0.5", Port: 2222, User: "deploy", KeyFile: "/k",
+	host := types.Host{Name: "web1", Address: "192.0.2.5", Port: 2222, User: "deploy", KeyFile: "/k",
 		Password: "p{{w}}", BecomePassword: "b", SSHArgs: "-J bastion",
-		Vars: map[string]interface{}{"ansible_user": "override", "app_port": 80, "ansible_winrm_transport": "ntlm"}}
+		Vars: map[string]interface{}{"ansible_user": "override", "ansible_ssh_user": "stale", "ansible_private_key_file": "stale", "ansible_ssh_password": "stale", "app_port": 80, "ansible_winrm_transport": "ntlm"}}
 	data, err := yaml.Marshal(Inventory(host))
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := string(data)
-	for _, want := range []string{"web1:", `ansible_host: !unsafe "10.0.0.5"`, "ansible_port: 2222",
-		`ansible_user: !unsafe "override"`, `ansible_password: !unsafe "p{{w}}"`, `ansible_ssh_common_args: !unsafe "-J bastion"`,
+	for _, want := range []string{"web1:", `ansible_host: !unsafe "192.0.2.5"`, "ansible_port: 2222",
+		`ansible_user: !unsafe "deploy"`, `ansible_password: !unsafe "p{{w}}"`, `ansible_ssh_common_args: !unsafe "-J bastion"`,
 		`ansible_winrm_transport: !unsafe "ntlm"`, `ansible_become_password: !unsafe "b"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("inventory lacks %q:\n%s", want, out)
 		}
+	}
+	if !strings.Contains(out, `ansible_ssh_user: !unsafe "deploy"`) || !strings.Contains(out, `ansible_private_key_file: !unsafe "/k"`) {
+		t.Errorf("a name lacks the resolved value:\n%s", out)
+	}
+	if strings.Contains(out, "stale") {
+		t.Error("inventory retained a stale connection variable")
 	}
 	if strings.Contains(out, "app_port") {
 		t.Errorf("only ansible_* variables go to the inventory:\n%s", out)
