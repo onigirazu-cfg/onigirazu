@@ -385,10 +385,10 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 			return result, fmt.Errorf("%s", result.Error)
 		}
 		changed = true
-	} else if _, modeSet := args["mode"]; modeSet && current.Mode.Perm() != fileMode.Perm() && inCheckMode(args) {
+	} else if _, modeSet := args["mode"]; modeSet && octal(current.Mode) != octal(fileMode) && inCheckMode(args) {
 		changed = true
-	} else if _, modeSet := args["mode"]; modeSet && current.Mode.Perm() != fileMode.Perm() {
-		if _, err := runOnHost(ctx, host, args, "chmod", fmt.Sprintf("%04o", fileMode.Perm()), dest); err != nil {
+	} else if _, modeSet := args["mode"]; modeSet && octal(current.Mode) != octal(fileMode) {
+		if _, err := runOnHost(ctx, host, args, "chmod", octal(fileMode), dest); err != nil {
 			result.Error = fmt.Sprintf("failed to set mode: %v", err)
 			result.Duration = time.Since(startTime)
 			return result, fmt.Errorf("%s", result.Error)

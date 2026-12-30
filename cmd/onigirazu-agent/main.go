@@ -346,13 +346,29 @@ func writeFile(request []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), mode); err != nil {
-		return err
-	}
 	if uid != -1 || gid != -1 {
-		if err := chownFile(tmp.Name(), uid, gid); err != nil {
+		err := chownFile(tmp.Name(), uid, gid)
+		if errors.Is(err, fs.ErrPermission) {
+			// as in Ansible: a login that cannot keep the owner and group
+			// gets the file, only what was asked for must be set
+			if f[1] == "-" {
+				uid = -1
+			}
+			if f[2] == "-" {
+				gid = -1
+			}
+			err = nil
+			if uid != -1 || gid != -1 {
+				err = chownFile(tmp.Name(), uid, gid)
+			}
+		}
+		if err != nil {
 			return err
 		}
+	}
+	// after chown, which clears setuid and setgid
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
 		return err

@@ -23,12 +23,19 @@ func TestInstallScriptForeignGroup(t *testing.T) {
 	require.NoError(t, os.Chmod(filepath.Dir(dir), 0o755)) // the login must get in
 	require.NoError(t, os.Chown(dir, login, login))
 	require.NoError(t, os.Chown(dest, login, 0))
-	cmd := exec.Command("sh", "-c", inlineInstallScript(filepath.Join(dir, "tmp"), dest, "-o nobody -g root ", []byte("new"), 0o640))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: login, Gid: login}}
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
+	args := map[string]any{"_before": map[string]any{"path": dest}, "group": "root"}
+	for _, asked := range []bool{true, false} { // the group of the task must be set
+		tmp := filepath.Join(dir, "tmp")
+		cmd := exec.Command("sh", "-c", inlineInstallScript(tmp, installScript(args, tmp, dest, remoteFile{Exists: true, Owner: "nobody", Group: "root"}, 0o2750), []byte("new")))
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: login, Gid: login}}
+		out, err := cmd.CombinedOutput()
+		require.Equal(t, asked, err != nil, string(out))
+		delete(args, "group")
+	}
 	got, _ := os.ReadFile(dest)
 	require.Equal(t, "new", string(got))
+	st, _ := os.Stat(dest)
+	require.Equal(t, 0o750|os.ModeSetgid, st.Mode())
 }
 
 // The remote path of copy: without mode a file keeps its own.
