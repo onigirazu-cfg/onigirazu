@@ -57,8 +57,20 @@ func TestRetriesValues(t *testing.T) {
 		require.NoError(t, err, value)
 		assert.Equal(t, want, pb.Plays[0].Tasks[0].Retries, value)
 	}
-	for _, bad := range []string{"abc", "true", "[1]"} {
+	for _, bad := range []string{"abc", "true", "[1]", ".inf", ".nan", "inf"} {
 		_, err := parseHere(t, map[string]string{"p.yml": "- hosts: all\n  tasks: [{command: a, retries: " + bad + "}]\n"})
 		assert.ErrorContains(t, err, "is not a number", bad)
 	}
+}
+
+func TestImportedPlayUsesItsOwnRole(t *testing.T) {
+	pb, err := parseHere(t, map[string]string{
+		"p.yml":                      "- import_playbook: sub/c.yml\n- hosts: all\n  tasks: [{import_role: {name: r}}]\n",
+		"sub/c.yml":                  "- hosts: all\n  tasks: [{import_role: {name: r}}]\n",
+		"roles/r/tasks/main.yml":     "- command: a\n",
+		"sub/roles/r/tasks/main.yml": "- command: a\n- command: b\n",
+	})
+	require.NoError(t, err)
+	assert.Len(t, pb.Plays[0].Tasks[0].IncludedRole.Tasks, 2)
+	assert.Len(t, pb.Plays[1].Tasks[0].IncludedRole.Tasks, 1)
 }

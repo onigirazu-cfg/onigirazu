@@ -300,8 +300,7 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	// the others are skipped rather than run. A command with creates or
 	// removes looks at that path and says whether it would run.
 	if task.CheckMode != nil && *task.CheckMode {
-		guarded := (task.Module == "command" || task.Module == "shell") && hasCommandGuard(args)
-		if !checkModeModules[task.Module] && !guarded {
+		if !InCheckMode(task) {
 			return types.TaskResult{
 				TaskName: task.Name, Host: host.Name, Module: task.Module,
 				Success: true, Skipped: true, Timestamp: time.Now(),
@@ -421,6 +420,13 @@ func unsupportedParameters(module string, args map[string]interface{}) string {
 	sort.Strings(bad)
 	return fmt.Sprintf("Unsupported parameters for (%s) module: %s. Supported parameters include: %s",
 		module, strings.Join(bad, ", "), strings.Join(known, ", "))
+}
+
+// InCheckMode: the module of the task supports check mode, or it is a command
+// with creates or removes; any other task is skipped there
+func InCheckMode(task *types.Task) bool {
+	guarded := (task.Module == "command" || task.Module == "shell") && hasCommandGuard(task.Args)
+	return checkModeModules[task.Module] || guarded
 }
 
 // skippedCheckOutput is the result of a module skipped in check mode. A

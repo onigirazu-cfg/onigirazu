@@ -54,7 +54,8 @@ func (rl *RoleLoader) LoadRole(ctx context.Context, roleRef types.RoleReference)
 // an error in it does not matter
 func (rl *RoleLoader) loadRole(ctx context.Context, roleRef types.RoleReference, otherTasks bool) (*types.Role, error) {
 	// Check cache first
-	if cached, ok := rl.cache[roleRef.Name]; ok {
+	key := rl.cacheKey(roleRef.Name)
+	if cached, ok := rl.cache[key]; ok {
 		return cached, nil
 	}
 
@@ -125,7 +126,7 @@ func (rl *RoleLoader) loadRole(ctx context.Context, roleRef types.RoleReference,
 
 	// Cache the role; one without its tasks is no use for a plain include
 	if !broken {
-		rl.cache[roleRef.Name] = role
+		rl.cache[key] = role
 	}
 
 	rl.logger.Info("Loaded role: %s from %s", roleRef.Name, rolePath)
@@ -529,7 +530,13 @@ func (rl *RoleLoader) ClearCache() {
 	rl.cache = make(map[string]*types.Role)
 }
 
-// GetCache returns the role cache
-func (rl *RoleLoader) GetCache() map[string]*types.Role {
-	return rl.cache
+// CacheRole makes LoadRole return role for its name without reading a file
+func (rl *RoleLoader) CacheRole(role *types.Role) {
+	rl.cache[rl.cacheKey(role.Name)] = role
+}
+
+// cacheKey: the same name is another role for an imported play with its own
+// roles directory
+func (rl *RoleLoader) cacheKey(name string) string {
+	return rl.rolesPath + "\x00" + name
 }

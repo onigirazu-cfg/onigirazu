@@ -1601,7 +1601,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		}
 		retryDelay = d
 	}
-	maxAttempts := retries + 1
+	maxAttempts := max(retries, 0) + 1
 	if task.Until != "" && retries <= 0 {
 		maxAttempts = 3
 	}

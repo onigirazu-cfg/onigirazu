@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
@@ -611,9 +612,12 @@ func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 	case int:
 		t.Retries = r
 	case float64: // 2.0, and 2.5 is 2 as in Ansible
+		if !(math.Abs(r) < math.MaxInt32) { // also .nan
+			return fmt.Errorf("retries: %v is not a number of attempts", r)
+		}
 		t.Retries = int(r)
 	case string: // a number, or a template rendered per host
-		if n, err := strconv.ParseFloat(strings.TrimSpace(r), 64); err == nil {
+		if n, err := strconv.ParseFloat(strings.TrimSpace(r), 64); err == nil && math.Abs(n) < math.MaxInt32 {
 			t.Retries = int(n)
 		} else if strings.Contains(r, "{{") {
 			t.RetriesExpr = r

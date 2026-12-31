@@ -206,7 +206,7 @@ func TestBecomeExprIncludedRoleDependencyInheritance(t *testing.T) {
 		{Name: "dependency inherited", Module: "become_probe"},
 		{Name: "dependency overridden", Module: "become_probe", BecomeSet: true},
 	}}
-	e.roleLoader.GetCache()[dependency.Name] = dependency
+	e.roleLoader.CacheRole(dependency)
 	role := &types.Role{Name: "main", Meta: types.RoleMeta{Dependencies: []types.RoleDependency{{Name: dependency.Name}}},
 		Tasks: []types.Task{{Name: "main inherited", Module: "become_probe"}}}
 	task := &types.Task{Name: "include", BecomeSet: true, BecomeExpr: "{{ use_sudo }}", IncludedRole: role}

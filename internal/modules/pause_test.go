@@ -3,7 +3,9 @@ package modules
 import (
 	"bytes"
 	"context"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
@@ -40,4 +42,27 @@ func TestPausePromptMasksRegisteredSecret(t *testing.T) {
 		map[string]interface{}{"prompt": "use " + block})
 	require.NoError(t, err)
 	assert.Equal(t, "use ***\n", out.String())
+}
+
+func TestPromptAfterATimedOutOneGetsItsAnswer(t *testing.T) {
+	in, out := io.Pipe()
+	p := newPromptReader(in)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, _, err := p.line(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	go func() {
+		_, _ = io.WriteString(out, "one\ntwo\n")
+		_ = out.Close()
+	}()
+	for _, want := range []string{"one", "two"} {
+		text, ok, err := p.line(t.Context())
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, want, text)
+	}
+	_, ok, err := p.line(t.Context())
+	require.NoError(t, err)
+	assert.False(t, ok, "end of the input")
 }

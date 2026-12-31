@@ -56,14 +56,9 @@ func (e *ExecutionEngine) startAsyncJob(ctx context.Context, task, moduleTask *t
 		}
 		return result
 	})
-	changed := true
-	if *moduleTask.CheckMode { // it only says what it would do: the launch tells it
-		done, ok := wait(ctx)
-		changed = !ok || done.Changed
-	}
 	return e.finishTask(ctx, task, host, types.TaskResult{
 		TaskName: task.Name, Host: host.Name, Target: &target, Module: task.Module,
-		Success: true, Changed: changed, Checked: *moduleTask.CheckMode, Job: wait, Timestamp: time.Now(),
+		Success: true, Changed: !*moduleTask.CheckMode || modules.InCheckMode(moduleTask), Checked: *moduleTask.CheckMode, Job: wait, Timestamp: time.Now(),
 		Output: map[string]interface{}{
 			"ansible_job_id": jid, "started": true, "finished": false,
 			"results_file": "~/.ansible_async/" + jid,
