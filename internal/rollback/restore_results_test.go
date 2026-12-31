@@ -194,3 +194,32 @@ func TestRestoreKeepsTheSlashOfADirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreLink(t *testing.T) {
+	name := t.TempDir() + "/current"
+	before := map[string]any{"kind": "link", "path": name}
+	task := types.TaskResult{Target: &types.Host{Name: "example.com", Vars: map[string]any{"ansible_connection": "local"}}, Before: before}
+	r, ok := ResourceFromResult(task, "", 2)
+	require.True(t, ok)
+	assert.False(t, r.Reversible)
+	assert.Contains(t, r.State["reason"], "link target")
+	before["link_target"] = "release-a"
+	r, ok = ResourceFromResult(task, "", 2)
+	require.True(t, ok && r.Reversible)
+	require.NotNil(t, r.RollbackOp)
+	assert.Equal(t, "file", r.RollbackOp.Module)
+	assert.Equal(t, map[string]any{"path": name, "src": "release-a", "state": "link", "_undo_link": true}, r.RollbackOp.Args)
+	assert.Contains(t, describeOperation(r.RollbackOp), "link")
+	ex := NewRollbackExecutor(nil, modules.NewRegistry(), &mockLogger{})
+	require.NoError(t, os.Symlink("release-b", name))
+	ok, err := ex.Undo(t.Context(), task)
+	require.NoError(t, err)
+	require.True(t, ok)
+	got, err := os.Readlink(name)
+	require.NoError(t, err)
+	assert.Equal(t, "release-a", got)
+	_, err = ex.Undo(t.Context(), task)
+	var kept *KeptError
+	require.ErrorAs(t, err, &kept)
+	assert.True(t, kept.Irreversible)
+}

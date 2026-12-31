@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -160,6 +161,30 @@ func (m *FileModule) ensureLink(ctx context.Context, host types.Host, args map[s
 		return fail("src is required for a link")
 	}
 	q, qs := shellQuote(path), shellQuote(src)
+	if !hard && getBoolArg(args, "_undo_link", false) {
+		cmd := fmt.Sprintf("p=%s; src=%s; check=%t; tmp=.onigirazu-%s\n", q, qs, inCheckMode(args), rand.Text())
+		out, err := runShellOnHost(ctx, host, args, cmd+restoreLink)
+		if err != nil {
+			return fail(fmt.Sprintf("failed to restore link %s: %v", path, err))
+		}
+		var kept string
+		switch strings.TrimSpace(out) {
+		case "same":
+			kept = "the link is as it was, what it leads to is not put back"
+		case "directory":
+			kept = path + " is a directory now, left alone"
+		default:
+			if inCheckMode(args) {
+				return wouldChange(result, startTime, fmt.Sprintf("%s would link to %s", path, src))
+			}
+			result.Changed = true
+		}
+		if kept != "" {
+			result.Output = map[string]interface{}{"kept": kept, "kept_irreversible": true}
+		}
+		result.Duration = time.Since(startTime)
+		return result, nil
+	}
 	// same: the link is in place; other: path exists and is something else
 	probe := fmt.Sprintf(`l=$(readlink %s); if [ "$l" = %s ]; then echo same; elif [ -e %s ] || [ -L %s ]; then echo other; fi`, q, qs, q, q)
 	if hard {
@@ -194,6 +219,27 @@ func (m *FileModule) ensureLink(ctx context.Context, host types.Host, args map[s
 	result.Duration = time.Since(startTime)
 	return result, nil
 }
+
+// Stage the link beside its destination. GNU mv takes -T and BSD mv -h to
+// replace a link to a directory. Plain mv would move the new link into it.
+const restoreLink = `
+case "$p" in -*) p=./$p ;; esac
+if [ -L "$p" ]; then
+  old=$(readlink -n "$p" && printf .) || exit 1
+  if [ "$old" = "$src." ]; then echo same; exit 0; fi
+elif [ -d "$p" ]; then
+  echo directory; exit 0
+fi
+if "$check"; then exit 0; fi
+case "$p" in */*) tmp=${p%/*}/$tmp ;; esac
+ln -s -- "$src" "$tmp" || exit 1
+trap 'rm -f "$tmp"' EXIT
+mv -fT "$tmp" "$p" 2>/dev/null || mv -fh "$tmp" "$p" 2>/dev/null ||
+  { [ -L "$p" ] && rm -f "$p" && ln -s -- "$src" "$p"; } ||
+  { [ ! -d "$p" ] && mv -f "$tmp" "$p"; } || exit 1
+# a directory made in the meantime took the new link in
+[ -L "$p" ] || { rm -f "$p/${tmp##*/}"; exit 1; }
+`
 
 // applyRecursive sets owner, group and mode on everything below a directory
 // (recurse: true); the directory itself is handled by applyAttributes
@@ -401,7 +447,9 @@ func (m *FileModule) ensureFilePresent(exec *executor.CommandExecutor, path stri
 // directory that is not empty is left in place and reported as kept.
 func (m *FileModule) ensureFileAbsent(exec *executor.CommandExecutor, path string, result types.TaskResult, startTime time.Time, check, keepFull bool) (types.TaskResult, error) {
 	// Check if file exists
-	checkCmd := fmt.Sprintf(`test -e %s && echo exists || echo notexists`, shellQuote(path))
+	// test -e follows a link: one that leads nowhere is there all the same
+	q := shellQuote(path)
+	checkCmd := fmt.Sprintf(`if test -e %s || test -L %s; then echo exists; else echo notexists; fi`, q, q)
 	output, err := exec.Execute(checkCmd)
 
 	if err == nil && strings.TrimSpace(output) == "notexists" {
@@ -419,7 +467,6 @@ func (m *FileModule) ensureFileAbsent(exec *executor.CommandExecutor, path strin
 	}
 
 	if keepFull {
-		q := shellQuote(path)
 		out, _ := exec.Execute(fmt.Sprintf(`test -d %s && test ! -L %s && ls -A %s | head -1`, q, q, q))
 		if strings.TrimSpace(out) != "" {
 			result.Success = true

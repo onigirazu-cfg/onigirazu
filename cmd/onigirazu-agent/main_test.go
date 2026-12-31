@@ -106,6 +106,15 @@ func TestProbe(t *testing.T) {
 	if err := os.Symlink(dir+"/missing", dir+"/broken"); err != nil {
 		t.Fatal(err)
 	}
+	raw := dir + "/raw"
+	target := "-it's here\xff"
+	if err := os.Symlink(target, raw); err != nil {
+		t.Fatal(err)
+	}
+	out, _, rc := c.do(t, "P", "100 "+raw)
+	if rc != 0 || !strings.Contains(out, "\nL:"+base64.StdEncoding.EncodeToString([]byte(target))+"\nR:") {
+		t.Errorf("link probe: %q", out)
+	}
 	for name, parent := range map[string]string{
 		link + "///": "", link + "/.//": "", link + "/../": "", dir + "/broken/f": "",
 		link + "/../f": filepath.Dir(dir), dir + "/none": dir,

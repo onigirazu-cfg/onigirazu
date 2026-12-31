@@ -305,6 +305,13 @@ func TestPythonServerProbeMany(t *testing.T) {
 	assert.Equal(t, "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(home+"/x/y"))+"\n", records[1])
 	assert.NotContains(t, records[2], "R:")
 	require.NoError(t, os.Symlink(home+"/missing", home+"/broken"))
+	raw := home + "/raw"
+	target := "-it's here\xff"
+	require.NoError(t, os.Symlink(target, raw))
+	o, _, rc, err = s.request("P", "100 "+raw)
+	require.NoError(t, err)
+	require.Zero(t, rc)
+	assert.Contains(t, string(o), "\nL:"+base64.StdEncoding.EncodeToString([]byte(target))+"\nR:")
 	for name, parent := range map[string]string{
 		link: home, link + "///": "", link + "/.//": "", link + "/../": "", home + "/broken/f": "",
 		link + "/../f": filepath.Dir(home), p: home,

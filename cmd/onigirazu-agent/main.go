@@ -293,6 +293,11 @@ func probeEntry(ids *names, limit int, path string) ([]byte, error) {
 	}
 	uid, gid := ownerIDs(st)
 	head := fmt.Sprintf("%s %o %s %s %d", kind, perm, ids.user(uid), ids.group(gid), st.Size())
+	if kind == "link" {
+		if target, err := os.Readlink(path); err == nil {
+			return []byte(head + " -\nL:" + base64.StdEncoding.EncodeToString([]byte(target)) + "\n"), nil
+		}
+	}
 	if kind != "file" {
 		return []byte(head + " -\n"), nil
 	}
