@@ -64,7 +64,7 @@ func (m *FindModule) Execute(ctx context.Context, host types.Host, args map[stri
 	limit := getIntArg(args, "limit", 0)
 
 	// Initialize executor for remote execution
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		result.Failed = true
 		result.Error = fmt.Sprintf("failed to create executor: %v", err)

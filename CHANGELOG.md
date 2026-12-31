@@ -87,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Managed state:** `copy` with a directory as `dest` claims the file it writes there, not the directory. When the `dest` of a task changed from the path of the file to its directory, the same apply copied the file and then removed it. `rollback` puts such a file back too. Files under a directory that `copy` fills from a directory are not removed.
 - **Managed state:** `prevent_destroy` of one task holds when another task claims the same resource without it. A file that a rollback removed is no longer created again by a later apply.
 - `template` with a directory as `dest` writes the file under the name of its source, as Ansible does, instead of failing.
+- A host that accepts a connection and then says nothing no longer blocks a run for ever. `ssh_timeout` and `ConnectTimeout` limited only the TCP connect. Now they also limit the SSH key exchange, for jump hosts too. With `ProxyCommand` the limit is at least 2 minutes, because the command may ask for a password.
+- `timeout` and `async` of a task count the time to connect to the host. A task with `timeout: 5` waited for the whole connect, with its retries. Ctrl-C stops a run that is connecting.
+- `serve` accepts wildcards and regular expressions in a limit, such as `web?` and `~^web\d+$`. It refused `?`, `^`, `+`, `$`, `|`, `\` and brackets.
+- The example `docs/examples/inventory_simple_with_insecure.yml` could not be read.
 
 ### Security
 

@@ -20,7 +20,7 @@ type sshRunner struct {
 }
 
 func (r *sshRunner) run(ctx context.Context, command, stdin string) (Result, error) {
-	client, err := sshpkg.GetGlobalPool().GetConnection(r.host)
+	client, err := sshpkg.GetGlobalPool().GetConnectionContext(ctx, r.host)
 	if err != nil {
 		return Result{}, fmt.Errorf("ssh to %s: %w", r.host.Name, err)
 	}
@@ -56,7 +56,7 @@ func (r *sshRunner) run(ctx context.Context, command, stdin string) (Result, err
 // there (one PowerShell per script, no session per script), else through
 // the same stdin bootstrap as WinRM
 func (r *sshRunner) RunPS(ctx context.Context, script string) (Result, error) {
-	if client, err := sshpkg.GetGlobalPool().GetConnection(r.host); err == nil {
+	if client, err := sshpkg.GetGlobalPool().GetConnectionContext(ctx, r.host); err == nil {
 		so, se, rc, served, err := client.ExecAs(ctx, "", "$ProgressPreference='SilentlyContinue'\r\n"+script+"\r\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\r\n", false)
 		if served && err == nil {
 			return Result{Stdout: string(so), Stderr: cleanCLIXML(string(se)), ExitCode: rc}, nil
@@ -92,7 +92,7 @@ func (r *sshRunner) RunCmdInput(ctx context.Context, command, stdin string) (Res
 // Upload writes data to a temporary file: in one native write through the
 // agent when it is there, else in pieces
 func (r *sshRunner) Upload(ctx context.Context, data []byte) (string, error) {
-	if client, err := sshpkg.GetGlobalPool().GetConnection(r.host); err == nil {
+	if client, err := sshpkg.GetGlobalPool().GetConnectionContext(ctx, r.host); err == nil {
 		if res, err := r.RunPS(ctx, "$p = [IO.Path]::GetTempFileName(); Write-Output $p"); err == nil && res.ExitCode == 0 {
 			path := strings.TrimSpace(res.Stdout)
 			if served, err := client.Write(ctx, "", path, data, "-", "-", "-"); served && err == nil {

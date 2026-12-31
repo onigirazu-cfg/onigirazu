@@ -301,7 +301,7 @@ func putPrivateFile(ctx context.Context, host types.Host, path string, data []by
 		return os.WriteFile(path, data, 0600)
 	}
 	pool := sshpkg.GetGlobalPool()
-	client, err := pool.GetConnection(host)
+	client, err := pool.GetConnectionContext(ctx, host)
 	if err != nil {
 		return err
 	}

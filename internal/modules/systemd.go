@@ -43,7 +43,7 @@ func (m *SystemdModule) Execute(ctx context.Context, host types.Host, args map[s
 	// Use WithExecutor to get fresh executor for this host
 	var execResult types.TaskResult = result
 
-	execErr := m.WithExecutor(host, func(exec *executor.CommandExecutor) error {
+	execErr := m.WithExecutorContext(ctx, host, func(exec *executor.CommandExecutor) error {
 		// Get operation type
 		operation := getStringArg(args, "operation", "service")
 

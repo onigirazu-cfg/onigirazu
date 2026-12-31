@@ -60,7 +60,7 @@ func (m *MountModule) Execute(ctx context.Context, host types.Host, args map[str
 
 	var execResult types.TaskResult = result
 
-	execErr := m.WithExecutor(host, func(exec *executor.CommandExecutor) error {
+	execErr := m.WithExecutorContext(ctx, host, func(exec *executor.CommandExecutor) error {
 		var err error
 		switch state {
 		case "present":

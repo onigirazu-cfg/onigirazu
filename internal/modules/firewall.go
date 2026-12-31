@@ -62,7 +62,7 @@ func (m *FirewallModule) Execute(ctx context.Context, host types.Host, args map[
 	}
 
 	// Use CreateExecutor to get fresh executor for this host (NO caching!)
-	exec, err := m.CreateExecutor(host)
+	exec, err := m.CreateExecutorContext(ctx, host)
 	if err != nil {
 		return m.failResult(result, fmt.Sprintf("failed to create executor: %v", err))
 	}

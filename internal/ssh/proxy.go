@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -28,7 +30,12 @@ func dialHost(host types.Host, address string, config *ssh.ClientConfig, auth []
 		if err != nil {
 			return nil, nil, err
 		}
-		client, err := clientOver(conn, address, config)
+		cfg := *config
+		if cfg.Timeout > 0 {
+			// the command may ask a person for a password of its own
+			cfg.Timeout = max(cfg.Timeout, authTimeout)
+		}
+		client, err := clientOver(conn, address, &cfg)
 		return client, nil, err
 	case opts.ProxyJump != "":
 		var jumps []*ssh.Client
@@ -41,7 +48,7 @@ func dialHost(host types.Host, address string, config *ssh.ClientConfig, auth []
 			}
 			var next *ssh.Client
 			if via == nil {
-				next, err = ssh.Dial("tcp", jumpAddr, jumpCfg)
+				next, err = DialDirect(jumpAddr, jumpCfg)
 			} else {
 				next, err = dialThrough(via, jumpAddr, jumpCfg)
 			}
@@ -63,16 +70,87 @@ func dialHost(host types.Host, address string, config *ssh.ClientConfig, auth []
 	return client, nil, err
 }
 
-func dialThrough(via *ssh.Client, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
-	conn, err := via.Dial("tcp", address)
+// authTimeout is how long logging in may take: a person may have to touch a
+// security key or type a password
+const authTimeout = 2 * time.Minute
+
+// agentTimeout is the same for one answer of an ssh-agent; tests shorten it
+var agentTimeout = authTimeout
+
+// DialDirect opens a single SSH connection without retries.
+func DialDirect(address string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	conn, err := net.DialTimeout("tcp", address, max(0, config.Timeout))
 	if err != nil {
 		return nil, err
 	}
 	return clientOver(conn, address, config)
 }
 
+func dialThrough(via *ssh.Client, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	ctx := context.Background()
+	if config.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, config.Timeout)
+		defer cancel()
+	}
+	conn, err := via.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	return clientOver(&jumpConn{conn, via}, address, config)
+}
+
+// Closing an SSH channel alone waits for the peer to close its end.
+// Each jump belongs to this connection alone.
+type jumpConn struct {
+	net.Conn
+	via *ssh.Client
+}
+
+func (c *jumpConn) Close() error {
+	return c.via.Close()
+}
+
+// clientOver makes the SSH handshake over conn. config.Timeout covers the key
+// exchange (ssh itself limits only the TCP connect, so a host that accepts
+// and says nothing would block for ever), authTimeout the login after it.
 func clientOver(conn net.Conn, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
-	c, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+	cfg := *config
+	limit := cfg.Timeout
+	var timer *time.Timer
+	var mu sync.Mutex
+	if limit > 0 {
+		timer = time.AfterFunc(limit, func() { _ = conn.Close() })
+		if check := cfg.HostKeyCallback; check != nil {
+			extended := false
+			cfg.HostKeyCallback = func(host string, remote net.Addr, key ssh.PublicKey) error {
+				if err := check(host, remote, key); err != nil {
+					return err
+				}
+				// Authentication may wait for a person. Never restart a
+				// fired timer or a stopped one during a later rekey.
+				mu.Lock()
+				if !extended && timer.Stop() {
+					extended = true
+					limit = max(cfg.Timeout, authTimeout)
+					timer.Reset(limit)
+				}
+				mu.Unlock()
+				return nil
+			}
+		}
+	}
+	c, chans, reqs, err := ssh.NewClientConn(conn, address, &cfg)
+	if timer != nil {
+		mu.Lock()
+		stopped := timer.Stop()
+		elapsed := limit
+		mu.Unlock()
+		if !stopped {
+			_ = conn.Close()
+			return nil, fmt.Errorf("no answer within %s (SSH handshake)", elapsed)
+		}
+	}
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -190,6 +268,7 @@ func safeInCommand(s string) bool {
 
 // cmdConn is a net.Conn over a command's stdin and stdout
 type cmdConn struct {
+	once sync.Once
 	cmd  *exec.Cmd
 	in   io.WriteCloser
 	out  io.ReadCloser
@@ -199,12 +278,14 @@ type cmdConn struct {
 func (c *cmdConn) Read(b []byte) (int, error)  { return c.out.Read(b) }
 func (c *cmdConn) Write(b []byte) (int, error) { return c.in.Write(b) }
 func (c *cmdConn) Close() error {
-	_ = c.in.Close()
-	_ = c.out.Close()
-	if c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
-	}
-	_ = c.cmd.Wait()
+	c.once.Do(func() {
+		_ = c.in.Close()
+		_ = c.out.Close()
+		if c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
+		_ = c.cmd.Wait()
+	})
 	return nil
 }
 func (c *cmdConn) LocalAddr() net.Addr                { return c.addr }
@@ -229,7 +310,7 @@ func dialRetrying(address string, config *ssh.ClientConfig) (*ssh.Client, error)
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * 2 * time.Second)
 		}
-		client, err = ssh.Dial("tcp", address, config)
+		client, err = DialDirect(address, config)
 		if err == nil || !isTransientDialError(err) {
 			return client, err
 		}

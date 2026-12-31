@@ -45,6 +45,12 @@ func (e *CommandExecutor) containerCmd(ctx context.Context, line string) *exec.C
 // NewCommandExecutor creates a new command executor for the given host
 // Uses connection pooling for remote hosts by default
 func NewCommandExecutor(host types.Host) (*CommandExecutor, error) {
+	return NewCommandExecutorContext(context.Background(), host)
+}
+
+// NewCommandExecutorContext is NewCommandExecutor that waits for the
+// connection only as long as ctx allows
+func NewCommandExecutorContext(ctx context.Context, host types.Host) (*CommandExecutor, error) {
 	executor := &CommandExecutor{
 		host:    host,
 		usePool: true, // Enable pooling by default
@@ -59,7 +65,7 @@ func NewCommandExecutor(host types.Host) (*CommandExecutor, error) {
 	// If it's not a local host, get SSH client from pool
 	if !isLocal {
 		pool := sshpkg.GetGlobalPool()
-		client, err := pool.GetConnection(host)
+		client, err := pool.GetConnectionContext(ctx, host)
 		if err != nil {
 			return nil, err
 		}
@@ -326,9 +332,9 @@ func (e *CommandExecutor) exec(ctx context.Context, command string, combined boo
 	if err == nil || !e.usePool || !errors.Is(err, sshpkg.ErrNotSent) {
 		return out, errOut, rc, err
 	}
-	fresh, rerr := sshpkg.GetGlobalPool().Reconnect(e.host)
+	fresh, rerr := sshpkg.GetGlobalPool().ReconnectContext(ctx, e.host)
 	if rerr != nil {
-		return nil, nil, 0, fmt.Errorf("%w (reconnect: %v)", err, rerr)
+		return nil, nil, 0, fmt.Errorf("%w (reconnect: %w)", err, rerr)
 	}
 	e.sshClient = fresh
 	return e.execOnce(ctx, command, combined)

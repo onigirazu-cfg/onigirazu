@@ -322,7 +322,7 @@ printf '\0'
 `
 
 func lookupPaths(ctx context.Context, h types.Host, keys []string) (pathValues, error) {
-	exec, err := executor.NewCommandExecutor(h)
+	exec, err := executor.NewCommandExecutorContext(ctx, h)
 	if err != nil {
 		return nil, err
 	}

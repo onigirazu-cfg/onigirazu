@@ -203,7 +203,7 @@ func (m *ServiceModuleFixed) Execute(ctx context.Context, host types.Host, args 
 	}
 
 	// Use CreateExecutor to get fresh executor for this host
-	exec, err := m.CreateExecutor(host)
+	exec, err := m.CreateExecutorContext(ctx, host)
 	if err != nil {
 		return m.failResult(result, fmt.Sprintf("failed to create executor: %v", err))
 	}

@@ -548,7 +548,7 @@ func (m *UnifiedPackageModule) execute(ctx context.Context, host types.Host, arg
 	}
 
 	// Create executor for this host
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		return m.failResult(result, fmt.Sprintf("failed to create executor: %v", err))
 	}

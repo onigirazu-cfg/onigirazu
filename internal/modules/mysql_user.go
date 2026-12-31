@@ -57,7 +57,7 @@ func (m *MySQLUserModule) Execute(ctx context.Context, host types.Host, args map
 		return fail(err)
 	}
 
-	exec, err := m.CreateExecutor(host)
+	exec, err := m.CreateExecutorContext(ctx, host)
 	if err != nil {
 		return fail(fmt.Errorf("failed to create executor: %w", err))
 	}

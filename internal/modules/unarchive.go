@@ -223,7 +223,7 @@ func uploadArchive(ctx context.Context, host types.Host, args map[string]interfa
 		}
 	} else {
 		pool := sshpkg.GetGlobalPool()
-		client, err := pool.GetConnection(host)
+		client, err := pool.GetConnectionContext(ctx, host)
 		if err != nil {
 			return "", nil, fmt.Errorf("failed to get SSH connection: %w", err)
 		}

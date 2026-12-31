@@ -101,7 +101,7 @@ func (m *PingModule) Validate(args map[string]interface{}) error {
 // the tasks after ping use the same connection and command servers instead
 // of a second handshake
 func (m *PingModule) checkSSHConnection(ctx context.Context, host types.Host) error {
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		return fmt.Errorf("failed to create SSH client: %w", err)
 	}

@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"sync"
@@ -23,7 +24,7 @@ type ConnectionWrapper struct {
 // ConnectionPool manages a pool of SSH connections
 type ConnectionPool struct {
 	connections map[string]*ConnectionWrapper
-	dialing     map[string]*sync.Mutex // one connect at a time per host
+	dialing     map[string]*pendingDial // one connect at a time per host
 	mutex       sync.RWMutex
 	maxIdle     time.Duration
 	maxLifetime time.Duration
@@ -84,7 +85,7 @@ func NewConnectionPoolWithHostKeyManagerAndLogger(config PoolConfig, hostKeyMgr 
 
 	pool := &ConnectionPool{
 		connections: make(map[string]*ConnectionWrapper),
-		dialing:     make(map[string]*sync.Mutex),
+		dialing:     make(map[string]*pendingDial),
 		maxIdle:     config.MaxIdle,
 		maxLifetime: config.MaxLifetime,
 		cleanupTick: config.CleanupTick,
@@ -99,49 +100,96 @@ func NewConnectionPoolWithHostKeyManagerAndLogger(config PoolConfig, hostKeyMgr 
 	return pool
 }
 
-// GetConnection gets or creates a connection for the given host. The pool
-// lock covers only the map: connecting (a few round trips) happens under a
-// lock of that host alone, so hosts connect in parallel. A pooled connection
-// is not probed on every use; a dead one is replaced when opening a session
-// on it fails (Reconnect).
-func (p *ConnectionPool) GetConnection(host types.Host) (*Client, error) {
-	key := p.getConnectionKey(host)
-	if client := p.pooled(key); client != nil {
-		return client, nil
-	}
-
-	p.mutex.Lock()
-	dial, ok := p.dialing[key]
-	if !ok {
-		dial = &sync.Mutex{}
-		p.dialing[key] = dial
-	}
-	p.mutex.Unlock()
-
-	dial.Lock()
-	defer dial.Unlock()
-	// another caller may have connected while this one waited
-	if client := p.pooled(key); client != nil {
-		return client, nil
-	}
-
-	client, err := newClient(host, p.hostKeyMgr, p.logger, p.DialTimeout())
-	if err != nil {
-		return nil, fmt.Errorf("failed to create SSH connection: %w", err)
-	}
-	now := time.Now()
-	p.mutex.Lock()
-	p.connections[key] = &ConnectionWrapper{
-		client: client, lastUsed: now, inUse: true, host: host, createdAt: now, usageCount: 1,
-	}
-	p.mutex.Unlock()
-	return client, nil
+// pendingDial is a connect in progress; done is closed when it ended
+type pendingDial struct {
+	host types.Host
+	done chan struct{}
+	err  error
 }
 
-// pooled returns the pooled connection of key when it is still usable
-func (p *ConnectionPool) pooled(key string) *Client {
+// GetConnection gets or creates a connection for the given host. The pool
+// lock covers only the map: hosts connect in parallel, one dial per host. A
+// pooled connection is not probed on every use; a dead one is replaced when
+// opening a session on it fails (Reconnect).
+func (p *ConnectionPool) GetConnection(host types.Host) (*Client, error) {
+	return p.GetConnectionContext(context.Background(), host)
+}
+
+// GetConnectionContext is GetConnection that waits only as long as ctx
+// allows. The dial itself goes on within its own limits, and its connection
+// is there for the next task.
+func (p *ConnectionPool) GetConnectionContext(ctx context.Context, host types.Host) (*Client, error) {
+	key := p.getConnectionKey(host)
+	name := host.Name
+	if name == "" {
+		name = host.Address
+	}
+	for {
+		p.mutex.Lock()
+		if err := ctx.Err(); err != nil {
+			p.mutex.Unlock()
+			return nil, fmt.Errorf("connecting to %s: %w", name, err)
+		}
+		select {
+		case <-p.stopCleanup:
+			p.mutex.Unlock()
+			return nil, ErrClosed
+		default:
+		}
+		if client := p.pooled(key); client != nil {
+			p.mutex.Unlock()
+			return client, nil
+		}
+		dial := p.dialing[key]
+		if dial == nil {
+			dial = &pendingDial{host: host, done: make(chan struct{})}
+			p.dialing[key] = dial
+			go p.connect(key, host, dial)
+		}
+		p.mutex.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("connecting to %s: %w", name, ctx.Err())
+		case <-p.stopCleanup:
+			return nil, ErrClosed
+		case <-dial.done:
+			// a dial with another password (of a run that was stopped) says
+			// nothing about this one: the next turn makes an own dial
+			own := dial.host.Password == host.Password && dial.host.InsecureIgnoreHostKey == host.InsecureIgnoreHostKey
+			if dial.err != nil && own {
+				return nil, dial.err
+			}
+			// Claim the client under the lock in case it was dropped.
+		}
+	}
+}
+
+func (p *ConnectionPool) connect(key string, host types.Host, dial *pendingDial) {
+	client, err := newClient(host, p.hostKeyMgr, p.logger, p.DialTimeout())
 	p.mutex.Lock()
-	defer p.mutex.Unlock()
+	delete(p.dialing, key)
+	select {
+	case <-p.stopCleanup:
+		dial.err = ErrClosed
+	default:
+		if err != nil {
+			dial.err = fmt.Errorf("failed to create SSH connection: %w", err)
+		} else {
+			// Leave it idle until a caller claims it.
+			now := time.Now()
+			p.connections[key] = &ConnectionWrapper{client: client, lastUsed: now, host: host, createdAt: now}
+		}
+	}
+	close(dial.done)
+	p.mutex.Unlock()
+	if dial.err != nil && client != nil {
+		_ = client.Close()
+	}
+}
+
+// pooled claims a usable connection with p.mutex held.
+func (p *ConnectionPool) pooled(key string) *Client {
 	wrapper, exists := p.connections[key]
 	if !exists {
 		return nil
@@ -160,14 +208,12 @@ func (p *ConnectionPool) pooled(key string) *Client {
 // Reconnect drops the pooled connection of the host (it failed) and makes a
 // new one
 func (p *ConnectionPool) Reconnect(host types.Host) (*Client, error) {
-	key := p.getConnectionKey(host)
-	p.mutex.Lock()
-	if wrapper, ok := p.connections[key]; ok {
-		go func(c *Client) { _ = c.Close() }(wrapper.client)
-		delete(p.connections, key)
-	}
-	p.mutex.Unlock()
-	return p.GetConnection(host)
+	return p.ReconnectContext(context.Background(), host)
+}
+
+func (p *ConnectionPool) ReconnectContext(ctx context.Context, host types.Host) (*Client, error) {
+	p.Drop(host)
+	return p.GetConnectionContext(ctx, host)
 }
 
 // ReleaseConnection marks a connection as no longer in use

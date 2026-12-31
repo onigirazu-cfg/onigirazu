@@ -47,7 +47,7 @@ func (m *FileModule) Execute(ctx context.Context, host types.Host, args map[stri
 	}
 
 	// Initialize executor for remote execution
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		result.Success = false
 		result.Error = fmt.Sprintf("failed to create executor: %v", err)
