@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -113,6 +114,21 @@ func TestProbeSpecialBits(t *testing.T) {
 	rec, err := probe(ids, 10, dir)
 	if err != nil || !strings.HasPrefix(string(rec), "directory 1777 ") {
 		t.Errorf("sticky directory: %q %v", rec, err)
+	}
+}
+
+func TestGetent(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "getent"), []byte("#!/bin/sh\n[ \"$1 $2\" = 'group team' ] && echo 'team:x:4711:'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	want := errors.New("not found")
+	if id, err := getent("group", "team", want); id != "4711" || err != nil {
+		t.Errorf("%q %v", id, err)
+	}
+	if _, err := getent("group", "--", want); err != want {
+		t.Errorf("%v", err)
 	}
 }
 

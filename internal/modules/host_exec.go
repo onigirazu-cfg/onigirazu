@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -164,8 +165,8 @@ func statRemoteFile(ctx context.Context, host types.Host, args map[string]interf
 	}
 	q := shellQuote(path)
 	out, err := runShellOnHost(ctx, host, args, fmt.Sprintf(
-		// GNU stat/sha256sum, with BSD fallbacks (a local macOS host)
-		"if [ -e %s ]; then (stat -c '%%a %%U %%G' %s 2>/dev/null || stat -f '%%Lp %%Su %%Sg' %s) && "+
+		// -L: a link has the mode 0777, its target counts. GNU stat/sha256sum, with BSD fallbacks (a local macOS host)
+		"if [ -e %s ]; then (stat -L -c '%%a %%U %%G' %s 2>/dev/null || stat -L -f '%%Lp %%Su %%Sg' %s) && "+
 			"(sha256sum %s 2>/dev/null || shasum -a 256 %s) | cut -d' ' -f1; else echo absent; fi", q, q, q, q, q))
 	if err != nil {
 		return remoteFile{}, fmt.Errorf("failed to stat %s: %w", path, err)
@@ -188,12 +189,64 @@ func statRemoteFile(ctx context.Context, host types.Host, args map[string]interf
 // (base64, under Linux's 128 KiB limit of one argument) instead of SFTP
 const maxInlineFile = 48 << 10
 
+// wantedOwner is the owner and group the task asks for when path is its
+// target, not a backup or a temporary file; "" is not asked for. copy and
+// template name the file themselves (_dest): their dest may be a directory.
+func wantedOwner(args map[string]interface{}, path string) (owner, group string) {
+	if before, ok := args["_before"].(map[string]interface{}); args["_dest"] != path && (!ok || before["path"] != path) {
+		return "", ""
+	}
+	// read by a variable name: gen_modargs would add both to every module
+	// that writes a file
+	want := map[string]string{"owner": "", "group": ""}
+	for key := range want {
+		want[key] = getStringArg(args, key, "")
+	}
+	return want["owner"], want["group"]
+}
+
+// octal is the mode with setuid, setgid and sticky, as chmod takes it
+func octal(mode os.FileMode) string {
+	return fmt.Sprintf("%04o", uint32(mode)&0o7777)
+}
+
+// installScript installs tmp at path. A login that cannot keep the owner and
+// group of an existing file gets it, as in Ansible, but not without the owner
+// and group of the task.
+func installScript(args map[string]interface{}, tmp, path string, existing remoteFile, mode os.FileMode) string {
+	install := func(owner, group string) string {
+		cmd := "install -D "
+		if owner != "" {
+			cmd += "-o " + shellQuote(owner) + " "
+		}
+		if group != "" {
+			cmd += "-g " + shellQuote(group) + " "
+		}
+		return cmd + "-m " + octal(mode) + " " + shellQuote(tmp) + " " + shellQuote(path)
+	}
+	owner, group := wantedOwner(args, path)
+	script := install(owner, group)
+	if existing.Exists {
+		script = "{ " + install(cmp.Or(owner, existing.Owner), cmp.Or(group, existing.Group)) + " 2>/dev/null || " + script + "; }"
+	}
+	if owner == "" && group == "" {
+		return script
+	}
+	// install(1) replaces the file before it sets the owner: try the owner on
+	// an empty file first, so that a refusal leaves the file as it was
+	want := owner
+	if group != "" {
+		want += ":" + group
+	}
+	return "{ o=$(mktemp /tmp/.onigirazu-XXXXXX) && { chown " + shellQuote(want) + " \"$o\"; r=$?; rm -f \"$o\"; [ $r = 0 ]; } && " + script + "; }"
+}
+
 // inlineInstallScript writes data to tmp from the command line and installs
 // it at path
-func inlineInstallScript(tmp, path, owner string, data []byte, mode os.FileMode) string {
+func inlineInstallScript(tmp, install string, data []byte) string {
 	qt := shellQuote(tmp)
-	return fmt.Sprintf("umask 077; printf '%%s' %s | base64 -d > %s && install -D %s-m %04o %s %s; rc=$?; rm -f %s; exit $rc",
-		base64.StdEncoding.EncodeToString(data), qt, owner, mode.Perm(), qt, shellQuote(path), qt)
+	return fmt.Sprintf("umask 077; printf '%%s' %s | base64 -d > %s && %s; rc=$?; rm -f %s; exit $rc",
+		base64.StdEncoding.EncodeToString(data), qt, install, qt)
 }
 
 // installRemoteFile writes data to path on the host: it uploads to a private
@@ -205,7 +258,7 @@ func installRemoteFile(ctx context.Context, host types.Host, args map[string]int
 	path string, data []byte, mode os.FileMode, existing remoteFile) error {
 	// the command server writes it itself: no upload, no install(1)
 	if client != nil {
-		if served, err := writeOnHost(ctx, host, args, path, data, fmt.Sprintf("%04o", mode.Perm())); served {
+		if served, err := writeOnHost(ctx, host, args, path, data, octal(mode)); served {
 			if err != nil {
 				return fmt.Errorf("failed to write %s: %w", path, err)
 			}
@@ -228,21 +281,17 @@ func installRemoteFile(ctx context.Context, host types.Host, args map[string]int
 			return fmt.Errorf("failed to upload %s: %w", path, err)
 		}
 	}
-	owner := ""
-	if existing.Exists {
-		owner = fmt.Sprintf("-o %s -g %s ", shellQuote(existing.Owner), shellQuote(existing.Group))
-	}
+	install := installScript(args, tmp, path, existing, mode)
 	qt := shellQuote(tmp)
 	if client != nil && len(data) <= maxInlineFile {
 		// a small file travels in the command itself: no SFTP session
-		_, err := runShellOnHost(ctx, host, args, inlineInstallScript(tmp, path, owner, data, mode))
+		_, err := runShellOnHost(ctx, host, args, inlineInstallScript(tmp, install, data))
 		if err != nil {
 			return fmt.Errorf("failed to write %s: %w", path, err)
 		}
 		return nil
 	}
-	_, err := runShellOnHost(ctx, host, args, fmt.Sprintf("install -D %s-m %04o %s %s; rc=$?; rm -f %s; exit $rc",
-		owner, mode.Perm(), qt, shellQuote(path), qt))
+	_, err := runShellOnHost(ctx, host, args, install+"; rc=$?; rm -f "+qt+"; exit $rc")
 	if err != nil {
 		return fmt.Errorf("failed to write %s: %w", path, err)
 	}
@@ -314,7 +363,7 @@ func readHostFile(ctx context.Context, host types.Host, args map[string]interfac
 func writeHostFile(ctx context.Context, host types.Host, args map[string]interface{}, path string, data []byte, mode os.FileMode) error {
 	m := "-"
 	if mode != 0 {
-		m = fmt.Sprintf("%04o", mode.Perm())
+		m = octal(mode)
 	}
 	if served, err := writeOnHost(ctx, host, args, path, data, m); served {
 		if err != nil {
@@ -323,21 +372,25 @@ func writeHostFile(ctx context.Context, host types.Host, args map[string]interfa
 		return nil
 	}
 	q := shellQuote(path)
+	wantOwner, wantGroup := wantedOwner(args, path)
 	script := fmt.Sprintf(`set -e
 p=%s
 m=%s
+wo=%s
+wg=%s
 if [ -e "$p" ]; then
-  [ -n "$m" ] || m=$(stat -c %%a "$p" 2>/dev/null || stat -f %%Lp "$p")
-  o=$(stat -c %%U "$p" 2>/dev/null || stat -f %%Su "$p")
-  g=$(stat -c %%G "$p" 2>/dev/null || stat -f %%Sg "$p")
+  [ -n "$m" ] || m=$(stat -L -c %%a "$p" 2>/dev/null || stat -L -f %%Lp "$p")
+  o=${wo:-$(stat -L -c %%U "$p" 2>/dev/null || stat -L -f %%Su "$p")}
+  g=${wg:-$(stat -L -c %%G "$p" 2>/dev/null || stat -L -f %%Sg "$p")}
 fi
 [ -n "$m" ] || m=0644
 mkdir -p "$(dirname "$p")"
 t=$(mktemp)
 trap 'rm -f "$t"' EXIT
 printf '%%s' %s | base64 -d > "$t"
-if [ -n "$o" ]; then install -m "$m" -o "$o" -g "$g" "$t" "$p"; else install -m "$m" "$t" "$p"; fi`,
-		q, shellQuote(modeString(mode)), shellQuote(base64.StdEncoding.EncodeToString(data)))
+[ -z "$wo$wg" ] || chown "$wo${wg:+:$wg}" "$t"
+[ -n "$o" ] && install -m "$m" -o "$o" -g "$g" "$t" "$p" 2>/dev/null || install -m "$m" ${wo:+-o "$wo"} ${wg:+-g "$wg"} "$t" "$p"`,
+		q, shellQuote(modeString(mode)), shellQuote(wantOwner), shellQuote(wantGroup), shellQuote(base64.StdEncoding.EncodeToString(data)))
 	if _, err := runShellOnHost(ctx, host, args, script); err != nil {
 		return fmt.Errorf("failed to write %s: %w", path, err)
 	}
@@ -348,7 +401,7 @@ func modeString(mode os.FileMode) string {
 	if mode == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%04o", mode.Perm())
+	return octal(mode)
 }
 
 // inCheckMode reports whether the task runs in check mode: the module
@@ -395,7 +448,8 @@ func argMode(args map[string]interface{}, path string) os.FileMode {
 // writeOnHost writes data to path through the host's command server (with
 // the task's escalation), without a process; served is false when the server
 // cannot, and the caller writes with commands. mode is octal or "-" (keep,
-// 0644 for a new file); the owner and group of an existing file are kept.
+// 0644 for a new file); the owner and group of an existing file are kept
+// where the login may, those of the task must be set.
 func writeOnHost(ctx context.Context, host types.Host, args map[string]interface{}, path string, data []byte, mode string) (bool, error) {
 	exec, err := executor.NewCommandExecutor(host)
 	if err != nil {
@@ -407,5 +461,9 @@ func writeOnHost(ctx context.Context, host types.Host, args map[string]interface
 		becomeMethod, _ := args["_become_method"].(string)
 		exec.SetBecome(true, becomeUser, becomeMethod)
 	}
-	return exec.WriteFile(ctx, path, data, mode, "-", "-")
+	owner, group := wantedOwner(args, path)
+	if strings.ContainsAny(owner+group, " \t\r\n") {
+		return false, nil // the request is separated by spaces
+	}
+	return exec.WriteFile(ctx, path, data, mode, cmp.Or(owner, "-"), cmp.Or(group, "-"))
 }

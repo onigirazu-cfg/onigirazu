@@ -401,14 +401,14 @@ func (m *CopyModule) executeRemote(ctx context.Context, host types.Host, args ma
 	if current.Exists && (current.SHA256 == sourceChecksum || !force) {
 		result.Success = true
 		result.Output["msg"] = "file already exists with correct content"
-		if mode != "" && current.Mode.Perm() != fileMode.Perm() {
-			addDiff(args, &result, dest+" (mode)", fmt.Sprintf("%04o\n", current.Mode.Perm()), fmt.Sprintf("%04o\n", fileMode.Perm()))
+		if mode != "" && octal(current.Mode) != octal(fileMode) {
+			addDiff(args, &result, dest+" (mode)", octal(current.Mode)+"\n", octal(fileMode)+"\n")
 			if inCheckMode(args) {
 				result.Changed = true
 				result.Output["msg"] = "mode would be updated"
 				return result, nil
 			}
-			if _, err := runOnHost(ctx, host, args, "chmod", fmt.Sprintf("%04o", fileMode.Perm()), dest); err != nil {
+			if _, err := runOnHost(ctx, host, args, "chmod", octal(fileMode), dest); err != nil {
 				return fail(fmt.Sprintf("failed to set mode on %s: %v", dest, err), err)
 			}
 			result.Changed = true
@@ -444,6 +444,10 @@ func (m *CopyModule) executeRemote(ctx context.Context, host types.Host, args ma
 			return fail(err.Error(), err)
 		}
 	}
+	if mode == "" && current.Exists {
+		fileMode = current.Mode // as in Ansible: 0600 stays 0600
+	}
+	args["_dest"] = dest
 	if err := installRemoteFile(ctx, host, args, sshClient, dest, sourceData, fileMode, current); err != nil {
 		return fail(err.Error(), err)
 	}
