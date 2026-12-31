@@ -457,6 +457,7 @@ type claim struct {
 	connection string
 	delegated  bool
 	key, task  string
+	module     string
 	res        types.ManagedResource
 }
 
@@ -503,7 +504,7 @@ func (hr *hostRun) add(t types.TaskResult) {
 		}
 		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
 		hr.claimed[recordKey("", res.Type, res.ID)] = true
-		hr.claims = append(hr.claims, claim{connection: connection, user: user, port: port, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
+		hr.claims = append(hr.claims, claim{connection: connection, user: user, port: port, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, module: types.ShortModuleName(t.Module), res: res})
 	}
 }
 
@@ -534,7 +535,7 @@ func (s *State) claim(host string, c claim, now time.Time) {
 // copy into it, when the task now claims the file there: the directory stays
 // as it is
 func (s *State) dropDirectoryClaim(host string, c claim, hr *hostRun) {
-	if c.res.Type != "file" {
+	if c.module != "copy" && c.module != "template" {
 		return
 	}
 	dir := filepath.Dir(c.res.ID)

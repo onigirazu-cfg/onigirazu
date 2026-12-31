@@ -48,18 +48,27 @@ func TestAnEarlierClaimKeepsItsStateWhenALaterChangeIsUndone(t *testing.T) {
 }
 
 func TestFileClaimReplacesTheDirectoryOfOlderVersions(t *testing.T) {
+	copied := task("p/a", fileRes("/d/f", "file"))
+	copied.Module = "copy"
 	for _, old := range []string{"/d", "/d/"} {
 		st := &State{}
 		st.Update(run(true, []string{"p/a"}, nil, task("p/a", fileRes(old, "directory"))))
-		assert.Empty(t, st.Update(run(true, []string{"p/a"}, nil, task("p/a", fileRes("/d/f", "file")))))
+		assert.Empty(t, st.Update(run(true, []string{"p/a"}, nil, copied)))
 		assert.Nil(t, st.Find("h", "file", old))
 		require.NotNil(t, st.Find("h", "file", "/d/f"))
 	}
 
-	// another task still claims the directory
+	// a task of another module that managed the directory itself
 	st := &State{}
+	st.Update(run(true, []string{"p/a"}, nil, task("p/a", fileRes("/d", "directory"))))
+	touched := task("p/a", fileRes("/d/f", "file"))
+	touched.Module = "file"
+	assert.Len(t, st.Update(run(true, []string{"p/a"}, nil, touched)), 1)
+
+	// another task still claims the directory
+	st = &State{}
 	st.Update(run(true, []string{"p/a", "p/d"}, nil, task("p/a", fileRes("/d", "directory")), task("p/d", fileRes("/d", "directory"))))
-	st.Update(run(true, []string{"p/a", "p/d"}, nil, task("p/a", fileRes("/d/f", "file")), task("p/d", fileRes("/d", "directory"))))
+	st.Update(run(true, []string{"p/a", "p/d"}, nil, copied, task("p/d", fileRes("/d", "directory"))))
 	assert.NotNil(t, st.Find("h", "file", "/d"))
 }
 
