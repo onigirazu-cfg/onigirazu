@@ -51,7 +51,7 @@ var pathArgs = map[string][]string{
 	"postgresql_db":  {"target"},
 }
 
-func needsPathLookup(p string) bool { return strings.HasPrefix(p, "~") || pathVar.MatchString(p) }
+func needsPathLookup(p string) bool { return types.NeedsPathLookup(p) }
 
 type pathCheckKey struct{}
 
@@ -144,8 +144,6 @@ func expandPathArgs(ctx context.Context, host types.Host, module string, args ma
 // Keys are $NAME and ~user. A nil value records a negative answer.
 type pathValues map[string]*string
 
-// An unclosed ${ takes the rest of the value, which then stays as written.
-var pathVar = regexp.MustCompile(`\$(\w+|\{[^}]*\}?)`)
 var pathUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
 
 func varKey(token string) string {
@@ -159,7 +157,7 @@ func varKey(token string) string {
 }
 
 func (v pathValues) expandVars(p string) string {
-	return pathVar.ReplaceAllStringFunc(p, func(token string) string {
+	return types.PathVariable.ReplaceAllStringFunc(p, func(token string) string {
 		if s := v[varKey(token)]; s != nil {
 			return *s
 		}
@@ -264,7 +262,7 @@ func expandPaths(ctx context.Context, h types.Host, paths []string) error {
 	need("$HOME")
 	for _, p := range paths {
 		needUser(p)
-		for _, token := range pathVar.FindAllString(p, -1) {
+		for _, token := range types.PathVariable.FindAllString(p, -1) {
 			key := varKey(token)
 			if len(key) > 1 && key[1] != '-' && !strings.ContainsAny(key, "=\x00") {
 				need(key)

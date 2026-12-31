@@ -1,4 +1,4 @@
-package modules
+package types
 
 import (
 	"testing"
@@ -22,13 +22,13 @@ func TestSplitCommandLine(t *testing.T) {
 		{`printf '%s\n' x`, []string{"printf", `%s\n`, "x"}},
 	}
 	for _, tt := range tests {
-		got, err := splitCommandLine(tt.in)
+		got, err := SplitCommandLine(tt.in)
 		require.NoError(t, err, tt.in)
 		assert.Equal(t, tt.want, got, tt.in)
 	}
 
-	_, err := splitCommandLine("echo 'unterminated")
+	_, err := SplitCommandLine("echo 'unterminated")
 	assert.Error(t, err)
-	_, err = splitCommandLine(`echo a\`)
+	_, err = SplitCommandLine(`echo a\`)
 	assert.Error(t, err)
 }

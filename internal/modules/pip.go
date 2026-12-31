@@ -67,7 +67,7 @@ func (m *PipModule) Execute(ctx context.Context, host types.Host, args map[strin
 				result.Duration = time.Since(start)
 				return result, nil
 			}
-			cmd, err := splitCommandLine(getStringArg(args, "virtualenv_command", "python3 -m venv"))
+			cmd, err := types.SplitCommandLine(getStringArg(args, "virtualenv_command", "python3 -m venv"))
 			if err != nil {
 				return fail(fmt.Sprintf("virtualenv_command: %v", err))
 			}

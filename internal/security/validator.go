@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -236,6 +238,16 @@ func (sv *SecurityValidator) ValidateHostAccess(host types.Host) error {
 
 // ValidateTask validates task configuration
 func (sv *SecurityValidator) ValidateTask(task types.Task) ValidationResult {
+	return sv.validateTask(task, false)
+}
+
+// ValidateExpandedTask validates a task whose ~ and variables were expanded on
+// the host: what is still relative now will be written like that
+func (sv *SecurityValidator) ValidateExpandedTask(task types.Task) ValidationResult {
+	return sv.validateTask(task, true)
+}
+
+func (sv *SecurityValidator) validateTask(task types.Task, expanded bool) ValidationResult {
 	startTime := time.Now()
 	result := ValidationResult{
 		Valid:      true,
@@ -267,7 +279,7 @@ func (sv *SecurityValidator) ValidateTask(task types.Task) ValidationResult {
 	}
 
 	// Validate task arguments based on module
-	sv.validateTaskArgs(task, &result)
+	sv.validateTaskArgs(task, expanded, &result)
 
 	// Check for dangerous patterns in task name or arguments
 	if sv.config.Strict {
@@ -533,36 +545,57 @@ func (sv *SecurityValidator) validateKeyFile(keyFile string) error {
 	return nil
 }
 
-func (sv *SecurityValidator) validateFilePath(path string) error {
-	// Check for path traversal patterns in original path
-	if sv.config.Strict && strings.Contains(path, "..") {
+// dotGlob is a pattern that can match ".." (/srv/.?/etc)
+var dotGlob = regexp.MustCompile(`(^|/)\.\.?[*?\[]`)
+
+// validateWritePath checks a path a task writes on a managed host. Errors do
+// not repeat it: a variable of the host may be a secret.
+func (sv *SecurityValidator) validateWritePath(module, file string, pattern, expanded bool) error {
+	if len(sv.config.AllowedDirectories)+len(sv.config.BlockedDirectories) == 0 {
+		return sv.validateFilePath(file)
+	}
+	// A relative path depends on where the host's shell starts. One with ~ or
+	// $VAR is checked again once expanded, except where nothing expands it.
+	clean := path.Clean(file)
+	later := !expanded && module != "config" && module != "systemd" &&
+		types.NeedsPathLookup(file) && types.NeedsPathLookup(clean)
+	if !path.IsAbs(clean) && !later {
+		return fmt.Errorf("path must be absolute under a policy of directories")
+	}
+	// nothing blocked may begin like a pattern whose matches are removed
+	if pattern && strings.ContainsAny(file, "*?[") {
+		if dotGlob.MatchString(file) {
+			return fmt.Errorf("pattern may leave its directory")
+		}
+		i := strings.IndexAny(clean+"*", "*?[")
+		for _, blocked := range sv.config.BlockedDirectories {
+			if strings.HasPrefix(path.Clean(blocked), clean[:i]) {
+				return fmt.Errorf("pattern may match blocked directory: %s", blocked)
+			}
+		}
+	}
+	return sv.validateFilePath(file)
+}
+
+// validateFilePath checks a path against the directories of the policy
+func (sv *SecurityValidator) validateFilePath(file string) error {
+	if sv.config.Strict && strings.Contains(file, "..") {
 		return fmt.Errorf("path traversal detected")
 	}
+	// hosts have slashes also when the controller is Windows
+	clean := path.Clean(file)
 
-	// Clean the path to resolve any traversal attempts
-	cleanPath := filepath.Clean(path)
-
-	// Check cleaned path against blocked directories
+	// A prefix, not a directory, on purpose: /etc/sudoers also covers /etc/sudoers.d
 	for _, blocked := range sv.config.BlockedDirectories {
-		if strings.HasPrefix(cleanPath, blocked) {
+		if blocked == "" || strings.HasPrefix(clean, path.Clean(blocked)) {
 			return fmt.Errorf("path is in blocked directory: %s", blocked)
 		}
 	}
-
-	// Check for allowed directories (if specified)
-	if len(sv.config.AllowedDirectories) > 0 {
-		allowed := false
-		for _, allowedDir := range sv.config.AllowedDirectories {
-			if strings.HasPrefix(cleanPath, allowedDir) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return fmt.Errorf("path is not in allowed directories")
-		}
+	if len(sv.config.AllowedDirectories) > 0 && !slices.ContainsFunc(sv.config.AllowedDirectories, func(dir string) bool {
+		return dir != "" && (clean == path.Clean(dir) || strings.HasPrefix(clean, strings.TrimSuffix(path.Clean(dir), "/")+"/"))
+	}) {
+		return fmt.Errorf("path is not in allowed directories")
 	}
-
 	return nil
 }
 
@@ -581,9 +614,24 @@ func (sv *SecurityValidator) isAllowedFileType(path string) bool {
 	return false
 }
 
-func (sv *SecurityValidator) validateTaskArgs(task types.Task, result *ValidationResult) {
-	// Module-specific argument validation
-	switch task.Module {
+func (sv *SecurityValidator) validateTaskArgs(task types.Task, expanded bool, result *ValidationResult) {
+	module := types.ShortModuleName(task.Module)
+	for i, path := range types.WritePaths(module, task.Args) {
+		// after its dest, archive has the sources it removes
+		if err := sv.validateWritePath(module, path, module == "archive" && i > 0, expanded); err != nil {
+			if module == "copy" || module == "template" {
+				result.addViolation("invalid_dest_path", RuleTypePath, SeverityMedium,
+					fmt.Sprintf("Destination path validation failed: %v", err),
+					path, "Use a valid destination path")
+			} else {
+				result.addViolation("invalid_file_path", RuleTypePath, SeverityHigh,
+					fmt.Sprintf("File path validation failed: %v", err),
+					path, "Use a path within allowed directories")
+			}
+		}
+	}
+
+	switch module {
 	case "shell", "command":
 		// Check both "cmd" and "command" arguments
 		var cmdStr string
@@ -598,16 +646,11 @@ func (sv *SecurityValidator) validateTaskArgs(task types.Task, result *Validatio
 			}
 		}
 		if cmdStr != "" {
-			sv.validateCommand(cmdStr, result)
+			sv.validateCommand(cmdStr, module == "shell", expanded, result)
 		}
 	case "copy", "template":
 		if dest, exists := task.Args["dest"]; exists {
 			if destStr, ok := dest.(string); ok {
-				if err := sv.validateFilePath(destStr); err != nil {
-					result.addViolation("invalid_dest_path", RuleTypePath, SeverityMedium,
-						fmt.Sprintf("Destination path validation failed: %v", err),
-						destStr, "Use a valid destination path")
-				}
 				if !sv.isAllowedFileType(destStr) {
 					result.addViolation("file_type_not_allowed", RuleTypeFile, SeverityMedium,
 						fmt.Sprintf("Destination file type of %s is not in allowed_file_types", destStr),
@@ -616,16 +659,6 @@ func (sv *SecurityValidator) validateTaskArgs(task types.Task, result *Validatio
 			}
 		}
 	case "file":
-		// Validate file path
-		if path, exists := task.Args["path"]; exists {
-			if pathStr, ok := path.(string); ok {
-				if err := sv.validateFilePath(pathStr); err != nil {
-					result.addViolation("invalid_file_path", RuleTypePath, SeverityHigh,
-						fmt.Sprintf("File path validation failed: %v", err),
-						pathStr, "Use a path within allowed directories")
-				}
-			}
-		}
 		// Validate content size
 		if content, exists := task.Args["content"]; exists {
 			if contentStr, ok := content.(string); ok {
@@ -708,10 +741,31 @@ func (sv *SecurityValidator) validateTaskArgs(task types.Task, result *Validatio
 	}
 }
 
-func (sv *SecurityValidator) validateCommand(command string, result *ValidationResult) {
-	// Check for blocked commands
+// commandWords is a command as its program gets it, so that quotes,
+// backslashes and repeated spaces hide nothing from blocked_commands. The
+// lines of a shell script are separate commands: they are read as a whole,
+// for quotes over several lines, and one by one, as a quote in a comment
+// spoils the lines after it. For shell this is best effort.
+func commandWords(command string, shell bool) string {
+	texts := []string{command}
+	if shell {
+		command = strings.ReplaceAll(command, "\\\n", "")
+		texts = append(strings.Split(command, "\n"), strings.ReplaceAll(command, "\n", " \x00 "))
+	}
+	for i, text := range texts {
+		words, _ := types.SplitCommandLine(text)
+		texts[i] = strings.Join(words, " ")
+	}
+	return strings.Join(texts, "\n")
+}
+
+func (sv *SecurityValidator) validateCommand(command string, shell, expanded bool, result *ValidationResult) {
+	var normalized string
+	if !expanded { // else these are the words already
+		normalized = commandWords(command, shell)
+	}
 	for _, blocked := range sv.config.BlockedCommands {
-		if strings.Contains(command, blocked) {
+		if strings.Contains(command, blocked) || strings.Contains(normalized, blocked) {
 			result.addViolation("blocked_command", RuleTypeCommand, SeverityHigh,
 				fmt.Sprintf("Command contains blocked pattern: %s", blocked),
 				command, "Remove blocked command pattern")

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
 // containerDiffs lists the options of the task that the existing container
@@ -75,7 +77,9 @@ func containerDiffs(inspect map[string]interface{}, args map[string]interface{},
 	switch c := args["command"].(type) {
 	case string:
 		if c != "" {
-			command, _ = splitCommandLine(c)
+			if words, err := types.SplitCommandLine(c); err == nil {
+				command = words
+			}
 		}
 	case []interface{}:
 		for _, w := range c {

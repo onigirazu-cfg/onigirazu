@@ -252,7 +252,7 @@ func (m *PodmanModule) createContainer(ctx context.Context, name string, args ma
 	cmdParts = append(cmdParts, image)
 	// the command is split into words like a shell would, then each is quoted
 	if command, ok := args["command"].(string); ok && command != "" {
-		words, err := splitCommandLine(command)
+		words, err := types.SplitCommandLine(command)
 		if err != nil {
 			return fmt.Errorf("invalid command: %w", err)
 		}
