@@ -1,6 +1,7 @@
 package rollback
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/onigirazu-cfg/onigirazu/internal/executor"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	sshpkg "github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -63,6 +65,7 @@ type RollbackResult struct {
 	EndTime         time.Time
 	Duration        time.Duration
 	FailedResources []string
+	KeptResources   []string // left as they are, with the reason
 }
 
 // Rollback performs a rollback to a specific snapshot
@@ -104,6 +107,9 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 	for _, resource := range sortedResources {
 		if !resource.Reversible || resource.RollbackOp == nil {
 			re.logger.Warn("Skipping non-reversible resource: %s (%s)", resource.Identifier, resource.Type)
+			reason, _ := resource.State["reason"].(string)
+			result.KeptResources = append(result.KeptResources,
+				fmt.Sprintf("%s (%s): %s", resource.Identifier, resource.Host, cmp.Or(reason, "not reversible")))
 			continue
 		}
 
@@ -112,6 +118,8 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 		if err := re.executeRollbackOperation(ctx, &resource, nil); err != nil {
 			if kept, ok := err.(*KeptError); ok {
 				re.logger.Warn("Skipping %s: %s", resource.Identifier, kept.Reason)
+				result.KeptResources = append(result.KeptResources,
+					fmt.Sprintf("%s (%s): %s", resource.Identifier, resource.Host, kept.Reason))
 				continue
 			}
 			re.logger.Error("Failed to rollback resource %s: %v", resource.Identifier, err)
@@ -144,6 +152,10 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 // Only report absence when the nearest existing directory is searchable.
 const checkParent = `
 d=$1
+if [ -z "$d" ]; then
+  if [ -L "$2" ]; then echo link; else echo same; fi
+  exit 0
+fi
 if physical=$(cd -P "$d" 2>/dev/null && pwd -P); then
   if [ "$physical" != "$d" ]; then echo moved; exit 0; fi
   if [ -L "$2" ]; then echo link; else echo same; fi
@@ -198,15 +210,21 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 	}
 
 	real, _ := resource.State["real_path"].(string)
-	if real != "" && resource.Type == "file" && !winrm.IsWindows(host) {
-		parent := path.Dir(real)
-		kind, _ := resource.State["kind"].(string)
+	kind, _ := resource.State["kind"].(string)
+	// without a real path (a relative one, an older snapshot) only a link in
+	// the place of a file is looked for, on a local host: over SSH copy
+	// replaces the link
+	if resource.Type == "file" && (real != "" || kind == "file" && sshpkg.IsLocal(host)) && !winrm.IsWindows(host) {
+		target, parent := cmp.Or(real, resource.Identifier), ""
+		if real != "" {
+			parent = path.Dir(real)
+		}
 		// The executor inherits the task's become settings from host.
 		exec, err := executor.NewCommandExecutorContext(ctx, host)
 		if err != nil {
 			return err
 		}
-		out, err := exec.ExecuteContext(ctx, "sh", "-c", checkParent, "sh", parent, real)
+		out, err := exec.ExecuteContext(ctx, "sh", "-c", checkParent, "sh", parent, target)
 		defer func() { _ = exec.Close() }()
 		if err != nil {
 			return fmt.Errorf("checking original parent: %w", err)
@@ -227,22 +245,22 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 			case "file":
 				// Writing through the link would change what it leads to. It
 				// waits beside the file and returns when the restore fails.
-				aside := path.Join(parent, ".onigirazu-"+rand.Text())
-				if _, err := exec.ExecuteContext(ctx, "mv", "-f", real, aside); err != nil {
-					return fmt.Errorf("moving the link %s away: %w", resource.Identifier, err)
-				}
+				aside := path.Join(path.Dir(target), ".onigirazu-"+rand.Text())
 				defer func() {
-					cmd := `rm -f "$1"`
+					cmd := `rm -f -- "$1"`
 					if retErr != nil {
-						cmd = `rm -f "$2" && mv -f "$1" "$2"`
+						cmd = `[ ! -L "$1" ] || { rm -f -- "$2" && mv -f -- "$1" "$2"; }`
 					}
 					// also after a canceled run: the link must not stay away
 					end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 					defer cancel()
-					if _, err := exec.ExecuteContext(end, "sh", "-c", cmd, "sh", aside, real); err != nil {
-						retErr = errors.Join(retErr, fmt.Errorf("link left as %s: %w", aside, err))
+					if _, err := exec.ExecuteContext(end, "sh", "-c", cmd, "sh", aside, target); err != nil {
+						retErr = errors.Join(retErr, fmt.Errorf("the link may be left as %s: %w", aside, err))
 					}
 				}()
+				if _, err := exec.ExecuteContext(ctx, "mv", "-f", "--", target, aside); err != nil {
+					return fmt.Errorf("moving the link %s away: %w", resource.Identifier, err)
+				}
 			}
 		default:
 			return fmt.Errorf("could not check original parent directory")

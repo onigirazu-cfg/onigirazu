@@ -306,7 +306,19 @@ func performRollback(executor *rollback.RollbackExecutor, snapshotID string) err
 		fmt.Println()
 	}
 
+	if len(result.KeptResources) > 0 {
+		fmt.Println("Left as they are:")
+		for _, kept := range result.KeptResources {
+			fmt.Printf("  - %s\n", logger.Scrub(kept))
+		}
+		fmt.Println()
+	}
+
 	if result.Success {
+		if n := len(result.KeptResources); n > 0 {
+			fmt.Printf("✓ Rollback completed, %d resource(s) left as they are\n", n)
+			return nil
+		}
 		fmt.Println("✓ Rollback completed successfully")
 		return nil
 	} else {
