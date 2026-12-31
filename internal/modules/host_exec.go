@@ -90,8 +90,8 @@ func ensureOwnership(ctx context.Context, host types.Host, args map[string]inter
 	}
 
 	qPath := shellQuote(path)
-	// GNU stat first, BSD stat as a fallback
-	current, err := runShellOnHost(ctx, host, args, fmt.Sprintf("stat -c '%%U:%%G:%%u:%%g' %s 2>/dev/null || stat -f '%%Su:%%Sg:%%u:%%g' %s", qPath, qPath))
+	// GNU stat first, BSD stat as a fallback; -L: chown follows a link too
+	current, err := runShellOnHost(ctx, host, args, fmt.Sprintf("stat -L -c '%%U:%%G:%%u:%%g' %s 2>/dev/null || stat -L -f '%%Su:%%Sg:%%u:%%g' %s", qPath, qPath))
 	if err != nil {
 		if inCheckMode(args) {
 			return true, nil // the file does not exist yet; its ownership would be set
@@ -121,6 +121,12 @@ func ensureOwnership(ctx context.Context, host types.Host, args map[string]inter
 
 	if _, err := runOnHost(ctx, host, args, "chown", wantOwner+":"+wantGroup, path); err != nil {
 		return false, fmt.Errorf("failed to set ownership of %s to %s:%s: %w", path, wantOwner, wantGroup, err)
+	}
+	// chown clears setuid and setgid of a file: set the mode of the task again
+	if mode, err := strconv.ParseUint(taskMode(args), 8, 32); err == nil && mode&0o6000 != 0 {
+		if _, err := runOnHost(ctx, host, args, "chmod", octal(os.FileMode(mode)), path); err != nil {
+			return false, fmt.Errorf("failed to set mode of %s: %w", path, err)
+		}
 	}
 	return true, nil
 }
@@ -203,6 +209,53 @@ func wantedOwner(args map[string]interface{}, path string) (owner, group string)
 		want[key] = getStringArg(args, key, "")
 	}
 	return want["owner"], want["group"]
+}
+
+// ownSpecialFile sets the owner and group of the task before a mode with
+// setuid or setgid: the other way round the program would run as the login,
+// often root, for a moment, and for good when the owner cannot be set. It does
+// nothing for other modes.
+func ownSpecialFile(ctx context.Context, host types.Host, args map[string]interface{}, path string, mode os.FileMode) (bool, error) {
+	if mode&0o6000 == 0 {
+		return false, nil
+	}
+	want := map[string]string{"owner": "", "group": ""}
+	for key := range want {
+		want[key] = getStringArg(args, key, "")
+	}
+	return ensureOwnership(ctx, host, args, path, want["owner"], want["group"])
+}
+
+// taskMode is the mode argument of the task. It is read by a variable name:
+// gen_modargs would add it to every module that sets an owner.
+func taskMode(args map[string]interface{}) string {
+	key := "mode"
+	return getStringArg(args, key, "")
+}
+
+// specialBits are setuid, setgid and sticky as Go and as chmod write them
+var specialBits = map[os.FileMode]os.FileMode{os.ModeSetuid: 0o4000, os.ModeSetgid: 0o2000, os.ModeSticky: 0o1000}
+
+// chmodLocal sets an octal mode on this machine; os.Chmod alone ignores its
+// setuid, setgid and sticky bits. changed is false when the file has it.
+func chmodLocal(path string, mode os.FileMode, check bool) (changed bool, err error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	want, have := mode.Perm(), info.Mode()
+	for bit, unix := range specialBits {
+		if mode&unix != 0 {
+			want |= bit
+		}
+	}
+	if have&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == want {
+		return false, nil
+	}
+	if check {
+		return true, nil
+	}
+	return true, os.Chmod(path, want)
 }
 
 // octal is the mode with setuid, setgid and sticky, as chmod takes it

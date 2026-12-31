@@ -94,7 +94,15 @@ def write(request):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, m)
+        # the group first: in a setgid directory the file has its group. Then
+        # the mode, while the file is ours
+        first = m & 0o1777
+        if gid != -1:
+            try:
+                os.chown(tmp, -1, gid)
+            except PermissionError:
+                first = m & 0o700  # tried again below
+        os.chmod(tmp, first)
         if uid != -1 or gid != -1:
             try:
                 os.chown(tmp, uid, gid)
@@ -103,8 +111,8 @@ def write(request):
                 # gets the file, only what was asked for must be set
                 if owner != b"-" or group != b"-":
                     os.chown(tmp, uid if owner != b"-" else -1, gid if group != b"-" else -1)
-            if m & 0o6000:
-                os.chmod(tmp, m)  # chown clears setuid and setgid
+        if m != first:
+            os.chmod(tmp, m)  # after the owner: chown clears these bits
         os.rename(tmp, path)
     except BaseException:
         try:

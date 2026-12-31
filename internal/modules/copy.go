@@ -294,12 +294,20 @@ func (m *CopyModule) executeLocal(ctx context.Context, host types.Host, args map
 		result.Output["msg"] = "file already exists with correct content"
 		// the content is right; the mode is still the task's to set, as over SSH
 		if fileMode, ok := copyMode(mode); ok {
-			if info, err := os.Stat(dest); err == nil && info.Mode().Perm() != fileMode.Perm() {
-				if err := os.Chmod(dest, fileMode); err != nil {
-					result.Failed = true
-					result.Error = fmt.Sprintf("failed to set mode on %s: %v", dest, err)
-					return result, err
-				}
+			owned, err := ownSpecialFile(ctx, host, args, dest, fileMode)
+			if err != nil {
+				result.Failed = true
+				result.Error = err.Error()
+				return result, err
+			}
+			result.Changed = owned
+			changed, err := chmodLocal(dest, fileMode, false)
+			if err != nil {
+				result.Failed = true
+				result.Error = fmt.Sprintf("failed to set mode on %s: %v", dest, err)
+				return result, err
+			}
+			if changed {
 				result.Changed = true
 				result.Output["msg"] = "mode updated"
 			}
@@ -345,9 +353,15 @@ func (m *CopyModule) executeLocal(ctx context.Context, host types.Host, args map
 		result.Error = fmt.Sprintf("failed to write file %s: %v", dest, err)
 		return result, err
 	}
-	// WriteFile sets the mode of a new file only: an existing one keeps its own
-	if _, ok := copyMode(mode); ok && destExists {
-		if err := os.Chmod(dest, fileMode); err != nil {
+	// WriteFile leaves an existing file its mode, and a new one loses the bits
+	// of the umask
+	if _, ok := copyMode(mode); ok {
+		if _, err := ownSpecialFile(ctx, host, args, dest, fileMode); err != nil {
+			result.Failed = true
+			result.Error = err.Error()
+			return result, err
+		}
+		if _, err := chmodLocal(dest, fileMode, false); err != nil {
 			result.Failed = true
 			result.Error = fmt.Sprintf("failed to set mode on %s: %v", dest, err)
 			return result, err
@@ -439,6 +453,9 @@ func (m *CopyModule) executeRemote(ctx context.Context, host types.Host, args ma
 				result.Changed = true
 				result.Output["msg"] = "mode would be updated"
 				return result, nil
+			}
+			if _, err := ownSpecialFile(ctx, host, args, dest, fileMode); err != nil {
+				return fail(err.Error(), err)
 			}
 			if _, err := runOnHost(ctx, host, args, "chmod", octal(fileMode), dest); err != nil {
 				return fail(fmt.Sprintf("failed to set mode on %s: %v", dest, err), err)
