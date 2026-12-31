@@ -1170,7 +1170,7 @@ Examples:
 				}
 
 				// what the failed run changed can be rolled back too
-				if homeDir != "" && !cfg.IsCheckMode() {
+				if homeDir != "" && (!cfg.IsCheckMode() || changedForReal(result)) {
 					saveRunSnapshot(homeDir, playbookPath, result, log)
 				}
 				if runControl.Stopped() {
@@ -1189,8 +1189,8 @@ Examples:
 			// Print formatted execution end
 			log.PrintExecutionEnd(summary)
 
-			// Snapshot for rollback (check mode changed nothing)
-			if homeDir != "" && !cfg.IsCheckMode() {
+			// Snapshot for rollback (in check mode only check_mode: false changes something)
+			if homeDir != "" && (!cfg.IsCheckMode() || changedForReal(result)) {
 				saveRunSnapshot(homeDir, playbookPath, result, log)
 			}
 
@@ -1419,6 +1419,20 @@ func writeRunResult(w io.Writer, format string, result *types.PlaybookResult, pl
 	fmt.Fprintln(w, string(data))
 }
 
+// changedForReal: a task changed a host, not only planned to
+func changedForReal(result *types.PlaybookResult) bool {
+	for _, play := range result.Plays {
+		for _, host := range play.Hosts {
+			for _, t := range host.Tasks {
+				if (t.Changed || t.ChangedEarlier) && !t.Checked && !t.RolledBack {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // saveRunSnapshot keeps, for rollback, what the file modules of a run found
 // before they changed something
 func saveRunSnapshot(homeDir, playbookPath string, result *types.PlaybookResult, log interfaces.Logger) {
@@ -1433,7 +1447,8 @@ func saveRunSnapshot(homeDir, playbookPath string, result *types.PlaybookResult,
 		for _, host := range play.Hosts {
 			for _, task := range host.Tasks {
 				seq++
-				if !task.Changed || task.RolledBack { // an unhealthy batch's rollback undid it
+				// a rollback of an unhealthy batch undid it, or check mode only planned it
+				if !task.Changed && !task.ChangedEarlier || task.RolledBack || task.Checked {
 					continue
 				}
 				if r, ok := rollback.ResourceFromResult(task, host.Host, seq); ok {

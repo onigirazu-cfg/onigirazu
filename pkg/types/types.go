@@ -1047,6 +1047,12 @@ func (pb *Playbook) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	return nil
 }
 
+// ChangedHost: the task changed the host and did not only plan to, so a
+// rollback has something to undo
+func (t *TaskResult) ChangedHost() bool {
+	return !t.Checked && (t.Changed && !t.Failed || t.ChangedEarlier)
+}
+
 // TaskResult represents the result of task execution
 type TaskResult struct {
 	// ShowDiff: diff: true of the task, its change is printed without --diff
@@ -1068,6 +1074,11 @@ type TaskResult struct {
 	Skipped  bool                   `json:"skipped"`
 	// Ignored: the task failed, but ignore_errors or a rescue section handled it
 	Ignored bool `json:"ignored,omitempty"`
+	// Checked: the task ran in check mode, Changed says what it would do
+	Checked bool `json:"-" yaml:"-"`
+	// ChangedEarlier: an attempt before the last one changed the host, Before
+	// is what it found
+	ChangedEarlier bool `json:"-" yaml:"-"`
 	// RolledBack: a failed batch's rollback has undone this change
 	RolledBack bool `json:"rolled_back,omitempty"`
 	// Keep the execution target and outcome before failed_when for cleanup.
