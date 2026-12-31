@@ -42,7 +42,7 @@ func runShellOnHost(ctx context.Context, host types.Host, args map[string]interf
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		return "", fmt.Errorf("failed to create executor: %w", err)
 	}
@@ -63,7 +63,7 @@ func runShellOnHost(ctx context.Context, host types.Host, args map[string]interf
 // process; served is false when the host cannot, and the caller runs the
 // shell probe
 func probeOnHost(ctx context.Context, host types.Host, args map[string]interface{}, path string, limit int) (string, bool, error) {
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		return "", false, nil
 	}
@@ -451,7 +451,7 @@ func argMode(args map[string]interface{}, path string) os.FileMode {
 // 0644 for a new file); the owner and group of an existing file are kept
 // where the login may, those of the task must be set.
 func writeOnHost(ctx context.Context, host types.Host, args map[string]interface{}, path string, data []byte, mode string) (bool, error) {
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		return false, nil
 	}

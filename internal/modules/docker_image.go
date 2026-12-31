@@ -46,7 +46,7 @@ func (m *DockerImageModule) Execute(ctx context.Context, host types.Host, args m
 		Timestamp: startTime,
 	}
 
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		result.Success = false
 		result.Error = fmt.Sprintf("failed to create executor: %v", err)

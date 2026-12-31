@@ -47,7 +47,34 @@ var routerosSSHDial = func(host types.Host) (*ssh.Client, error) {
 	// insecure_ignore_host_key / StrictHostKeyChecking=no turn it off per host
 	cfg := &ssh.ClientConfig{User: host.User + "+ct", Auth: []ssh.AuthMethod{ssh.Password(host.Password)}, Timeout: 20 * time.Second,
 		HostKeyCallback: sshpkg.HostKeyCallbackFor(host)}
-	return ssh.Dial("tcp", net.JoinHostPort(address, strconv.Itoa(port)), cfg)
+	return sshpkg.DialDirect(net.JoinHostPort(address, strconv.Itoa(port)), cfg)
+}
+
+func dialRouterOS(ctx context.Context, host types.Host) (*ssh.Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type result struct {
+		client *ssh.Client
+		err    error
+	}
+	done := make(chan result)
+	go func(dial func(types.Host) (*ssh.Client, error)) {
+		client, err := dial(host)
+		select {
+		case done <- result{client, err}:
+		case <-ctx.Done():
+			if client != nil {
+				_ = client.Close()
+			}
+		}
+	}(routerosSSHDial)
+	select {
+	case r := <-done:
+		return r.client, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (m *RouterosCommandModule) Execute(ctx context.Context, host types.Host, args map[string]interface{}) (types.TaskResult, error) {
@@ -57,7 +84,7 @@ func (m *RouterosCommandModule) Execute(ctx context.Context, host types.Host, ar
 		result.Success, result.Error = false, err.Error()
 		return result, nil
 	}
-	client, err := routerosSSHDial(host)
+	client, err := dialRouterOS(ctx, host)
 	if err != nil {
 		result.Success, result.Error = false, err.Error()
 		return result, nil

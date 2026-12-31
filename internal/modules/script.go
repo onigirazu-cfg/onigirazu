@@ -166,7 +166,7 @@ func (m *ScriptModule) executeRemote(ctx context.Context, host types.Host, args 
 		}
 	} else {
 		pool := sshpkg.GetGlobalPool()
-		client, err := pool.GetConnection(host)
+		client, err := pool.GetConnectionContext(ctx, host)
 		if err != nil {
 			return fail(fmt.Sprintf("failed to get SSH connection: %v", err))
 		}

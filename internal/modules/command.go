@@ -125,7 +125,7 @@ func runCommand(ctx context.Context, host types.Host, args map[string]interface{
 		line = shellJoin(executable, "-c", command)
 	}
 	env, _ := args["environment"].(map[string]interface{})
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		result.Failed = true
 		err = fmt.Errorf("failed to create executor: %w", err)

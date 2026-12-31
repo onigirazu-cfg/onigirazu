@@ -389,7 +389,7 @@ func (m *CopyModule) executeRemote(ctx context.Context, host types.Host, args ma
 	var err error
 	if !sshpkg.IsLocal(host) && !inContainer(host) {
 		pool := sshpkg.GetGlobalPool()
-		sshClient, err = pool.GetConnection(host)
+		sshClient, err = pool.GetConnectionContext(ctx, host)
 		if err != nil {
 			return fail(fmt.Sprintf("failed to get SSH connection: %v", err), err)
 		}

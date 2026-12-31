@@ -1657,7 +1657,7 @@ func (s *server) resolveLimit(j *ServeJob, limit string) ([]string, error) {
 
 func validateServeLimit(limit string) error {
 	if strings.ContainsFunc(limit, func(r rune) bool {
-		return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-*:,!&~[]@", r))
+		return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(`._-*:,!&~[]@?^$+()|{}\`, r))
 	}) {
 		return errors.New("limit has characters a host pattern cannot have")
 	}

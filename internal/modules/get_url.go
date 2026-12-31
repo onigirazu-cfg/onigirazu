@@ -86,7 +86,7 @@ func (m *GetURLModule) Execute(ctx context.Context, host types.Host, args map[st
 	}
 
 	// Initialize executor
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		result.Failed = true
 		result.Error = fmt.Sprintf("Failed to create executor: %v", err)

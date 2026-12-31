@@ -50,7 +50,7 @@ func (m *GitModuleFixed) Execute(ctx context.Context, host types.Host, args map[
 		Timestamp: startTime,
 	}
 
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		result.Error = fmt.Sprintf("failed to create executor: %v", err)
 		result.Duration = time.Since(startTime)

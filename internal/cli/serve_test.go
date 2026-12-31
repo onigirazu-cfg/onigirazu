@@ -1323,6 +1323,8 @@ func TestServeAdhocInventory(t *testing.T) {
 		{"unlimited", "alice", "fleet/inventory", 200, `{"hosts":["db1","web1","web2"],"groups":[{"name":"db","hosts":["db1"]},{"name":"fleet","hosts":["db1","web1","web2"]},{"name":"web","hosts":["web1","web2"]}]}`},
 		{"preview", "alice", "patch/inventory?limit=web2,web1", 200, `{"limit":"web2,web1","hosts":["web1","web2"]}`},
 		{"group preview", "alice", "patch/inventory?limit=web", 200, `{"limit":"web","hosts":["web1","web2"]}`},
+		{"wildcard preview", "alice", "patch/inventory?limit=web%3F", 200, `{"limit":"web?","hosts":["web1","web2"]}`},
+		{"regex preview", "alice", "patch/inventory?limit=~%5E(web|db)%5Cd%2B$:!db1:!web2", 200, `"hosts":["web1"]`},
 		{"empty preview", "alice", "patch/inventory?limit=", 200, `{"limit":"","hosts":["web1","web2"]}`},
 		{"unlimited empty preview", "alice", "fleet/inventory?limit=", 200, `{"limit":"","hosts":["db1","web1","web2"]}`},
 		{"outside", "alice", "patch/inventory?limit=db1", 400, "outside the job's limit"},

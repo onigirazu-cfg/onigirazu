@@ -134,7 +134,7 @@ func PrefetchLoop(ctx context.Context, host types.Host, task *types.Task, paths 
 // probeMany probes paths in one round trip: through the Python server, or
 // one shell script
 func probeMany(ctx context.Context, host types.Host, args map[string]interface{}, paths []string) (string, error) {
-	exec, err := executor.NewCommandExecutor(host)
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err == nil {
 		if become, ok := args["_become"].(bool); ok && become {
 			becomeUser, _ := args["_become_user"].(string)

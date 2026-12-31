@@ -81,7 +81,7 @@ func (m *ConfigModule) execute(ctx context.Context, host types.Host, args map[st
 
 	// Initialize executor
 	var err error
-	m.executor, err = executor.NewCommandExecutor(host)
+	m.executor, err = executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		return m.failResult(result, fmt.Sprintf("failed to create executor: %v", err))
 	}

@@ -74,7 +74,7 @@ func (m *TemplateModule) Execute(ctx context.Context, host types.Host, args map[
 
 	// The module instance is shared by all hosts, so the connection is per call
 	pool := sshpkg.GetGlobalPool()
-	client, err := pool.GetConnection(host)
+	client, err := pool.GetConnectionContext(ctx, host)
 	if err != nil {
 		result.Error = fmt.Sprintf("failed to get SSH connection: %v", err)
 		result.Duration = time.Since(startTime)

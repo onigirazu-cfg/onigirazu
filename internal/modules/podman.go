@@ -64,7 +64,7 @@ func (m *PodmanModule) execute(ctx context.Context, host types.Host, args map[st
 
 	if m.executor == nil {
 		var err error
-		m.executor, err = executor.NewCommandExecutor(host)
+		m.executor, err = executor.NewCommandExecutorContext(ctx, host)
 		if err != nil {
 			result.Success = false
 			result.Error = fmt.Sprintf("failed to create executor: %v", err)

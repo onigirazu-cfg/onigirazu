@@ -178,7 +178,11 @@ func NewBaseExecutorModule(name string) *BaseExecutorModule {
 //	    return nil
 //	})
 func (m *BaseExecutorModule) WithExecutor(host types.Host, fn func(*executor.CommandExecutor) error) error {
-	exec, err := executor.NewCommandExecutor(host)
+	return m.WithExecutorContext(context.Background(), host, fn)
+}
+
+func (m *BaseExecutorModule) WithExecutorContext(ctx context.Context, host types.Host, fn func(*executor.CommandExecutor) error) error {
+	exec, err := executor.NewCommandExecutorContext(ctx, host)
 	if err != nil {
 		return fmt.Errorf("failed to create executor: %w", err)
 	}
@@ -209,7 +213,11 @@ func (m *BaseExecutorModule) WithExecutorResult(host types.Host, fn func(*execut
 // The caller is responsible for calling Close() on the returned executor.
 // Consider using WithExecutor() instead for automatic cleanup.
 func (m *BaseExecutorModule) CreateExecutor(host types.Host) (*executor.CommandExecutor, error) {
-	return executor.NewCommandExecutor(host)
+	return m.CreateExecutorContext(context.Background(), host)
+}
+
+func (m *BaseExecutorModule) CreateExecutorContext(ctx context.Context, host types.Host) (*executor.CommandExecutor, error) {
+	return executor.NewCommandExecutorContext(ctx, host)
 }
 
 // --- Idempotency Support (Phase 1 Enhancement) ---

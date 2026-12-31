@@ -47,7 +47,7 @@ func (m *PostgreSQLDBModule) Execute(ctx context.Context, host types.Host, args 
 		return fail(fmt.Errorf("target file is required for %s", state))
 	}
 
-	exec, err := m.CreateExecutor(host)
+	exec, err := m.CreateExecutorContext(ctx, host)
 	if err != nil {
 		return fail(fmt.Errorf("failed to create executor: %w", err))
 	}

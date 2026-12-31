@@ -184,7 +184,7 @@ func collectHosts(ctx context.Context, hosts []types.Host, become bool, becomeUs
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			exec, err := executor.NewCommandExecutor(h)
+			exec, err := executor.NewCommandExecutorContext(ctx, h)
 			if err != nil {
 				errs[i] = fmt.Errorf("%s: %w", h.Name, err)
 				return
