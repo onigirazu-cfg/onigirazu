@@ -1075,6 +1075,9 @@ func (t *TaskResult) Settle(ctx context.Context) {
 		return
 	}
 	t.Before, t.ChangedEarlier, t.Job = done.Before, false, nil
+	if done.Seq != 0 {
+		t.Seq = done.Seq
+	}
 	// a task that failed or was skipped claims nothing
 	t.ModuleFailed = done.Failed || done.Skipped
 	if !t.ModuleFailed {
@@ -1095,14 +1098,17 @@ type TaskResult struct {
 	UndoPort   int    `json:"-" yaml:"-"` // and its port
 	// Before is what a file module found before changing it (for rollback);
 	// kept out of every output
-	Before   map[string]interface{} `json:"-" yaml:"-"`
-	TaskName string                 `json:"task_name"`
-	Host     string                 `json:"host"`
-	Module   string                 `json:"module"`
-	Success  bool                   `json:"success"`
-	Failed   bool                   `json:"failed"`
-	Changed  bool                   `json:"changed"`
-	Skipped  bool                   `json:"skipped"`
+	Before map[string]interface{} `json:"-" yaml:"-"`
+	// Seq orders the changes of all hosts of the process: a delegate may be
+	// changed for several of them. 0: not known
+	Seq      int64  `json:"-" yaml:"-"`
+	TaskName string `json:"task_name"`
+	Host     string `json:"host"`
+	Module   string `json:"module"`
+	Success  bool   `json:"success"`
+	Failed   bool   `json:"failed"`
+	Changed  bool   `json:"changed"`
+	Skipped  bool   `json:"skipped"`
 	// Ignored: the task failed, but ignore_errors or a rescue section handled it
 	Ignored bool `json:"ignored,omitempty"`
 	// Checked: the task ran in check mode, Changed says what it would do

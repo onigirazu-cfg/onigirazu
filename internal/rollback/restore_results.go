@@ -1,6 +1,7 @@
 package rollback
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -16,13 +17,30 @@ type RestoreReport struct {
 	NotUndone    []int    // indexes of the results behind Failed and Irreversible
 }
 
+// ChangeOrder gives the indexes of the results in the order in which they
+// changed the hosts. The results come host by host, but several hosts may
+// change one file of a delegate. A result without a number stays behind the
+// one before it.
+func ChangeOrder(results []types.TaskResult) []int {
+	order, seq := make([]int, len(results)), make([]int64, len(results))
+	for i, t := range results {
+		order[i], seq[i] = i, t.Seq
+		if t.Seq == 0 && i > 0 {
+			seq[i] = seq[i-1]
+		}
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(seq[a], seq[b]) })
+	return order
+}
+
 // RestoreResults undoes the changes of task results in the middle of a run
 // (a batch that broke the service), newest first, with the operations a run
 // snapshot would hold. Unchanged results are skipped.
 func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.TaskResult) RestoreReport {
 	var report RestoreReport
 	failed := map[[3]string][]int{} // resource -> its results in NotUndone
-	for i, t := range slices.Backward(results) {
+	for _, i := range slices.Backward(ChangeOrder(results)) {
+		t := results[i]
 		if !t.ChangedHost() {
 			continue
 		}

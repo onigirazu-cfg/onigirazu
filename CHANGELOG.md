@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `file` on a link to a file with the right mode no longer reports a change on every run.
 - `blockinfile` over SSH with a relative path edits the file in the home directory of the user, as the other modules do. It looked for the directory in which onigirazu runs on the remote host.
 - **Check local tasks with a relative path, such as `dest: app.conf`:** cleanup and rollback act on the file that was changed, also when onigirazu is started in another directory. They removed or overwrote a file with this name in the new directory. A relative path through a symbolic link that moves is covered as well.
+- A rollback undoes the changes in the order in which they were made on all hosts. When several hosts changed one file of the same machine with `delegate_to`, it went host by host and could leave the text of a task in between, reported as successful.
 - A rollback puts a symbolic link back that a task moved, removed or replaced. It was only listed as kept, so after a failed deployment `/srv/current` still pointed to the new release. A directory that is in the place of the link by then is left alone.
 - `copy` with `content: ""` makes an empty file, as in Ansible. It failed with "either 'src' or 'content' must be specified", and so did every rollback of a file that had been empty.
 - `file` with `state: absent` removes a symbolic link that leads nowhere. It reported that there was nothing to remove.
