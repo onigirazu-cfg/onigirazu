@@ -61,9 +61,21 @@ func (m *PauseModule) Execute(ctx context.Context, host types.Host, args map[str
 		if len(prompt) > 0 && prompt[len(prompt)-1:] != "\n" && prompt[len(prompt)-1:] != " " {
 			fmt.Fprint(outputFromContext(ctx), "\n")
 		}
-		scanner := bufio.NewScanner(os.Stdin)
-		if scanner.Scan() {
-			result.Output["user_input"] = scanner.Text()
+		line := make(chan string, 1)
+		go func() { // a read of the terminal cannot be stopped, only left behind
+			scanner := bufio.NewScanner(os.Stdin)
+			if scanner.Scan() {
+				line <- scanner.Text()
+			}
+			close(line)
+		}()
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case text, ok := <-line:
+			if ok {
+				result.Output["user_input"] = text
+			}
 		}
 	} else if totalSeconds > 0 {
 		// Sleep for the specified duration

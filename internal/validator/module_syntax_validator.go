@@ -77,9 +77,9 @@ func (m *ModuleSyntaxValidator) ValidateTaskModule(task *types.Task, playIndex, 
 }
 
 // ValidatePlayTasks validates all tasks in a play: pre_tasks, tasks,
-// post_tasks, handlers and the tasks of its loaded roles
+// post_tasks, handlers, health_check and the tasks of its loaded roles
 func (m *ModuleSyntaxValidator) ValidatePlayTasks(play *types.Play, playIndex int) error {
-	for _, list := range [][]types.Task{play.PreTasks, play.Tasks, play.PostTasks, play.Handlers} {
+	for _, list := range [][]types.Task{play.PreTasks, play.Tasks, play.PostTasks, play.Handlers, play.HealthCheck} {
 		if err := m.validateTaskList(list, playIndex); err != nil {
 			return err
 		}

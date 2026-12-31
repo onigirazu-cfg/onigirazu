@@ -47,6 +47,12 @@ func (rl *RoleLoader) SetRoleSearch(roles, collections []string) {
 
 // LoadRole loads a role from filesystem with caching and dependency resolution
 func (rl *RoleLoader) LoadRole(ctx context.Context, roleRef types.RoleReference) (*types.Role, error) {
+	return rl.loadRole(ctx, roleRef, false)
+}
+
+// loadRole with otherTasks is for tasks_from: tasks/main.yml is not used, so
+// an error in it does not matter
+func (rl *RoleLoader) loadRole(ctx context.Context, roleRef types.RoleReference, otherTasks bool) (*types.Role, error) {
 	// Check cache first
 	if cached, ok := rl.cache[roleRef.Name]; ok {
 		return cached, nil
@@ -76,7 +82,10 @@ func (rl *RoleLoader) LoadRole(ctx context.Context, roleRef types.RoleReference)
 	}
 
 	// Load components in order
-	if err := rl.loadTasks(ctx, role); err != nil {
+	broken := false
+	if err := rl.loadTasks(ctx, role); err != nil && otherTasks {
+		broken = true
+	} else if err != nil {
 		return nil, fmt.Errorf("error loading role tasks for %s: %w", roleRef.Name, err)
 	}
 
@@ -114,8 +123,10 @@ func (rl *RoleLoader) LoadRole(ctx context.Context, roleRef types.RoleReference)
 		resolveRoleFiles(list, role.Path)
 	}
 
-	// Cache the role
-	rl.cache[roleRef.Name] = role
+	// Cache the role; one without its tasks is no use for a plain include
+	if !broken {
+		rl.cache[roleRef.Name] = role
+	}
 
 	rl.logger.Info("Loaded role: %s from %s", roleRef.Name, rolePath)
 	return role, nil

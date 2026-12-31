@@ -607,14 +607,21 @@ func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 		t.Serial = serial
 	}
 	switch r := taskMap["retries"].(type) {
+	case nil:
 	case int:
 		t.Retries = r
+	case float64: // 2.0, and 2.5 is 2 as in Ansible
+		t.Retries = int(r)
 	case string: // a number, or a template rendered per host
-		if n, err := strconv.Atoi(strings.TrimSpace(r)); err == nil {
-			t.Retries = n
+		if n, err := strconv.ParseFloat(strings.TrimSpace(r), 64); err == nil {
+			t.Retries = int(n)
 		} else if strings.Contains(r, "{{") {
 			t.RetriesExpr = r
+		} else {
+			return fmt.Errorf("retries: %q is not a number", r)
 		}
+	default:
+		return fmt.Errorf("retries: %v is not a number", r)
 	}
 	if value, present := taskMap["become"]; present {
 		if become, ok := yamlBool(value); ok {
