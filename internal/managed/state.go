@@ -537,8 +537,9 @@ func (s *State) claim(host string, c claim, now time.Time) {
 		switch {
 		case old == "" && real != "" && c.changed && !filepath.IsAbs(c.res.ID):
 			// An older version recorded a relative path. The file here is not
-			// as the task left it: this may be another directory.
-			r.Origin, r.Before, r.FirstApplied = originOf(c.res), c.res.Before, now
+			// as the task left it: this may be another directory. Cleanup
+			// leaves such a file as it is; the next run captures it again.
+			r.Origin, r.Before, r.FirstApplied = OriginUnknown, nil, now
 		case old == "" && real != "":
 			// Keep the first capture without changing the task result.
 			before := make(map[string]interface{}, len(r.Before)+1)

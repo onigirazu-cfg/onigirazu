@@ -55,6 +55,10 @@ func (m *BlockinfileModule) Execute(ctx context.Context, host types.Host, args m
 		return result, nil
 	}
 
+	if strings.HasPrefix(filePath, "-") {
+		filePath = "./" + filePath // not an option of a command
+	}
+
 	block := ""
 	if blockVal, exists := args["block"]; exists {
 		// a number or a boolean is text, as in Ansible: an empty block removes the block

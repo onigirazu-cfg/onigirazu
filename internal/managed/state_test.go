@@ -285,11 +285,11 @@ func TestClaimRelativePathOfOlderRecord(t *testing.T) {
 		id      string
 		changed bool
 		origin  string
-	}{{"f", true, OriginAdopted}, {"f", false, OriginCreated}, {"/a/f", true, OriginCreated}} {
+	}{{"f", true, OriginUnknown}, {"f", false, OriginCreated}, {"/a/f", true, OriginCreated}} {
 		s := &State{Resources: []*Record{{Host: "h", Type: "file", ID: tc.id, Origin: OriginCreated, Before: map[string]interface{}{"kind": "absent"}}}}
 		s.claim("h", claim{key: "k", changed: tc.changed, res: types.ManagedResource{Type: "file", ID: tc.id,
 			Before: map[string]interface{}{"kind": "file", "content": "mine", "real_path": "/b/f"}}}, time.Now())
-		if r := s.Resources[0]; len(s.Resources) != 1 || r.Origin != tc.origin || r.Before["real_path"] != "/b/f" {
+		if r := s.Resources[0]; len(s.Resources) != 1 || r.Origin != tc.origin || r.Origin != OriginUnknown && r.Before["real_path"] != "/b/f" {
 			t.Errorf("%+v: %+v", tc, r)
 		}
 	}
