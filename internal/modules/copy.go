@@ -17,6 +17,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
 
 	sshpkg "github.com/onigirazu-cfg/onigirazu/internal/ssh"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -84,7 +85,7 @@ func (m *CopyModule) Execute(ctx context.Context, host types.Host, args map[stri
 		if st, err := os.Stat(src); err == nil && st.IsDir() {
 			return m.copyTree(ctx, host, args, src, dest, result)
 		}
-		if strings.HasSuffix(dest, "/") || m.destIsDir(ctx, host, args, dest) {
+		if args["_dest_file"] != true && (strings.HasSuffix(dest, "/") || m.destIsDir(ctx, host, args, dest)) {
 			dest = path.Join(dest, filepath.Base(src))
 			sub := make(map[string]interface{}, len(args))
 			for k, v := range args {
@@ -170,6 +171,36 @@ func (m *CopyModule) destIsDir(ctx context.Context, host types.Host, args map[st
 	return err == nil
 }
 
+// fileInDirectory is the file a copy or template task writes when its dest is
+// a directory: the source keeps its name in there, as in Ansible. It is empty
+// when dest names the file itself, or when a whole directory is copied.
+func fileInDirectory(ctx context.Context, host types.Host, module string, args, before map[string]interface{}) string {
+	src, dest := getStringArg(args, "src", ""), getStringArg(args, "dest", "")
+	content, _ := contentArg(args)
+	if module != "copy" && module != "template" || src == "" || content != "" || dest == "" || winrm.IsWindows(host) || sourceTree(module, args) {
+		return ""
+	}
+	switch kind, _ := before["kind"].(string); {
+	case strings.HasSuffix(dest, "/"), kind == "directory":
+	case kind == "", kind == "link": // not known yet, or it may lead to a directory
+		if !(&CopyModule{}).destIsDir(ctx, host, args, dest) {
+			return ""
+		}
+	default:
+		return ""
+	}
+	return path.Join(dest, filepath.Base(src))
+}
+
+// sourceTree: the task copies a directory of this machine
+func sourceTree(module string, args map[string]interface{}) bool {
+	if module != "copy" || getBoolArg(args, "remote_src", false) {
+		return false
+	}
+	st, err := os.Stat(getStringArg(args, "src", ""))
+	return err == nil && st.IsDir()
+}
+
 // copyTree copies a local directory: src/ puts its contents into dest, src
 // puts the directory itself there, as Ansible does. Every file goes through
 // the single-file copy (compare, then write); empty directories are skipped.
@@ -191,6 +222,7 @@ func (m *CopyModule) copyTree(ctx context.Context, host types.Host, args map[str
 		for k, v := range args {
 			sub[k] = v
 		}
+		sub["_dest_file"] = true
 		delete(sub, "_before") // it describes dest, not this file
 		sub["src"], sub["dest"] = p, path.Join(root, filepath.ToSlash(rel))
 		r, err := m.Execute(ctx, host, sub)

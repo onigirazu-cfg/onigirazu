@@ -3400,7 +3400,13 @@ func censored(result types.TaskResult) types.TaskResult {
 		}
 	}
 	result.Output = output
-	result.Before, result.Job = nil, nil // no content of a no_log task goes into a snapshot
+	result.Before = nil // no content of a no_log task goes into a snapshot
+	if job := result.Job; job != nil {
+		result.Job = func(ctx context.Context) (types.TaskResult, bool) {
+			done, ok := job(ctx)
+			return censored(done), ok
+		}
+	}
 	if len(result.Resources) > 0 {
 		kept := make([]types.ManagedResource, len(result.Resources))
 		for i, r := range result.Resources {

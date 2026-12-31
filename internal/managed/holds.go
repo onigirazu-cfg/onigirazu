@@ -85,7 +85,7 @@ func (h holds) reason(r *Record) string {
 		best, reason := "", ""
 		for k, why := range h {
 			dest, ok := strings.CutPrefix(k.family, destHold)
-			if ok && k.host == r.Host && (dotdot || id == dest || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) &&
+			if ok && k.host == r.Host && (dotdot || id == dest || dest == "." && !filepath.IsAbs(id) || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) &&
 				(reason == "" || len(dest) > len(best) || len(dest) == len(best) && dest < best) {
 				best, reason = dest, why
 			}
@@ -111,6 +111,12 @@ func (run Run) holds() holds {
 	for _, p := range run.Result.Plays {
 		for _, h := range p.Hosts {
 			for _, t := range h.Tasks {
+				// a copied directory names none of its files: hold them
+				for _, res := range t.Resources {
+					if k := (familyKey{h.Host, destHold + filepath.Clean(res.ID)}); res.Tree && held[k] == "" {
+						held[k] = "a directory copied into it may contain it (" + t.TaskKey + ")"
+					}
+				}
 				family := Family(t.Module)
 				missing := len(t.Resources) == 0 && family != "" && family != "*"
 				// unarchive reports no resources: once it extracted, hold

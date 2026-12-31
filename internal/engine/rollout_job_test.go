@@ -33,3 +33,24 @@ func TestSettleTakesTheChangeOfABackgroundTask(t *testing.T) {
 		})
 	}
 }
+
+func TestSettleTakesTheResourcesOfABackgroundTask(t *testing.T) {
+	file := types.ManagedResource{Type: "file", ID: "/a", Before: map[string]any{"kind": "file", "content": "secret"}}
+	launch := func(done types.TaskResult) types.TaskResult {
+		return types.TaskResult{Changed: true, Job: func(context.Context) (types.TaskResult, bool) { return done, true }}
+	}
+
+	r := launch(types.TaskResult{Resources: []types.ManagedResource{file}})
+	r.Settle(t.Context())
+	assert.Equal(t, []types.ManagedResource{file}, r.Resources)
+	assert.False(t, r.ModuleFailed)
+
+	r = launch(types.TaskResult{Failed: true})
+	r.Settle(t.Context())
+	assert.True(t, r.ModuleFailed)
+
+	r = censored(launch(types.TaskResult{Before: file.Before, Resources: []types.ManagedResource{file}}))
+	r.Settle(t.Context())
+	assert.Nil(t, r.Before)
+	assert.Equal(t, []types.ManagedResource{{Type: "file", ID: "/a"}}, r.Resources)
+}

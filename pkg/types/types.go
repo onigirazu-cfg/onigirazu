@@ -1065,7 +1065,7 @@ func (t *TaskResult) ChangedHost() bool {
 }
 
 // Settle waits for the background task this result has launched and takes over
-// what a rollback needs from it
+// what a rollback and the managed state need from it
 func (t *TaskResult) Settle(ctx context.Context) {
 	if t.Job == nil {
 		return
@@ -1075,6 +1075,11 @@ func (t *TaskResult) Settle(ctx context.Context) {
 		return
 	}
 	t.Before, t.ChangedEarlier, t.Job = done.Before, false, nil
+	// a task that failed or was skipped claims nothing
+	t.ModuleFailed = done.Failed || done.Skipped
+	if !t.ModuleFailed {
+		t.Resources = done.Resources
+	}
 	// a task that changed nothing leaves nothing to undo
 	t.Checked = t.Checked || !done.ChangedHost()
 }
@@ -1131,6 +1136,8 @@ type ManagedResource struct {
 	ID   string `json:"id"`
 	// Absent: the task makes sure it is not there (it claims nothing)
 	Absent bool `json:"absent,omitempty"`
+	// Tree: a directory was copied into it, file by file; the files are not named
+	Tree bool `json:"-" yaml:"-"`
 	// PreventDestroy: never removed or restored, only forgotten
 	PreventDestroy bool `json:"prevent_destroy,omitempty"`
 	// Before is the resource as the task found it (nil in check mode)

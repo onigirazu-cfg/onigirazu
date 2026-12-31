@@ -328,13 +328,21 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	}
 
 	// the target file of a file module as it was, for rollback
-	var before map[string]interface{}
 	// in check mode only when asked, or when the host's server describes
 	// the file without a process: the module then asks the host nothing more
+	capture := captureNative
 	if !inCheckMode(args) || task.Capture {
-		before = captureBefore(ctx, host, task.Module, args)
-	} else {
-		before = captureNative(ctx, host, task.Module, args)
+		capture = captureBefore
+	}
+	before := capture(ctx, host, task.Module, args)
+	// copy and template into a directory: the file in it is what they change
+	if file := fileInDirectory(ctx, host, task.Module, args, before); file != "" {
+		args["dest"], args["_dest_file"] = file, true
+		if err := checkExpanded(ctx, task, args); err != nil {
+			return types.TaskResult{TaskName: task.Name, Host: host.Name, Module: task.Module, Failed: true,
+				Error: err.Error(), Timestamp: time.Now()}, err
+		}
+		before = capture(ctx, host, task.Module, args)
 	}
 	// the module may use it instead of asking the host again
 	if before != nil && before["error"] == nil {

@@ -83,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Check INI inventories:** the address, user, port, key file and passwords on a host line win over the variables of the host's groups, as in Ansible and as in YAML inventories; `host_vars` files still win over the line. What follows ` #` on a host line is a comment. A group's `ansible_user` or `ansible_port` was used instead.
 - A host with different entries in several groups gives the same result on every run for `hosts: all`, for name patterns and in inventory listings.
 - The execution summary marks a task whose failure was handled by `ignore_errors` or a `rescue` section with `!` and shows how many of its results failed (loop items count one by one, as in `[success/total]`), for example `(100% success, 1 failure caught)`; a rescue that fails in turn shows on its own task lines. Before, such a task looked like a clean success. The verbose view adds a `Caught` count, and the cached task result an `ignored` field. Runs cached by older versions show the marker only when a host's last result for the task was such a failure.
+- **Managed state:** a background task (`async` with `poll: 0`) claims its files, packages, services and users like any other task. Before, they were not recorded, and in a run with such a task nothing of the same type was removed. A background task that fails claims nothing.
+- **Managed state:** `copy` with a directory as `dest` claims the file it writes there, not the directory. When the `dest` of a task changed from the path of the file to its directory, the same apply copied the file and then removed it. `rollback` puts such a file back too. Files under a directory that `copy` fills from a directory are not removed.
+- **Managed state:** `prevent_destroy` of one task holds when another task claims the same resource without it. A file that a rollback removed is no longer created again by a later apply.
+- `template` with a directory as `dest` writes the file under the name of its source, as Ansible does, instead of failing.
 
 ### Security
 

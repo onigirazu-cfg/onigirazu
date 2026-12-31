@@ -332,7 +332,7 @@ func (s *State) Update(run Run) []*Record {
 	hosts := map[string]*hostRun{}
 	hostRunFor := func(host string) *hostRun {
 		if hosts[host] == nil {
-			hosts[host] = &hostRun{executed: map[string]bool{}, declared: map[string]map[string]bool{}, claimed: map[string]bool{}}
+			hosts[host] = &hostRun{executed: map[string]bool{}, declared: map[string]map[string]bool{}, claimed: map[string]bool{}, undone: map[string]bool{}}
 		}
 		return hosts[host]
 	}
@@ -348,11 +348,21 @@ func (s *State) Update(run Run) []*Record {
 		}
 	}
 	for host, hr := range hosts {
+		protected := map[string]bool{}
 		for _, d := range hr.claims {
+			if d.res.PreventDestroy {
+				protected[recordKey("", d.res.Type, d.res.ID)] = true
+			}
+		}
+		for _, d := range hr.claims {
+			key := recordKey("", d.res.Type, d.res.ID)
+			// one of the tasks that claim it is enough
+			d.res.PreventDestroy = protected[key]
 			if run.Adopt && originOf(d.res) != OriginAdopted {
 				continue
 			}
 			s.claim(host, d, run.Now)
+			s.dropDirectoryClaim(host, d, hr)
 		}
 		if run.Complete && !hr.unsafe {
 			for _, a := range hr.absent {
@@ -447,6 +457,7 @@ type claim struct {
 	connection string
 	delegated  bool
 	key, task  string
+	module     string
 	res        types.ManagedResource
 }
 
@@ -456,6 +467,8 @@ type hostRun struct {
 	absent   []types.ManagedResource
 	executed map[string]bool
 	declared map[string]map[string]bool
+	// undone: resources a rollback of this run put back
+	undone map[string]bool
 	// unsafe: a task failed or was rolled back; claims are only added
 	unsafe bool
 }
@@ -463,6 +476,11 @@ type hostRun struct {
 func (hr *hostRun) add(t types.TaskResult) {
 	if (t.Failed && !t.Ignored) || t.RolledBack {
 		hr.unsafe = true
+		if t.RolledBack {
+			for _, res := range t.Resources {
+				hr.undone[recordKey("", res.Type, res.ID)] = true
+			}
+		}
 		return
 	}
 	if t.TaskKey == "" || t.Skipped || t.Failed || t.ModuleFailed {
@@ -481,9 +499,12 @@ func (hr *hostRun) add(t types.TaskResult) {
 			hr.absent = append(hr.absent, res)
 			continue
 		}
+		if hr.undone[recordKey("", res.Type, res.ID)] {
+			res.Before = nil // it was seen between a change and its rollback
+		}
 		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
 		hr.claimed[recordKey("", res.Type, res.ID)] = true
-		hr.claims = append(hr.claims, claim{connection: connection, user: user, port: port, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
+		hr.claims = append(hr.claims, claim{connection: connection, user: user, port: port, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, module: types.ShortModuleName(t.Module), res: res})
 	}
 }
 
@@ -508,6 +529,25 @@ func (s *State) claim(host string, c claim, now time.Time) {
 	r.TaskName = c.task
 	r.LastApplied = now
 	r.PreventDestroy = c.res.PreventDestroy
+}
+
+// dropDirectoryClaim forgets the directory that older versions recorded for a
+// copy into it, when the task now claims the file there: the directory stays
+// as it is
+func (s *State) dropDirectoryClaim(host string, c claim, hr *hostRun) {
+	if c.module != "copy" && c.module != "template" {
+		return
+	}
+	dir := filepath.Dir(c.res.ID)
+	for _, id := range []string{dir, dir + "/"} {
+		r := s.Find(host, "file", id)
+		if r == nil || hr.claimed[recordKey("", "file", id)] || !slices.Contains(r.Tasks, c.key) {
+			continue
+		}
+		if r.Tasks = slices.DeleteFunc(r.Tasks, func(key string) bool { return key == c.key }); len(r.Tasks) == 0 {
+			s.Remove(host, "file", id)
+		}
+	}
 }
 
 // originOf tells from the capture whether the task found the resource
