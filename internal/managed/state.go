@@ -332,7 +332,7 @@ func (s *State) Update(run Run) []*Record {
 	hosts := map[string]*hostRun{}
 	hostRunFor := func(host string) *hostRun {
 		if hosts[host] == nil {
-			hosts[host] = &hostRun{executed: map[string]bool{}, declared: map[string]map[string]bool{}, claimed: map[string]bool{}}
+			hosts[host] = &hostRun{executed: map[string]bool{}, declared: map[string]map[string]bool{}, claimed: map[string]bool{}, undone: map[string]bool{}}
 		}
 		return hosts[host]
 	}
@@ -348,7 +348,19 @@ func (s *State) Update(run Run) []*Record {
 		}
 	}
 	for host, hr := range hosts {
+		protected := map[string]bool{}
 		for _, d := range hr.claims {
+			if d.res.PreventDestroy {
+				protected[recordKey("", d.res.Type, d.res.ID)] = true
+			}
+		}
+		for _, d := range hr.claims {
+			key := recordKey("", d.res.Type, d.res.ID)
+			// one of the tasks that claim it is enough
+			d.res.PreventDestroy = protected[key]
+			if hr.undone[key] {
+				d.res.Before = nil // it was seen between a change and its rollback
+			}
 			if run.Adopt && originOf(d.res) != OriginAdopted {
 				continue
 			}
@@ -456,6 +468,8 @@ type hostRun struct {
 	absent   []types.ManagedResource
 	executed map[string]bool
 	declared map[string]map[string]bool
+	// undone: resources a rollback of this run put back
+	undone map[string]bool
 	// unsafe: a task failed or was rolled back; claims are only added
 	unsafe bool
 }
@@ -463,6 +477,11 @@ type hostRun struct {
 func (hr *hostRun) add(t types.TaskResult) {
 	if (t.Failed && !t.Ignored) || t.RolledBack {
 		hr.unsafe = true
+		if t.RolledBack {
+			for _, res := range t.Resources {
+				hr.undone[recordKey("", res.Type, res.ID)] = true
+			}
+		}
 		return
 	}
 	if t.TaskKey == "" || t.Skipped || t.Failed || t.ModuleFailed {

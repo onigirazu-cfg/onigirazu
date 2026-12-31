@@ -49,7 +49,7 @@ func declaredResources(module string, args map[string]interface{}, before map[st
 	}
 	// lineinfile/blockinfile state: absent removes a line, the file stays
 	absent := module == "file" && state == "absent"
-	return []types.ManagedResource{{Type: "file", ID: path, Absent: absent, Before: before}}
+	return []types.ManagedResource{{Type: "file", ID: path, Absent: absent, Before: before, Tree: sourceTree(module, args)}}
 }
 
 // packageBefore narrows a package capture to one name
