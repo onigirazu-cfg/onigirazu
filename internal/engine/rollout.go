@@ -161,6 +161,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		result.EndTime = time.Now()
 		result.Duration = result.EndTime.Sub(result.StartTime)
 	}
+	defer func() { e.rolloutPlays = append(e.rolloutPlays, result) }()
 	start := 0
 	for i, size := range batches {
 		batch := hosts[start : start+size]
@@ -271,7 +272,6 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		}
 	}
 	finish()
-	e.rolloutPlays = append(e.rolloutPlays, result)
 	return result, nil
 }
 
@@ -316,6 +316,15 @@ func changesOf(r *types.PlayResult) []types.TaskResult {
 	return out
 }
 
+// settle waits for the background tasks of a play, for a rollback
+func settle(play *types.PlayResult) {
+	for hi := range play.Hosts {
+		for ti := range play.Hosts[hi].Tasks {
+			play.Hosts[hi].Tasks[ti].Settle()
+		}
+	}
+}
+
 // rollbackBatch undoes the changes, marks them rolled back in the result,
 // and checks the batch's health again
 func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, health *batchHealth,
@@ -324,6 +333,18 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, h
 		report.RollbackErrors = []string{"no rollback available in this run"}
 		return
 	}
+	// a background task must end before its change can be undone
+	plays := []*types.PlayResult{result}
+	if e.safe.Scope == "run" {
+		plays = append(slices.Clone(e.rolloutPlays), result)
+	}
+	for _, p := range plays {
+		settle(p)
+	}
+	for i := range undo {
+		undo[i].Settle()
+	}
+	undo = slices.DeleteFunc(undo, func(t types.TaskResult) bool { return !t.ChangedHost() })
 	e.logger.Warn("Rolling back %d change(s)", len(undo))
 	// a new context: a canceled run still puts the batch back
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
@@ -333,11 +354,7 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, h
 	report.Undone = rep.Undone
 	report.Irreversible = rep.Irreversible
 	report.RollbackErrors = rep.Failed
-	if e.safe.Scope == "run" {
-		e.markRolledBack(undo, rep.NotUndone, append(slices.Clone(e.rolloutPlays), result)...)
-	} else {
-		e.markRolledBack(undo, rep.NotUndone, result)
-	}
+	e.markRolledBack(undo, rep.NotUndone, plays...)
 	if len(rep.Irreversible) > 0 {
 		e.logger.Warn("Kept (no previous state): %s", strings.Join(rep.Irreversible, "; "))
 	}
