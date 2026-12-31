@@ -21,6 +21,7 @@ type RestoreReport struct {
 // snapshot would hold. Unchanged results are skipped.
 func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.TaskResult) RestoreReport {
 	var report RestoreReport
+	failed := map[[3]string][]int{} // resource -> its results in NotUndone
 	for i, t := range slices.Backward(results) {
 		if !t.ChangedHost() {
 			continue
@@ -34,9 +35,14 @@ func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.
 		if err := re.executeRollbackOperation(ctx, &res, t.Target); err != nil {
 			report.Failed = append(report.Failed, fmt.Sprintf("%s: %s: %v", res.Host, res.Identifier, err))
 			report.NotUndone = append(report.NotUndone, i)
+			k := [3]string{res.Host, res.Type, res.Identifier}
+			failed[k] = append(failed[k], i)
 			continue
 		}
 		report.Undone++
+		// an older state is back: a second try must not bring a newer one
+		newer := failed[[3]string{res.Host, res.Type, res.Identifier}]
+		report.NotUndone = slices.DeleteFunc(report.NotUndone, func(n int) bool { return slices.Contains(newer, n) })
 	}
 	slices.Reverse(report.Irreversible) // list kept changes in play order
 	return report

@@ -63,6 +63,10 @@ func TestChangesAndMarkRolledBack(t *testing.T) {
 	assert.True(t, r.Hosts[0].Tasks[0].RolledBack)
 	assert.False(t, r.Hosts[0].Tasks[3].RolledBack)
 	r.Hosts[0].Tasks[0].RolledBack = false
+	settled := changes[0]
+	settled.Checked = true // a background task that changed nothing
+	e.markRolledBack([]types.TaskResult{settled}, nil, r)
+	assert.False(t, r.Hosts[0].Tasks[0].RolledBack)
 	e.markRolledBack(changes, []int{0}, &types.PlayResult{}, r) // the first could not be put back
 	assert.False(t, r.Hosts[0].Tasks[0].RolledBack)
 	assert.True(t, r.Hosts[0].Tasks[3].RolledBack)

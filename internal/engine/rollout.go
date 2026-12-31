@@ -391,7 +391,7 @@ func (e *ExecutionEngine) markRolledBack(undo []types.TaskResult, failed []int, 
 	undone := map[key][]bool{}
 	for i, t := range undo {
 		k := key{t.Host, t.TaskName}
-		undone[k] = append(undone[k], !slices.Contains(failed, i))
+		undone[k] = append(undone[k], t.ChangedHost() && !slices.Contains(failed, i))
 	}
 	for _, result := range results {
 		for hi := range result.Hosts {
