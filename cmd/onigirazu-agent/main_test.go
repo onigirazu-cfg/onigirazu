@@ -75,7 +75,10 @@ func TestCommands(t *testing.T) {
 
 func TestProbe(t *testing.T) {
 	c := start(t)
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	p := filepath.Join(dir, "f")
 	if err := os.WriteFile(p, []byte("v1\n"), 0o640); err != nil {
 		t.Fatal(err)
@@ -87,13 +90,37 @@ func TestProbe(t *testing.T) {
 		t.Errorf("P: %q", o)
 	}
 	o, _, _ = c.do(t, "P", "2 "+p)
-	if f := strings.Fields(o); len(f) != 6 || len(f[5]) != 64 {
+	if f := strings.Fields(strings.SplitN(o, "\n", 2)[0]); len(f) != 6 || len(f[5]) != 64 {
 		t.Errorf("P over the limit: %q", o)
 	}
 	o, _, _ = c.do(t, "Q", "100\n"+p+"\n"+filepath.Join(dir, "none")+"\n"+dir)
 	r := strings.Split(o, "\x1e\n")
-	if len(r) != 4 || !strings.HasPrefix(r[0], "file 640 ") || r[1] != "absent\n" || !strings.HasPrefix(r[2], "directory ") || r[3] != "" {
+	if len(r) != 4 || !strings.HasPrefix(r[0], "file 640 ") || r[1] != "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(dir))+"\n" || !strings.HasPrefix(r[2], "directory ") || r[3] != "" {
 		t.Errorf("Q: %q", o)
+	}
+
+	link := dir + "/current"
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"/missing", dir+"/broken"); err != nil {
+		t.Fatal(err)
+	}
+	for name, parent := range map[string]string{
+		link + "///": "", link + "/.//": "", link + "/../": "", dir + "/broken/f": "",
+		link + "/../f": filepath.Dir(dir), dir + "/none": dir,
+		link + "/f": dir, link + "/none": dir, link + "/x/y/f": dir + "/x/y",
+		link: dir, p: dir, link + "/current": dir, link + "/current/.": "",
+	} {
+		out, _, rc := c.do(t, "P", "100 "+name)
+		_, line, _ := strings.Cut(out, "\nR:")
+		want := ""
+		if parent != "" {
+			want = base64.StdEncoding.EncodeToString([]byte(parent)) + "\n"
+		}
+		if rc != 0 || line != want {
+			t.Errorf("%s: %q, want parent %q", name, out, parent)
+		}
 	}
 }
 

@@ -214,6 +214,59 @@ func (n *names) group(id uint32) string {
 // "C:" line of the content up to limit bytes, else its sha256, "-" for
 // what is not a file
 func probe(ids *names, limit int, path string) ([]byte, error) {
+	record, err := probeEntry(ids, limit, path)
+	if err != nil || os.PathSeparator != '/' || !filepath.IsAbs(path) {
+		return record, err
+	}
+	// Split before cleaning: the host follows links before "..".
+	target := strings.TrimRight(path, "/")
+	parent, name := filepath.Split(target)
+	if name == "" || name == "." || name == ".." {
+		return record, nil
+	}
+	if target != path {
+		if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return record, nil
+		}
+	}
+	if real := realParent(parent); real != "" {
+		record = append(record, "R:"+base64.StdEncoding.EncodeToString([]byte(real))+"\n"...)
+	}
+	return record, nil
+}
+
+// Resolve the existing part only. A dangling link is not a missing directory.
+func realParent(dir string) string {
+	suffix := ""
+	for {
+		dir = strings.TrimRight(dir, "/")
+		if dir == "" {
+			return filepath.Join("/", suffix)
+		}
+		st, err := os.Stat(dir)
+		if err == nil {
+			real, err := filepath.EvalSymlinks(dir)
+			if err != nil || !st.IsDir() {
+				return ""
+			}
+			return filepath.Join(real, suffix)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		var name string
+		dir, name = filepath.Split(dir)
+		if name == ".." {
+			return ""
+		}
+		suffix = filepath.Join(name, suffix)
+	}
+}
+
+func probeEntry(ids *names, limit int, path string) ([]byte, error) {
 	st, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return []byte("absent\n"), nil

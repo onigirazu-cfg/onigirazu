@@ -3,10 +3,14 @@ package rollback
 import (
 	"context"
 	"fmt"
+	"path"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/executor"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -104,6 +108,10 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 		re.logger.Info("Rolling back: %s on %s", resource.Identifier, resource.Host)
 
 		if err := re.executeRollbackOperation(ctx, &resource, nil); err != nil {
+			if kept, ok := err.(*KeptError); ok {
+				re.logger.Warn("Skipping %s: %s", resource.Identifier, kept.Reason)
+				continue
+			}
 			re.logger.Error("Failed to rollback resource %s: %v", resource.Identifier, err)
 			result.ResourcesFailed++
 			result.FailedResources = append(result.FailedResources,
@@ -129,6 +137,23 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 
 	return result, nil
 }
+
+// A failed lookup can mean a missing child or an unsearchable ancestor.
+// Only report absence when the nearest existing directory is searchable.
+const checkParent = `
+d=$1
+if physical=$(cd -P "$d" 2>/dev/null && pwd -P); then
+  if [ "$physical" = "$d" ]; then echo same; else echo moved; fi
+  exit 0
+fi
+while [ ! -e "$d" ]; do
+  [ "$d" != / ] && [ ! -L "$d" ] || exit 1
+  d=${d%/*}
+  d=${d:-/}
+done
+[ "$d" != "$1" ] && [ -d "$d" ] && [ -x "$d" ] || exit 1
+echo gone
+`
 
 // executeRollbackOperation executes a single rollback operation
 func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resource *ResourceSnapshot, target *types.Host) error {
@@ -169,6 +194,33 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		return fmt.Errorf("invalid rollback arguments: %w", err)
 	}
 
+	real, _ := resource.State["real_path"].(string)
+	if real != "" && resource.Type == "file" && !winrm.IsWindows(host) {
+		parent := path.Dir(real)
+		// The executor inherits the task's become settings from host.
+		exec, err := executor.NewCommandExecutorContext(ctx, host)
+		if err != nil {
+			return err
+		}
+		out, err := exec.ExecuteContext(ctx, "sh", "-c", checkParent, "sh", parent)
+		_ = exec.Close()
+		if err != nil {
+			return fmt.Errorf("checking original parent: %w", err)
+		}
+		switch strings.TrimSpace(out) {
+		case "gone":
+			if args["state"] == "absent" {
+				return nil
+			}
+			return &KeptError{Reason: "original parent directory is gone, nothing to restore", Irreversible: true}
+		case "moved":
+			return &KeptError{Reason: parent + " leads to another directory now, left alone", Irreversible: true}
+		case "same":
+		default:
+			return fmt.Errorf("could not check original parent directory")
+		}
+	}
+
 	// Execute the rollback operation
 	taskResult, err := module.Execute(ctx, host, args)
 	if err != nil {
@@ -179,6 +231,9 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		return fmt.Errorf("rollback operation failed: %s", taskResult.Error)
 	}
 	if kept, _ := taskResult.Output["kept"].(string); kept != "" {
+		if real != "" {
+			kept = strings.ReplaceAll(kept, real, resource.Identifier)
+		}
 		return &KeptError{Reason: kept}
 	}
 
@@ -187,7 +242,10 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 
 // KeptError: the operation left the resource as it was on purpose (a
 // directory that is not empty)
-type KeptError struct{ Reason string }
+type KeptError struct {
+	Reason       string
+	Irreversible bool // the original parent disappeared or changed
+}
 
 func (e *KeptError) Error() string { return "left in place: " + e.Reason }
 

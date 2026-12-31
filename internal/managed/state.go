@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -406,14 +407,24 @@ func (s *State) Update(run Run) []*Record {
 	if len(orphans) == 0 {
 		return nil
 	}
+	files := map[[2]string]*Record{}
 	owners := map[string]bool{} // value is true if any owner ever delegated
 	for _, r := range s.Resources {
 		if len(r.Tasks) > 0 {
 			key := recordKey("", r.Type, r.ID)
 			owners[key] = owners[key] || r.HadDelegation
+			if r.Type == "file" {
+				files[r.fileKey()] = r
+			}
 		}
 	}
 	return slices.DeleteFunc(orphans, func(r *Record) bool {
+		if r.Type == "file" {
+			if owner := files[r.fileKey()]; owner != nil {
+				run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: file %s on %s, %s is the same file (%s)", r.ID, r.Host, owner.ID, owner.Tasks[0]))
+				return true
+			}
+		}
 		delegated, owned := owners[recordKey("", r.Type, r.ID)]
 		if owned && (delegated || r.HadDelegation) {
 			run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, another host still claims this shared resource", r.Type, r.ID, r.Host))
@@ -519,6 +530,20 @@ func (s *State) claim(host string, c claim, now time.Time) {
 		}
 	} else if r.Origin == OriginUnknown && c.res.Before != nil {
 		r.Origin, r.Before = originOf(c.res), c.res.Before
+	} else if r.Type == "file" && c.res.Before != nil {
+		old, _ := r.Before["real_path"].(string)
+		real, _ := c.res.Before["real_path"].(string)
+		switch {
+		case old == "" && real != "":
+			// Keep the first capture without changing the task result.
+			before := make(map[string]interface{}, len(r.Before)+1)
+			maps.Copy(before, r.Before)
+			r.Before = before
+			r.Before["real_path"] = real
+		case old != "" && real != "" && old != real:
+			// The link moved. Leave the old file alone.
+			r.Origin, r.Before, r.FirstApplied = originOf(c.res), c.res.Before, now
+		}
 	}
 	if !slices.Contains(r.Tasks, c.key) {
 		r.Tasks = append(r.Tasks, c.key)

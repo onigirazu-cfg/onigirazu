@@ -3,6 +3,7 @@ package managed
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -209,4 +210,58 @@ func TestOrphanConnection(t *testing.T) {
 	require.Len(t, orphans, 1)
 	require.Equal(t, "local", UndoResult(orphans[0]).Connection)
 	require.Equal(t, ActionForget, orphans[0].Action())
+}
+
+func TestClaimRealPath(t *testing.T) {
+	s := &State{}
+	const id = "/current/f"
+	first, next := time.Unix(1, 0), time.Unix(2, 0)
+	old := fileRes(id, "absent")
+	s.claim("h", claim{res: old}, first)
+	r := s.Find("h", "file", id)
+	add := func(real, kind string) {
+		res := fileRes(id, kind)
+		if real != "" {
+			res.Before["real_path"] = real
+		}
+		s.claim("h", claim{res: res}, next)
+	}
+	add("/a/f", "file")
+	assert.NotContains(t, old.Before, "real_path")
+	assert.Equal(t, "/a/f", r.Before["real_path"])
+	assert.Equal(t, OriginCreated, r.Origin)
+	assert.Equal(t, first, r.FirstApplied)
+	s.claim("h", claim{res: types.ManagedResource{Type: "file", ID: id}}, next)
+	assert.Equal(t, "/a/f", r.Before["real_path"])
+	add("/b/f", "file")
+	add("/b/f", "absent")
+	assert.Equal(t, OriginAdopted, r.Origin)
+	assert.Equal(t, "/b/f", r.Before["real_path"])
+	assert.Equal(t, next, r.FirstApplied)
+	add("", "absent")
+	assert.Equal(t, OriginAdopted, r.Origin)
+	assert.Equal(t, "/b/f", r.Before["real_path"])
+	assert.Equal(t, next, r.FirstApplied)
+}
+
+func TestOrphanFileAlias(t *testing.T) {
+	for _, kind := range []string{"file", "absent"} {
+		st := &State{}
+		alias := fileRes("/current/f", kind)
+		alias.Before["real_path"] = "/a/f"
+		direct := fileRes("/a/f", "file")
+		st.Update(run(true, []string{"old", "live"}, nil, task("old", alias), task("live", direct)))
+		next := run(true, []string{"live"}, nil)
+		assert.Empty(t, st.Update(next))
+		assert.Contains(t, next.Result.Kept, "kept: file /current/f on h, /a/f is the same file (live)")
+		require.Len(t, st.Resources, 2)
+		assert.Empty(t, st.Find("h", "file", alias.ID).Tasks)
+		require.Len(t, st.Update(run(true, nil, nil)), 2)
+	}
+	st := &State{}
+	alias := fileRes("/current/f", "file")
+	alias.Before["real_path"] = "/a/f"
+	st.claim("other", claim{key: "live", res: alias}, time.Now())
+	st.Update(run(true, []string{"old"}, nil, task("old", fileRes("/a/f", "absent"))))
+	require.Len(t, st.Update(run(true, nil, nil)), 1)
 }
