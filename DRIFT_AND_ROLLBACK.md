@@ -130,6 +130,9 @@ of what it changed and how it was before:
 | service, systemd | running and enabled state | restores both |
 | user, group | whether the account existed | deletes an account the run created (a home directory stays) |
 
+Rollback restores a removed or replaced symbolic link if the snapshot saved its target.
+It leaves real directories in place and cannot undo changes made through a link.
+
 Not reversible, and listed as such: upgrades of installed packages, changes to
 existing accounts, binary or larger files, other modules.
 
