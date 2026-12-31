@@ -314,6 +314,8 @@ func TestPythonServerProbeMany(t *testing.T) {
 	assert.Contains(t, string(o), "\nL:"+base64.StdEncoding.EncodeToString([]byte(target))+"\nR:")
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
+	cwd, err = filepath.EvalSymlinks(cwd)
+	require.NoError(t, err)
 	for name, parent := range map[string]string{
 		"none": cwd, "new/f": cwd + "/new", ".": "",
 		link: home, link + "///": "", link + "/.//": "", link + "/../": "", home + "/broken/f": "",

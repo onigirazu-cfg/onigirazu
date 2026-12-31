@@ -116,6 +116,9 @@ func TestProbe(t *testing.T) {
 		t.Errorf("link probe: %q", out)
 	}
 	cwd, err := os.Getwd()
+	if err == nil {
+		cwd, err = filepath.EvalSymlinks(cwd)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
