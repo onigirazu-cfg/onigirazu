@@ -346,9 +346,6 @@ func writeFile(request []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), mode); err != nil {
-		return err
-	}
 	if uid != -1 || gid != -1 {
 		err := chownFile(tmp.Name(), uid, gid)
 		if errors.Is(err, fs.ErrPermission) {
@@ -368,11 +365,11 @@ func writeFile(request []byte) error {
 		if err != nil {
 			return err
 		}
-		if mode&(fs.ModeSetuid|fs.ModeSetgid) != 0 { // chown clears them
-			if err := os.Chmod(tmp.Name(), mode); err != nil {
-				return err
-			}
-		}
+	}
+	// last: chown clears setuid and setgid, and until it the file may have the
+	// group of a setgid directory
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
 		return err

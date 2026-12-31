@@ -227,17 +227,13 @@ func (m *TemplateModule) executeLocal(ctx context.Context, host types.Host, args
 
 	// os.WriteFile keeps the mode of an existing file, so an explicit mode is enforced here
 	if _, modeSet := args["mode"]; modeSet {
-		info, err := os.Stat(dest)
-		if err == nil && info.Mode().Perm() != fileMode.Perm() && inCheckMode(args) {
-			changed = true
-		} else if err == nil && info.Mode().Perm() != fileMode.Perm() {
-			if err := os.Chmod(dest, fileMode); err != nil {
-				result.Error = fmt.Sprintf("failed to set mode: %v", err)
-				result.Duration = time.Since(startTime)
-				return result, fmt.Errorf("%s", result.Error)
-			}
-			changed = true
+		modeChanged, err := chmodLocal(dest, fileMode, inCheckMode(args))
+		if err != nil && !inCheckMode(args) {
+			result.Error = fmt.Sprintf("failed to set mode: %v", err)
+			result.Duration = time.Since(startTime)
+			return result, fmt.Errorf("%s", result.Error)
 		}
+		changed = changed || modeChanged
 	}
 
 	ownershipChanged, err := ensureOwnership(ctx, host, args, dest, owner, group)

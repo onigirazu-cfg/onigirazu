@@ -114,8 +114,7 @@ func (m *AssembleModule) Execute(ctx context.Context, host types.Host, args map[
 		return fail("assemble: " + err.Error())
 	}
 	if exists && string(current) == string(assembled) {
-		result.Duration = time.Since(start)
-		return result, nil
+		return applyFileArgs(ctx, host, args, dest, result, start)
 	}
 	result.Changed = true
 	if inCheckMode(args) {
@@ -136,12 +135,6 @@ func (m *AssembleModule) Execute(ctx context.Context, host types.Host, args map[
 	if err := writeHostFile(ctx, host, args, dest, assembled, mode); err != nil {
 		return fail(err.Error())
 	}
-	if owner, group := getStringArg(args, "owner", ""), getStringArg(args, "group", ""); owner != "" || group != "" {
-		if _, err := runOnHost(ctx, host, args, "chown", strings.Trim(owner+":"+group, ":"), dest); err != nil {
-			return fail("assemble: chown: " + err.Error())
-		}
-	}
 	result.Output["dest"] = dest
-	result.Duration = time.Since(start)
-	return result, nil
+	return applyFileArgs(ctx, host, args, dest, result, start)
 }
