@@ -3787,7 +3787,7 @@ func TestServeTypedVars(t *testing.T) {
         - {name: reboot, type: bool, default: false}
         - {name: wave, type: choice, choices: [blue, green]}
         - {name: tag, pattern: '[a-z]+', required: true}
-        - {name: pin, secret: true, pattern: '[0-9]+', default: '1234'}
+        - {name: pin, secret: true, pattern: '[0-9]+', default: '70918273645546372819'}
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
@@ -3834,7 +3834,7 @@ func TestServeTypedVars(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := view[0].Adhoc
-	if len(a.ExtraVars) != 7 || !slices.Equal(a.SecretVars, []string{"old_secret", "pin"}) || len(a.Vars) != 7 || a.Vars[6].Default != nil || strings.Contains(w.Body.String(), "1234") {
+	if len(a.ExtraVars) != 7 || !slices.Equal(a.SecretVars, []string{"old_secret", "pin"}) || len(a.Vars) != 7 || a.Vars[6].Default != nil || strings.Contains(w.Body.String(), "70918273645546372819") {
 		t.Fatalf("jobs metadata: %s", w.Body.String())
 	}
 	w = httptest.NewRecorder()
@@ -3843,7 +3843,7 @@ func TestServeTypedVars(t *testing.T) {
 		t.Fatalf("default launch: %d %s", w.Code, w.Body.String())
 	}
 	run := s.results["patch"][0]
-	if run.Params.ExtraVars["count"] != "2" || run.Params.ExtraVars["reboot"] != "false" || run.Params.ExtraVars["pin"] != "***" || s.secrets[run.ID]["pin"] != "1234" {
+	if run.Params.ExtraVars["count"] != "2" || run.Params.ExtraVars["reboot"] != "false" || run.Params.ExtraVars["pin"] != "***" || s.secrets[run.ID]["pin"] != "70918273645546372819" {
 		t.Fatalf("defaults: %+v", run.Params)
 	}
 	// Defaults also apply when the entire request body is absent.

@@ -69,7 +69,8 @@ func shellProbe(ctx context.Context, host types.Host, args map[string]interface{
 // shell tools
 var shellProbeFunc = `probe() {
   probe_entry "$1" || return 1
-  case "$1" in /*) ;; *) return 0 ;; esac
+  # a later run may start in another directory
+  case "$1" in /*) ;; *) d=$(pwd -P) || return 0; set -- "$d/$1" ;; esac
   target=$1
   while [ "${target%/}" != "$target" ]; do target=${target%/}; done
   case "${target##*/}" in ''|.|..) return 0 ;; esac

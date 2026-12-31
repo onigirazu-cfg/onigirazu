@@ -35,9 +35,15 @@ def read(path):
 def probe(request):
     limit, _, path = request.partition(b" ")
     record = probe_entry(limit, path)
+    if not path.startswith(b"/"):
+        # a later run may start in another directory
+        try:
+            path = os.getcwdb() + b"/" + path
+        except OSError:
+            return record
     target = path.rstrip(b"/")
     parent, name = os.path.split(target)
-    if not path.startswith(b"/") or name in (b"", b".", b".."):
+    if name in (b"", b".", b".."):
         return record
     if target != path and os.path.islink(target):
         return record

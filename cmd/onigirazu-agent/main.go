@@ -215,8 +215,16 @@ func (n *names) group(id uint32) string {
 // what is not a file
 func probe(ids *names, limit int, path string) ([]byte, error) {
 	record, err := probeEntry(ids, limit, path)
-	if err != nil || os.PathSeparator != '/' || !filepath.IsAbs(path) {
+	if err != nil || os.PathSeparator != '/' {
 		return record, err
+	}
+	if !filepath.IsAbs(path) {
+		// a later run may start in another directory
+		dir, err := os.Getwd()
+		if err != nil {
+			return record, nil
+		}
+		path = dir + "/" + path
 	}
 	// Split before cleaning: the host follows links before "..".
 	target := strings.TrimRight(path, "/")

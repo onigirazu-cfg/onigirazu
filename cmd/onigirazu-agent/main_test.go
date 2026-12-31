@@ -115,7 +115,12 @@ func TestProbe(t *testing.T) {
 	if rc != 0 || !strings.Contains(out, "\nL:"+base64.StdEncoding.EncodeToString([]byte(target))+"\nR:") {
 		t.Errorf("link probe: %q", out)
 	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, parent := range map[string]string{
+		"none": cwd, "new/f": cwd + "/new", ".": "",
 		link + "///": "", link + "/.//": "", link + "/../": "", dir + "/broken/f": "",
 		link + "/../f": filepath.Dir(dir), dir + "/none": dir,
 		link + "/f": dir, link + "/none": dir, link + "/x/y/f": dir + "/x/y",
