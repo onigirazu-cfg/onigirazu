@@ -71,17 +71,17 @@ func (m *CopyModule) Execute(ctx context.Context, host types.Host, args map[stri
 	mode := getStringArg(args, "mode", "")
 	owner := getStringArg(args, "owner", "")
 	group := getStringArg(args, "group", "")
-	content, _ := contentArg(args)
+	content, hasContent := contentArg(args) // empty content makes an empty file
 
 	// Ansible's directory forms: content cannot go to a directory; a source
 	// directory is copied file by file (its contents with a trailing /); a file
 	// copied to "dir/" or to an existing directory keeps its name in there
-	if content != "" && strings.HasSuffix(dest, "/") {
+	if hasContent && strings.HasSuffix(dest, "/") {
 		result.Failed = true
 		result.Error = "can not use content with a dir as dest"
 		return result, fmt.Errorf("%s", result.Error)
 	}
-	if src != "" && content == "" && !remoteSrc {
+	if src != "" && !hasContent && !remoteSrc {
 		if st, err := os.Stat(src); err == nil && st.IsDir() {
 			return m.copyTree(ctx, host, args, src, dest, result)
 		}
@@ -100,7 +100,7 @@ func (m *CopyModule) Execute(ctx context.Context, host types.Host, args map[stri
 	var sourceData []byte
 	var err error
 
-	if content != "" {
+	if hasContent {
 		// Use provided content
 		sourceData = []byte(content)
 		result.Output["source"] = "content"

@@ -95,8 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A task with setuid or setgid sets the owner before these bits. When the owner could not be set, the file stayed setuid for the login, often root.
 - `file` on a link to a file with the right mode no longer reports a change on every run.
 - A rollback puts a symbolic link back that a task moved, removed or replaced. It was only listed as kept, so after a failed deployment `/srv/current` still pointed to the new release. A directory that is in the place of the link by then is left alone.
+- `copy` with `content: ""` makes an empty file, as in Ansible. It failed with "either 'src' or 'content' must be specified", and so did every rollback of a file that had been empty.
 - `file` with `state: absent` removes a symbolic link that leads nowhere. It reported that there was nothing to remove.
-- A rollback of a file that a task had replaced with a symbolic link wrote the old content through the link into another file on a local host. The link goes first now. The same holds for a directory.
+- A rollback of a file that a task had replaced with a symbolic link wrote the old content through the link into another file on a local host. The link goes first now, and stays when the file cannot be put back. A link in the place of a directory is left alone and reported.
 - **Check paths that go through a symbolic link that moves, such as `/srv/current/app.conf`:** cleanup and rollback act on the file that was changed. When `current` pointed to another release by then, they removed or overwrote the file with this name there, even when onigirazu had never written it. The file in the old release is removed or put back now, and a file written after the link moved has its own record.
 - `assemble` sets `mode`, `owner` and `group` also when the content is already right. A `mode` that is not octal is an error, it was replaced by `0644`.
 - `copy` to a new file on a local host sets the exact `mode`. The umask of the login took bits away, so `0664` became `0644`.

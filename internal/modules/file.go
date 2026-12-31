@@ -236,7 +236,9 @@ ln -s -- "$src" "$tmp" || exit 1
 trap 'rm -f "$tmp"' EXIT
 mv -fT "$tmp" "$p" 2>/dev/null || mv -fh "$tmp" "$p" 2>/dev/null ||
   { [ -L "$p" ] && rm -f "$p" && ln -s -- "$src" "$p"; } ||
-  { [ ! -d "$p" ] && mv -f "$tmp" "$p"; }
+  { [ ! -d "$p" ] && mv -f "$tmp" "$p"; } || exit 1
+# a directory made in the meantime took the new link in
+[ -L "$p" ] || { rm -f "$p/${tmp##*/}"; exit 1; }
 `
 
 // applyRecursive sets owner, group and mode on everything below a directory

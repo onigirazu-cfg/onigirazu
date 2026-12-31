@@ -1159,3 +1159,17 @@ func TestFileAbsentRemovesDanglingLink(t *testing.T) {
 		t.Fatal("the link is still there")
 	}
 }
+
+func TestCopyEmptyContentMakesAnEmptyFile(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "f")
+	args := map[string]interface{}{"dest": name, "content": ""}
+	for _, changed := range []bool{true, false} {
+		res, err := NewCopyModule().Execute(context.Background(), types.Host{Address: "localhost"}, args)
+		if err != nil || !res.Success || res.Changed != changed {
+			t.Fatalf("want changed %v: %+v %v", changed, res, err)
+		}
+	}
+	if st, err := os.Stat(name); err != nil || st.Size() != 0 {
+		t.Fatal(st, err)
+	}
+}

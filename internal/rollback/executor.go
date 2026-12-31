@@ -2,6 +2,8 @@ package rollback
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -144,10 +146,7 @@ const checkParent = `
 d=$1
 if physical=$(cd -P "$d" 2>/dev/null && pwd -P); then
   if [ "$physical" != "$d" ]; then echo moved; exit 0; fi
-  # $2: a file or directory comes back where a link is by now. Writing
-  # through the link would change what it leads to.
-  if [ -n "$2" ] && [ -L "$2" ]; then rm -f "$2" || exit 1; fi
-  echo same
+  if [ -L "$2" ]; then echo link; else echo same; fi
   exit 0
 fi
 while [ ! -e "$d" ]; do
@@ -160,7 +159,7 @@ echo gone
 `
 
 // executeRollbackOperation executes a single rollback operation
-func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resource *ResourceSnapshot, target *types.Host) error {
+func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resource *ResourceSnapshot, target *types.Host) (retErr error) {
 	// Get the module
 	module, err := re.moduleRegistry.Get(resource.RollbackOp.Module)
 	if err != nil {
@@ -201,17 +200,14 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 	real, _ := resource.State["real_path"].(string)
 	if real != "" && resource.Type == "file" && !winrm.IsWindows(host) {
 		parent := path.Dir(real)
+		kind, _ := resource.State["kind"].(string)
 		// The executor inherits the task's become settings from host.
 		exec, err := executor.NewCommandExecutorContext(ctx, host)
 		if err != nil {
 			return err
 		}
-		unlink := ""
-		if kind, _ := resource.State["kind"].(string); kind == "file" || kind == "directory" {
-			unlink = real
-		}
-		out, err := exec.ExecuteContext(ctx, "sh", "-c", checkParent, "sh", parent, unlink)
-		_ = exec.Close()
+		out, err := exec.ExecuteContext(ctx, "sh", "-c", checkParent, "sh", parent, real)
+		defer func() { _ = exec.Close() }()
 		if err != nil {
 			return fmt.Errorf("checking original parent: %w", err)
 		}
@@ -224,6 +220,30 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		case "moved":
 			return &KeptError{Reason: parent + " leads to another directory now, left alone", Irreversible: true}
 		case "same":
+		case "link":
+			switch kind {
+			case "directory":
+				return &KeptError{Reason: resource.Identifier + " is a link now, left alone", Irreversible: true}
+			case "file":
+				// Writing through the link would change what it leads to. It
+				// waits beside the file and returns when the restore fails.
+				aside := path.Join(parent, ".onigirazu-"+rand.Text())
+				if _, err := exec.ExecuteContext(ctx, "mv", "-f", real, aside); err != nil {
+					return fmt.Errorf("moving the link %s away: %w", resource.Identifier, err)
+				}
+				defer func() {
+					cmd := `rm -f "$1"`
+					if retErr != nil {
+						cmd = `rm -f "$2" && mv -f "$1" "$2"`
+					}
+					// also after a canceled run: the link must not stay away
+					end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					if _, err := exec.ExecuteContext(end, "sh", "-c", cmd, "sh", aside, real); err != nil {
+						retErr = errors.Join(retErr, fmt.Errorf("link left as %s: %w", aside, err))
+					}
+				}()
+			}
 		default:
 			return fmt.Errorf("could not check original parent directory")
 		}
