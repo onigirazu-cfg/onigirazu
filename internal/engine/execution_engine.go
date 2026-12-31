@@ -651,9 +651,11 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 		e.logger.Info("Waited for %d background (poll: 0) task(s)", n)
 	}
 
-	if ctx.Err() == nil {
-		for i := range result.Plays {
-			settle(&result.Plays[i])
+	for i := range result.Plays {
+		for _, h := range result.Plays[i].Hosts {
+			for ti := range h.Tasks {
+				h.Tasks[ti].Settle(ctx) // for the snapshot
+			}
 		}
 	}
 

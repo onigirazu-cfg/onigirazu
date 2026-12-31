@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,9 +22,9 @@ func TestSettleTakesTheChangeOfABackgroundTask(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			play := &types.PlayResult{Hosts: []types.HostResult{{Host: "h", Tasks: []types.TaskResult{
-				{Host: "h", Changed: true, Job: func() types.TaskResult { return tc.done }},
+				{Host: "h", Changed: true, Job: func(context.Context) (types.TaskResult, bool) { return tc.done, true }},
 			}}}}
-			settle(play)
+			play.Hosts[0].Tasks[0].Settle(t.Context())
 			got := play.Hosts[0].Tasks[0]
 			assert.Nil(t, got.Job)
 			assert.True(t, got.Changed, "the launch is shown as a change")
