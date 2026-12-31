@@ -37,6 +37,9 @@ func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnaps
 	case "packages", "service", "user", "group":
 		return systemResource(r, seq, before, args)
 	}
+	if real, _ := before["real_path"].(string); real != "" {
+		path = real
+	}
 	switch {
 	case kind == "absent":
 		args["path"], args["state"] = path, "absent"
@@ -53,7 +56,7 @@ func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnaps
 		copyAttrs(args, before)
 		r.RollbackOp = &RollbackOperation{Module: "file", Args: args, Order: seq}
 	default:
-		r.State = map[string]interface{}{"path": path, "kind": kind,
+		r.State = map[string]interface{}{"path": r.Identifier, "kind": kind,
 			"reason": fmt.Sprintf("a %s whose content was not kept (binary or larger than 1 MiB)", kind)}
 		return r, true
 	}

@@ -75,7 +75,10 @@ func TestCommands(t *testing.T) {
 
 func TestProbe(t *testing.T) {
 	c := start(t)
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	p := filepath.Join(dir, "f")
 	if err := os.WriteFile(p, []byte("v1\n"), 0o640); err != nil {
 		t.Fatal(err)
@@ -94,6 +97,25 @@ func TestProbe(t *testing.T) {
 	r := strings.Split(o, "\x1e\n")
 	if len(r) != 4 || !strings.HasPrefix(r[0], "file 640 ") || r[1] != "absent\n" || !strings.HasPrefix(r[2], "directory ") || r[3] != "" {
 		t.Errorf("Q: %q", o)
+	}
+
+	link := dir + "/current"
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, parent := range map[string]string{
+		link + "/f": dir, link + "/none": dir, link + "/x/y/f": dir + "/x/y",
+		link: "", p: "", link + "/current": dir, link + "/current/.": "",
+	} {
+		out, _, rc := c.do(t, "P", "100 "+name)
+		_, line, _ := strings.Cut(out, "\nR:")
+		want := ""
+		if parent != "" {
+			want = base64.StdEncoding.EncodeToString([]byte(parent)) + "\n"
+		}
+		if rc != 0 || line != want {
+			t.Errorf("%s: %q, want parent %q", name, out, parent)
+		}
 	}
 }
 

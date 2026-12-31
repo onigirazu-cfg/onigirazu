@@ -32,16 +32,24 @@ func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.
 			report.NotUndone = append(report.NotUndone, i)
 			continue
 		}
+		key := [3]string{res.Host, res.Type, res.Identifier}
+		if real, _ := res.State["real_path"].(string); real != "" {
+			key[2] = real
+		}
 		if err := re.executeRollbackOperation(ctx, &res, t.Target); err != nil {
+			if kept, ok := err.(*KeptError); ok {
+				report.Irreversible = append(report.Irreversible, fmt.Sprintf("%s: %s: %s", res.Host, res.Identifier, kept.Reason))
+				report.NotUndone = append(report.NotUndone, i)
+				continue
+			}
 			report.Failed = append(report.Failed, fmt.Sprintf("%s: %s: %v", res.Host, res.Identifier, err))
 			report.NotUndone = append(report.NotUndone, i)
-			k := [3]string{res.Host, res.Type, res.Identifier}
-			failed[k] = append(failed[k], i)
+			failed[key] = append(failed[key], i)
 			continue
 		}
 		report.Undone++
 		// an older state is back: a second try must not bring a newer one
-		newer := failed[[3]string{res.Host, res.Type, res.Identifier}]
+		newer := failed[key]
 		report.NotUndone = slices.DeleteFunc(report.NotUndone, func(n int) bool { return slices.Contains(newer, n) })
 	}
 	slices.Reverse(report.Irreversible) // list kept changes in play order

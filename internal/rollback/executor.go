@@ -3,9 +3,12 @@ package rollback
 import (
 	"context"
 	"fmt"
+	"path"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/executor"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -104,6 +107,10 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 		re.logger.Info("Rolling back: %s on %s", resource.Identifier, resource.Host)
 
 		if err := re.executeRollbackOperation(ctx, &resource, nil); err != nil {
+			if kept, ok := err.(*KeptError); ok {
+				re.logger.Warn("Skipping %s: %s", resource.Identifier, kept.Reason)
+				continue
+			}
 			re.logger.Error("Failed to rollback resource %s: %v", resource.Identifier, err)
 			result.ResourcesFailed++
 			result.FailedResources = append(result.FailedResources,
@@ -169,6 +176,27 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		return fmt.Errorf("invalid rollback arguments: %w", err)
 	}
 
+	real, _ := resource.State["real_path"].(string)
+	if real != "" && resource.Type == "file" && args["state"] != "absent" {
+		// Copy and directory creation would recreate a vanished release.
+		exec, err := executor.NewCommandExecutorContext(ctx, host)
+		if err != nil {
+			return err
+		}
+		out, err := exec.ExecuteContext(ctx, "sh", "-c", `if [ -d "$1" ]; then echo exists; else echo gone; fi`, "sh", path.Dir(real))
+		_ = exec.Close()
+		if err != nil {
+			return fmt.Errorf("checking original parent: %w", err)
+		}
+		switch strings.TrimSpace(out) {
+		case "gone":
+			return &KeptError{Reason: "original parent directory is gone, nothing to restore"}
+		case "exists":
+		default:
+			return fmt.Errorf("could not check original parent directory")
+		}
+	}
+
 	// Execute the rollback operation
 	taskResult, err := module.Execute(ctx, host, args)
 	if err != nil {
@@ -179,6 +207,9 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		return fmt.Errorf("rollback operation failed: %s", taskResult.Error)
 	}
 	if kept, _ := taskResult.Output["kept"].(string); kept != "" {
+		if real != "" {
+			kept = strings.ReplaceAll(kept, real, resource.Identifier)
+		}
 		return &KeptError{Reason: kept}
 	}
 

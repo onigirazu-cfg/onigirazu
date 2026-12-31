@@ -2,8 +2,10 @@ package modules
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -52,4 +54,26 @@ func TestLoopPathLookupFailure(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.True(t, result.Failed)
 	assert.Equal(t, err.Error(), result.Error)
+}
+
+func TestLoopRealPath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	link := dir + "/-it's here"
+	require.NoError(t, os.Symlink(dir, link))
+	require.NoError(t, os.WriteFile(dir+"/f", []byte("v1\n"), 0o600))
+	require.NoError(t, os.Mkdir(dir+"/sub", 0o700))
+	paths := []string{link + "/f", link + "/x/y/f", link + "/sub/", link + "/sub/.", link}
+	out, err := probeMany(t.Context(), pathTestHost(), nil, paths)
+	require.NoError(t, err)
+	records := strings.Split(out, probeRecordSep)
+	require.Len(t, records, len(paths)+1)
+	assert.True(t, strings.HasSuffix(records[0], "\nC:djEK\nR:"+base64.StdEncoding.EncodeToString([]byte(dir))+"\n"))
+	assert.Equal(t, "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(dir+"/x/y"))+"\n", records[1])
+	for i, want := range []any{dir + "/f", dir + "/x/y/f", dir + "/sub", nil, nil} {
+		before := parseProbe(paths[i], records[i], nil)
+		assert.Equal(t, paths[i], before["path"])
+		assert.Equal(t, want, before["real_path"])
+	}
+	assert.Equal(t, "v1\n", parseProbe(paths[0], records[0], nil)["content"])
 }

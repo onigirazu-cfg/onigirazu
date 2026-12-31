@@ -6,9 +6,11 @@
 package managed
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -519,6 +521,20 @@ func (s *State) claim(host string, c claim, now time.Time) {
 		}
 	} else if r.Origin == OriginUnknown && c.res.Before != nil {
 		r.Origin, r.Before = originOf(c.res), c.res.Before
+	} else if r.Type == "file" && c.res.Before != nil {
+		old, _ := r.Before["real_path"].(string)
+		real, _ := c.res.Before["real_path"].(string)
+		switch {
+		case old == "" && real != "":
+			// Keep the first capture without changing the task result.
+			before := make(map[string]interface{}, len(r.Before)+1)
+			maps.Copy(before, r.Before)
+			r.Before = before
+			r.Before["real_path"] = real
+		case old != "" && old != cmp.Or(real, c.res.ID):
+			// The link moved. Leave the old file alone.
+			r.Origin, r.Before, r.FirstApplied = originOf(c.res), c.res.Before, now
+		}
 	}
 	if !slices.Contains(r.Tasks, c.key) {
 		r.Tasks = append(r.Tasks, c.key)

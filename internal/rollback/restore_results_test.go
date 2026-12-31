@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/managed"
+	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -81,4 +82,44 @@ func TestRestoreTarget(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, []string{"delegate", "local", "192.0.2.10", "delegate", "local", "192.0.2.10", "delegate", "local", "192.0.2.11", "app", "local", "192.0.2.11"}, got)
 	require.Equal(t, map[string]any{"ansible_connection": "local"}, vars)
+}
+
+func TestRestoreRealPath(t *testing.T) {
+	dir := t.TempDir()
+	real, current := dir+"/a/f", dir+"/current/f"
+	require.NoError(t, os.Mkdir(dir+"/a", 0o700))
+	require.NoError(t, os.Mkdir(dir+"/b", 0o700))
+	require.NoError(t, os.Symlink(dir+"/b", dir+"/current"))
+	require.NoError(t, os.WriteFile(current, []byte("other"), 0o600))
+	before := map[string]any{"path": current, "real_path": real, "content": "old", "kind": "file"}
+	task := types.TaskResult{Host: "app", Target: &types.Host{Name: "app", Vars: map[string]any{"ansible_connection": "local"}}, Before: before}
+	ex := NewRollbackExecutor(nil, modules.NewRegistry(), &mockLogger{})
+	undo := func(kind string) {
+		before["kind"] = kind
+		ok, err := ex.Undo(t.Context(), task)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	undo("file")
+	data, err := os.ReadFile(real)
+	require.NoError(t, err)
+	assert.Equal(t, "old", string(data))
+	undo("absent")
+	assert.NoFileExists(t, real)
+	undo("directory")
+	assert.DirExists(t, real)
+	undo("absent")
+	require.NoError(t, os.Remove(dir+"/a"))
+	undo("absent")
+	before["kind"] = "file"
+	_, err = ex.Undo(t.Context(), task)
+	var kept *KeptError
+	require.ErrorAs(t, err, &kept)
+	assert.Contains(t, kept.Reason, "parent")
+	assert.NoDirExists(t, dir+"/a")
+	data, err = os.ReadFile(current)
+	require.NoError(t, err)
+	assert.Equal(t, "other", string(data))
+	r, _ := ResourceFromResult(task, task.Host, 1)
+	assert.Equal(t, current, r.Identifier)
 }

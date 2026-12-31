@@ -3,6 +3,7 @@ package ssh
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,7 +188,8 @@ func TestPythonServerProbe(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	cmd := exec.Command("sh", "-c", shellScript)
 	cmd.Env = append(cmd.Environ(), "HOME="+home)
 	stdin, _ := cmd.StdinPipe()
@@ -269,7 +271,8 @@ func TestPythonServerProbeMany(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	cmd := exec.Command("sh", "-c", shellScript)
 	cmd.Env = append(cmd.Environ(), "HOME="+home)
 	stdin, _ := cmd.StdinPipe()
@@ -290,6 +293,17 @@ func TestPythonServerProbeMany(t *testing.T) {
 	assert.Equal(t, "absent\n", records[1])
 	assert.True(t, strings.HasPrefix(records[2], "directory "), records[2])
 	assert.Equal(t, "", records[3])
+
+	link := home + "/-it's here"
+	require.NoError(t, os.Symlink(home, link))
+	o, _, rc, err = s.request("Q", "100\n"+link+"/f\n"+link+"/x/y/f\n"+link+"/.")
+	require.NoError(t, err)
+	require.Zero(t, rc)
+	records = strings.Split(string(o), "\x1e\n")
+	require.Len(t, records, 4)
+	assert.True(t, strings.HasSuffix(records[0], "\nC:djEK\nR:"+base64.StdEncoding.EncodeToString([]byte(home))+"\n"))
+	assert.Equal(t, "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(home+"/x/y"))+"\n", records[1])
+	assert.NotContains(t, records[2], "R:")
 }
 
 // the Python server writes a file itself

@@ -94,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Check tasks with setuid or setgid in `mode`, such as `4755`:** a change of the owner or group cleared these bits, and only the next run of `copy`, `template` or `file` set them again (`assemble` never did). On a local host `copy` and `template` did not set them at all. Now they are set at once.
 - A task with setuid or setgid sets the owner before these bits. When the owner could not be set, the file stayed setuid for the login, often root.
 - `file` on a link to a file with the right mode no longer reports a change on every run.
+- **Check paths that go through a symbolic link that moves, such as `/srv/current/app.conf`:** cleanup and rollback act on the file that was changed. When `current` pointed to another release by then, they removed or overwrote the file with this name there, even when onigirazu had never written it. The file in the old release is removed or put back now, and a file written after the link moved has its own record.
 - `assemble` sets `mode`, `owner` and `group` also when the content is already right. A `mode` that is not octal is an error, it was replaced by `0644`.
 - `copy` to a new file on a local host sets the exact `mode`. The umask of the login took bits away, so `0664` became `0644`.
 - A file written over SSH gets its mode after its group. In a setgid directory the group of the directory could read a temporary copy for a moment.

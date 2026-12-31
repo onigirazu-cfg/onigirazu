@@ -34,6 +34,36 @@ def read(path):
 
 def probe(request):
     limit, _, path = request.partition(b" ")
+    record = probe_entry(limit, path)
+    if path.startswith(b"/") and not path.endswith(b"/."):
+        target = path.rstrip(b"/")
+        while target.endswith(b"/."):
+            target = target[:-2].rstrip(b"/")
+        parent = os.path.dirname(target) or b"/"
+        try:
+            real = real_parent(parent)
+            if real != os.path.normpath(b"/" + parent.lstrip(b"/")):
+                record += b"R:" + b64encode(real) + b"\n"
+        except OSError:
+            pass
+    return record
+
+
+def real_parent(d):
+    missing = []
+    while True:
+        try:
+            os.lstat(d)
+            break
+        except FileNotFoundError:
+            d, name = os.path.split(d)
+            missing.append(name)
+    if not stat.S_ISDIR(os.stat(d).st_mode):
+        raise NotADirectoryError
+    return os.path.normpath(os.path.join(os.path.realpath(d), *reversed(missing)))
+
+
+def probe_entry(limit, path):
     try:
         st = os.lstat(path)
     except FileNotFoundError:

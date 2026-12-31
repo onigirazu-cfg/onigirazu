@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -66,23 +67,63 @@ func shellProbe(ctx context.Context, host types.Host, args map[string]interface{
 
 // shellProbeFunc defines probe PATH: what the server's probe prints, with
 // shell tools
-var shellProbeFunc = fmt.Sprintf(`probe() {
-p=$1; if [ -L "$p" ]; then k=link; elif [ -d "$p" ]; then k=directory; elif [ -f "$p" ]; then k=file; elif [ -e "$p" ]; then k=other; else echo absent; return 0; fi
+var shellProbeFunc = `probe() {
+  probe_entry "$1" || return 1
+  case "$1" in */.) return 0 ;; /*) ;; *) return 0 ;; esac
+  rest=$1; clean=; raw=
+  while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    case "$part" in
+      ''|.) ;;
+      ..) clean=${clean%/*}; raw=$raw/.. ;;
+      *) clean=$clean/$part; raw=$raw/$part ;;
+    esac
+    [ "$rest" != "$part" ] || break
+    rest=${rest#*/}
+  done
+  parent=${clean%/*}
+  parent=${parent:-/}
+  d=${raw%/*}; missing=
+  while [ -n "$d" ] && [ ! -e "$d" ]; do
+    [ ! -L "$d" ] || return 0
+    missing=/${d##*/}$missing
+    d=${d%/*}
+  done
+  [ -n "$d" ] || return 0
+  real=$(cd -P "$d" 2>/dev/null && pwd -P) || return 0
+  real=${real%/}$missing
+  real=${real:-/}
+  if [ "$real" != "$parent" ]; then
+    printf 'R:'; printf '%s' "$real" | base64 | tr -d '\n'; echo
+  fi
+}
+` + fmt.Sprintf(`probe_entry() {
+p=$1; case "$p" in -*) p=./$p ;; esac
+if [ -L "$p" ]; then k=link; elif [ -d "$p" ]; then k=directory; elif [ -f "$p" ]; then k=file; elif [ -e "$p" ]; then k=other; else echo absent; return 0; fi
 s=$(stat -c '%%a %%U %%G %%s' "$p" 2>/dev/null || stat -f '%%Lp %%Su %%Sg %%z' "$p")
 if [ "$k" = file ]; then
   set -- $s
-  if [ "$4" -le %d ]; then echo "$k $s +"; printf 'C:'; base64 < "$p"; else
+  if [ "$4" -le %d ]; then echo "$k $s +"; printf 'C:'; base64 < "$p" | tr -d '\n'; echo; else
   h=$( (sha256sum "$p" 2>/dev/null || shasum -a 256 "$p") | cut -d' ' -f1); echo "$k $s $h"; fi
 else echo "$k $s -"; fi
 }
 `, maxCaptureSize)
 
 // parseProbe reads the probe's answer: "absent", or "kind mode owner group
-// size sha256|+|-" and for "+" a "C:" line with the content in base64
+// size sha256|+|-" and for "+" a "C:" line with the content in base64.
+// An optional final "R:" line gives the physical parent directory.
 func parseProbe(path, out string, args map[string]interface{}) map[string]interface{} {
-	lines := strings.SplitN(strings.TrimSpace(out), "\n", 2)
-	f := strings.Fields(lines[0])
 	before := map[string]interface{}{"path": path}
+	out = strings.TrimSpace(out)
+	if i := strings.LastIndex(out, "\nR:"); i >= 0 {
+		parent, err := base64.StdEncoding.DecodeString(out[i+3:])
+		if err == nil && filepath.IsAbs(string(parent)) {
+			before["real_path"] = filepath.Join(string(parent), filepath.Base(filepath.Clean(path)))
+		}
+		out = out[:i]
+	}
+	lines := strings.SplitN(out, "\n", 2)
+	f := strings.Fields(lines[0])
 	if len(f) == 1 && f[0] == "absent" {
 		before["kind"] = "absent"
 		return withBecome(before, args)
