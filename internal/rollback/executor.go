@@ -211,7 +211,7 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 
 	real, _ := resource.State["real_path"].(string)
 	kind, _ := resource.State["kind"].(string)
-	// without a real path (a relative one, an older snapshot) only a link in
+	// without a real path (an older snapshot) only a link in
 	// the place of a file is looked for, on a local host: over SSH copy
 	// replaces the link
 	if resource.Type == "file" && (real != "" || kind == "file" && sshpkg.IsLocal(host)) && !winrm.IsWindows(host) {

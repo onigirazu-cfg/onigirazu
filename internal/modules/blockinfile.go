@@ -3,7 +3,6 @@ package modules
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -56,16 +55,8 @@ func (m *BlockinfileModule) Execute(ctx context.Context, host types.Host, args m
 		return result, nil
 	}
 
-	// Make path absolute
-	if !filepath.IsAbs(filePath) {
-		var err error
-		filePath, err = filepath.Abs(filePath)
-		if err != nil {
-			result.Success = false
-			result.Error = fmt.Sprintf("failed to resolve path: %v", err)
-			result.Duration = time.Since(startTime)
-			return result, nil
-		}
+	if strings.HasPrefix(filePath, "-") {
+		filePath = "./" + filePath // not an option of a command
 	}
 
 	block := ""
