@@ -346,6 +346,14 @@ func writeFile(request []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+	// the group first: in a setgid directory the file has its group. Then the
+	// mode, while the file is ours
+	if gid != -1 {
+		_ = chownFile(tmp.Name(), -1, gid) // tried again below
+	}
+	if err := os.Chmod(tmp.Name(), mode&^(fs.ModeSetuid|fs.ModeSetgid)); err != nil {
+		return err
+	}
 	if uid != -1 || gid != -1 {
 		err := chownFile(tmp.Name(), uid, gid)
 		if errors.Is(err, fs.ErrPermission) {
@@ -366,10 +374,10 @@ func writeFile(request []byte) error {
 			return err
 		}
 	}
-	// last: chown clears setuid and setgid, and until it the file may have the
-	// group of a setgid directory
-	if err := os.Chmod(tmp.Name(), mode); err != nil {
-		return err
+	if mode&(fs.ModeSetuid|fs.ModeSetgid) != 0 { // after the owner: chown clears them
+		if err := os.Chmod(tmp.Name(), mode); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
 		return err

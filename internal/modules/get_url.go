@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -194,11 +195,21 @@ got=$(%s "$t" | cut -d' ' -f1)
 [ "$got" = "$want" ] || { printf 'checksum mismatch: expected %%s, got %%s\n' "$want" "$got" >&2; exit 3; }
 `, shellQuote(strings.ToLower(want)), hashCmd)
 	}
+	// a setuid or setgid file gets its owner before these bits
+	own := ""
+	if m, err := strconv.ParseUint(mode, 8, 32); err == nil && m&0o6000 != 0 {
+		if owner != "" {
+			own += "-o " + shellQuote(owner) + " "
+		}
+		if group != "" {
+			own += "-g " + shellQuote(group) + " "
+		}
+	}
 	// unchanged content: report it and keep the file as it is
 	script += fmt.Sprintf(`if [ -f %[1]s ] && cmp -s "$t" %[1]s; then echo unchanged; exit 0; fi
-install -D -m %[2]s "$t" %[1]s
+install -D %[3]s-m %[2]s "$t" %[1]s
 wc -c < %[1]s
-`, shellQuote(dest), shellQuote(mode))
+`, shellQuote(dest), shellQuote(mode), own)
 
 	out, err := runShellOnHost(ctx, host, args, script)
 	if err != nil {

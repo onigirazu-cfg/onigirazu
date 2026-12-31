@@ -227,13 +227,19 @@ func (m *TemplateModule) executeLocal(ctx context.Context, host types.Host, args
 
 	// os.WriteFile keeps the mode of an existing file, so an explicit mode is enforced here
 	if _, modeSet := args["mode"]; modeSet {
+		owned, err := ownSpecialFile(ctx, host, args, dest, fileMode)
+		if err != nil {
+			result.Error = err.Error()
+			result.Duration = time.Since(startTime)
+			return result, fmt.Errorf("%s", result.Error)
+		}
 		modeChanged, err := chmodLocal(dest, fileMode, inCheckMode(args))
 		if err != nil && !inCheckMode(args) {
 			result.Error = fmt.Sprintf("failed to set mode: %v", err)
 			result.Duration = time.Since(startTime)
 			return result, fmt.Errorf("%s", result.Error)
 		}
-		changed = changed || modeChanged
+		changed = changed || owned || modeChanged
 	}
 
 	ownershipChanged, err := ensureOwnership(ctx, host, args, dest, owner, group)
@@ -385,6 +391,11 @@ func (m *TemplateModule) executeRemote(ctx context.Context, host types.Host, cli
 	} else if _, modeSet := args["mode"]; modeSet && octal(current.Mode) != octal(fileMode) && inCheckMode(args) {
 		changed = true
 	} else if _, modeSet := args["mode"]; modeSet && octal(current.Mode) != octal(fileMode) {
+		if _, err := ownSpecialFile(ctx, host, args, dest, fileMode); err != nil {
+			result.Error = err.Error()
+			result.Duration = time.Since(startTime)
+			return result, fmt.Errorf("%s", result.Error)
+		}
 		if _, err := runOnHost(ctx, host, args, "chmod", octal(fileMode), dest); err != nil {
 			result.Error = fmt.Sprintf("failed to set mode: %v", err)
 			result.Duration = time.Since(startTime)

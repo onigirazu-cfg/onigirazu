@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -265,7 +266,9 @@ func (m *FileModule) applyAttributes(ctx context.Context, host types.Host, args 
 		} else if args["_mode_set"] == path {
 			out = fmt.Sprintf("%o", want)
 		} else {
-			out, err = runOnHost(ctx, host, args, "stat", "-c", "%a", path)
+			// -L: chmod follows a link too; BSD stat as a fallback
+			q := shellQuote(path)
+			out, err = runShellOnHost(ctx, host, args, "stat -L -c %a "+q+" 2>/dev/null || stat -L -f %Mp%Lp "+q)
 		}
 		if err != nil && inCheckMode(args) {
 			out = "" // the path does not exist yet; its mode would be set
@@ -279,6 +282,9 @@ func (m *FileModule) applyAttributes(ctx context.Context, host types.Host, args 
 		if have != want && inCheckMode(args) {
 			result.Changed = true
 		} else if have != want {
+			if _, err := ownSpecialFile(ctx, host, args, path, os.FileMode(want)); err != nil {
+				return fail(err.Error())
+			}
 			if _, err := runOnHost(ctx, host, args, "chmod", fmt.Sprintf("%04o", want), path); err != nil {
 				return fail(fmt.Sprintf("failed to set mode of %s: %v", path, err))
 			}

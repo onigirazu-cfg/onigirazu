@@ -113,8 +113,16 @@ func (m *AssembleModule) Execute(ctx context.Context, host types.Host, args map[
 	if err != nil {
 		return fail("assemble: " + err.Error())
 	}
-	if exists && string(current) == string(assembled) {
+	mode := modeArg(args, 0o644)
+	if args["mode"] != nil {
+		args["mode"] = octal(mode) // it may be 0o640 or a number
+	}
+	attributes := func() (types.TaskResult, error) {
+		result.Duration = time.Since(start)
 		return applyFileArgs(ctx, host, args, dest, result, start)
+	}
+	if exists && string(current) == string(assembled) {
+		return attributes()
 	}
 	result.Changed = true
 	if inCheckMode(args) {
@@ -131,10 +139,10 @@ func (m *AssembleModule) Execute(ctx context.Context, host types.Host, args map[
 			return fail("assemble: validate failed: " + err.Error())
 		}
 	}
-	mode := modeArg(args, 0o644)
+	args["_dest"] = dest // written with the owner and group of the task
 	if err := writeHostFile(ctx, host, args, dest, assembled, mode); err != nil {
 		return fail(err.Error())
 	}
 	result.Output["dest"] = dest
-	return applyFileArgs(ctx, host, args, dest, result, start)
+	return attributes()
 }
