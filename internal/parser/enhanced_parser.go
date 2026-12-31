@@ -260,6 +260,12 @@ func (p *EnhancedParser) validatePlay(play *types.Play, index int) error {
 		}
 	}
 
+	for i, task := range play.HealthCheck {
+		if err := p.validateTask(&task, fmt.Sprintf("%s.health_check[%d]", play.Name, i)); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -441,7 +447,7 @@ func (p *EnhancedParser) processIncludes(ctx context.Context, playbook *types.Pl
 		// modules resolve relative paths against the main playbook's
 		if dir != baseDir {
 			play := &playbook.Plays[i]
-			for _, list := range [][]types.Task{play.PreTasks, play.Tasks, play.PostTasks, play.Handlers} {
+			for _, list := range [][]types.Task{play.PreTasks, play.Tasks, play.PostTasks, play.Handlers, play.HealthCheck} {
 				resolvePlayFiles(list, dir)
 			}
 		}
@@ -453,7 +459,7 @@ func (p *EnhancedParser) processIncludes(ctx context.Context, playbook *types.Pl
 // processPlayIncludes expands include/include_tasks/import_tasks in every
 // task list of a play
 func (p *EnhancedParser) processPlayIncludes(ctx context.Context, play *types.Play, baseDir string) error {
-	for _, list := range []*[]types.Task{&play.PreTasks, &play.Tasks, &play.PostTasks, &play.Handlers} {
+	for _, list := range []*[]types.Task{&play.PreTasks, &play.Tasks, &play.PostTasks, &play.Handlers, &play.HealthCheck} {
 		expanded, err := p.expandIncludes(ctx, *list, baseDir, 0)
 		if err != nil {
 			return err

@@ -58,7 +58,7 @@ func (e *ExecutionEngine) startAsyncJob(ctx context.Context, task, moduleTask *t
 	})
 	return e.finishTask(ctx, task, host, types.TaskResult{
 		TaskName: task.Name, Host: host.Name, Target: &target, Module: task.Module,
-		Success: true, Changed: true, Checked: *moduleTask.CheckMode, Job: wait, Timestamp: time.Now(),
+		Success: true, Changed: !*moduleTask.CheckMode || modules.InCheckMode(moduleTask.Module, moduleTask.Args), Checked: *moduleTask.CheckMode, Job: wait, Timestamp: time.Now(),
 		Output: map[string]interface{}{
 			"ansible_job_id": jid, "started": true, "finished": false,
 			"results_file": "~/.ansible_async/" + jid,

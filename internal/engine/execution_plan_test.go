@@ -90,7 +90,7 @@ func TestCountPlayTasksTagFilter(t *testing.T) {
 func TestCountPlayTasksRoleDependenciesAndFilteredInclude(t *testing.T) {
 	e := &ExecutionEngine{roleLoader: parser.NewRoleLoader(nil, t.TempDir())}
 	dependency := &types.Role{Name: "dependency", Tasks: []types.Task{{}, {}}}
-	e.roleLoader.GetCache()[dependency.Name] = dependency
+	e.roleLoader.CacheRole(dependency)
 	role := &types.Role{Name: "main", Meta: types.RoleMeta{Dependencies: []types.RoleDependency{{Name: dependency.Name}}}, Tasks: []types.Task{{}}}
 	play := &types.Play{RoleObjects: []*types.Role{role}, Tasks: []types.Task{{IncludedRole: role}}}
 	if got := e.countPlayTasks(context.Background(), play); got != 6 {

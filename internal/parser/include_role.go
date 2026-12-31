@@ -17,12 +17,12 @@ func (p *EnhancedParser) loadIncludedRole(ctx context.Context, task *types.Task,
 	if name == "" {
 		return fmt.Errorf("%s: argument 'name' is required", task.Module)
 	}
-	loaded, err := p.roleLoader.LoadRole(ctx, types.RoleReference{Name: name})
+	from, _ := task.Args["tasks_from"].(string)
+	loaded, err := p.roleLoader.loadRole(ctx, types.RoleReference{Name: name}, from != "")
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", task.Module, name, err)
 	}
 	role := *loaded // the cached role stays as it is
-	from, _ := task.Args["tasks_from"].(string)
 	if from != "" {
 		if filepath.Ext(from) == "" {
 			from += ".yml"
