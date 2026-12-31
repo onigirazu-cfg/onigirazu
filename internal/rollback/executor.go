@@ -143,7 +143,11 @@ func (re *RollbackExecutor) Rollback(ctx context.Context, snapshotID string) (*R
 const checkParent = `
 d=$1
 if physical=$(cd -P "$d" 2>/dev/null && pwd -P); then
-  if [ "$physical" = "$d" ]; then echo same; else echo moved; fi
+  if [ "$physical" != "$d" ]; then echo moved; exit 0; fi
+  # $2: a file or directory comes back where a link is by now. Writing
+  # through the link would change what it leads to.
+  if [ -n "$2" ] && [ -L "$2" ]; then rm -f "$2" || exit 1; fi
+  echo same
   exit 0
 fi
 while [ ! -e "$d" ]; do
@@ -202,7 +206,11 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		if err != nil {
 			return err
 		}
-		out, err := exec.ExecuteContext(ctx, "sh", "-c", checkParent, "sh", parent)
+		unlink := ""
+		if kind, _ := resource.State["kind"].(string); kind == "file" || kind == "directory" {
+			unlink = real
+		}
+		out, err := exec.ExecuteContext(ctx, "sh", "-c", checkParent, "sh", parent, unlink)
 		_ = exec.Close()
 		if err != nil {
 			return fmt.Errorf("checking original parent: %w", err)

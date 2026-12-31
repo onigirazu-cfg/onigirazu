@@ -220,8 +220,8 @@ func (m *FileModule) ensureLink(ctx context.Context, host types.Host, args map[s
 	return result, nil
 }
 
-// Stage the link beside its destination. For a link to a directory, GNU
-// mv uses -T and BSD mv uses -h. Never let plain mv follow it into the tree.
+// Stage the link beside its destination. GNU mv takes -T and BSD mv -h to
+// replace a link to a directory. Plain mv would move the new link into it.
 const restoreLink = `
 case "$p" in -*) p=./$p ;; esac
 if [ -L "$p" ]; then
@@ -234,13 +234,9 @@ if "$check"; then exit 0; fi
 case "$p" in */*) tmp=${p%/*}/$tmp ;; esac
 ln -s -- "$src" "$tmp" || exit 1
 trap 'rm -f "$tmp"' EXIT
-if [ -d "$p" ]; then
-  [ -L "$p" ] || exit 1
-  mv -fT "$tmp" "$p" 2>/dev/null || mv -fh "$tmp" "$p" 2>/dev/null ||
-    { [ -L "$p" ] && rm -f "$p" && ln -s -- "$src" "$p"; }
-else
-  mv -f "$tmp" "$p"
-fi
+mv -fT "$tmp" "$p" 2>/dev/null || mv -fh "$tmp" "$p" 2>/dev/null ||
+  { [ -L "$p" ] && rm -f "$p" && ln -s -- "$src" "$p"; } ||
+  { [ ! -d "$p" ] && mv -f "$tmp" "$p"; }
 `
 
 // applyRecursive sets owner, group and mode on everything below a directory
@@ -449,7 +445,9 @@ func (m *FileModule) ensureFilePresent(exec *executor.CommandExecutor, path stri
 // directory that is not empty is left in place and reported as kept.
 func (m *FileModule) ensureFileAbsent(exec *executor.CommandExecutor, path string, result types.TaskResult, startTime time.Time, check, keepFull bool) (types.TaskResult, error) {
 	// Check if file exists
-	checkCmd := fmt.Sprintf(`test -e %s && echo exists || echo notexists`, shellQuote(path))
+	// test -e follows a link: one that leads nowhere is there all the same
+	q := shellQuote(path)
+	checkCmd := fmt.Sprintf(`if test -e %s || test -L %s; then echo exists; else echo notexists; fi`, q, q)
 	output, err := exec.Execute(checkCmd)
 
 	if err == nil && strings.TrimSpace(output) == "notexists" {
@@ -467,7 +465,6 @@ func (m *FileModule) ensureFileAbsent(exec *executor.CommandExecutor, path strin
 	}
 
 	if keepFull {
-		q := shellQuote(path)
 		out, _ := exec.Execute(fmt.Sprintf(`test -d %s && test ! -L %s && ls -A %s | head -1`, q, q, q))
 		if strings.TrimSpace(out) != "" {
 			result.Success = true

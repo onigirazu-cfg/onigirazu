@@ -1144,3 +1144,18 @@ func TestUndoLink(t *testing.T) {
 		})
 	}
 }
+
+func TestFileAbsentRemovesDanglingLink(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink("nowhere", name); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewFileModule().Execute(context.Background(), types.Host{Address: "localhost"},
+		map[string]interface{}{"path": name, "state": "absent"})
+	if err != nil || !res.Success || !res.Changed {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Lstat(name); !os.IsNotExist(err) {
+		t.Fatal("the link is still there")
+	}
+}
