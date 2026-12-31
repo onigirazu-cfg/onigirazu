@@ -50,6 +50,11 @@ func (e *ExecutionEngine) startAsyncJob(ctx context.Context, task, moduleTask *t
 		result, err := e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
 		result.Checked = *moduleTask.CheckMode
 		applyDiffKeyword(task, &result)
+		if task.PreventDestroy {
+			for i := range result.Resources {
+				result.Resources[i].PreventDestroy = true
+			}
+		}
 		err = taskOutcome(&result, err, runCtx, ctx, task)
 		if err != nil && result.Error == "" {
 			result.Failed, result.Success, result.Error = true, false, err.Error()

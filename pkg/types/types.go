@@ -1065,7 +1065,7 @@ func (t *TaskResult) ChangedHost() bool {
 }
 
 // Settle waits for the background task this result has launched and takes over
-// what a rollback needs from it
+// what a rollback and the managed state need from it
 func (t *TaskResult) Settle(ctx context.Context) {
 	if t.Job == nil {
 		return
@@ -1075,6 +1075,8 @@ func (t *TaskResult) Settle(ctx context.Context) {
 		return
 	}
 	t.Before, t.ChangedEarlier, t.Job = done.Before, false, nil
+	// a task that failed or was skipped claims nothing
+	t.Resources, t.ModuleFailed = done.Resources, done.Failed || done.Skipped
 	// a task that changed nothing leaves nothing to undo
 	t.Checked = t.Checked || !done.ChangedHost()
 }
