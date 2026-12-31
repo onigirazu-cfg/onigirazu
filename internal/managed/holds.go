@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"cmp"
 	"path/filepath"
 	"strings"
 
@@ -145,4 +146,10 @@ func (run Run) holds() holds {
 		}
 	}
 	return held
+}
+
+// Older captures have only the path the task used.
+func (r *Record) fileKey() [2]string {
+	real, _ := r.Before["real_path"].(string)
+	return [2]string{r.Host, cmp.Or(real, r.ID)}
 }

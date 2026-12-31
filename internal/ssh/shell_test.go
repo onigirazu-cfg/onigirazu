@@ -215,12 +215,12 @@ func TestPythonServerProbe(t *testing.T) {
 
 	o, _, _, _ = s.request("P", "2 "+p)
 	// over the limit: the sha256 instead of the content
-	f = strings.Fields(string(o))
+	f = strings.Fields(strings.SplitN(string(o), "\n", 2)[0])
 	require.Len(t, f, 6, "%q", o)
 	assert.Len(t, f[5], 64, "sha256 %q", o)
 
 	o, _, _, _ = s.request("P", "100 "+filepath.Join(home, "none"))
-	assert.Equal(t, "absent\n", string(o))
+	assert.Equal(t, "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(home))+"\n", string(o))
 	o, _, _, _ = s.request("P", "100 "+home)
 	assert.True(t, strings.HasPrefix(string(o), "directory "), "%q", o)
 
@@ -290,7 +290,7 @@ func TestPythonServerProbeMany(t *testing.T) {
 	require.Len(t, records, 4, "%q", o)
 	assert.True(t, strings.HasPrefix(records[0], "file 600 "), records[0])
 	assert.Contains(t, records[0], "\nC:djEK")
-	assert.Equal(t, "absent\n", records[1])
+	assert.Equal(t, "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(home))+"\n", records[1])
 	assert.True(t, strings.HasPrefix(records[2], "directory "), records[2])
 	assert.Equal(t, "", records[3])
 
@@ -304,6 +304,21 @@ func TestPythonServerProbeMany(t *testing.T) {
 	assert.True(t, strings.HasSuffix(records[0], "\nC:djEK\nR:"+base64.StdEncoding.EncodeToString([]byte(home))+"\n"))
 	assert.Equal(t, "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(home+"/x/y"))+"\n", records[1])
 	assert.NotContains(t, records[2], "R:")
+	require.NoError(t, os.Symlink(home+"/missing", home+"/broken"))
+	for name, parent := range map[string]string{
+		link: home, link + "///": "", link + "/.//": "", link + "/../": "", home + "/broken/f": "",
+		link + "/../f": filepath.Dir(home), p: home,
+	} {
+		o, _, rc, err := s.request("P", "100 "+name)
+		require.NoError(t, err)
+		require.Zero(t, rc)
+		_, line, _ := strings.Cut(string(o), "\nR:")
+		want := ""
+		if parent != "" {
+			want = base64.StdEncoding.EncodeToString([]byte(parent)) + "\n"
+		}
+		assert.Equal(t, want, line, name)
+	}
 }
 
 // the Python server writes a file itself

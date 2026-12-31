@@ -7,7 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"path/filepath"
+	"path"
 	"strings"
 	"unicode/utf8"
 
@@ -69,33 +69,24 @@ func shellProbe(ctx context.Context, host types.Host, args map[string]interface{
 // shell tools
 var shellProbeFunc = `probe() {
   probe_entry "$1" || return 1
-  case "$1" in */.) return 0 ;; /*) ;; *) return 0 ;; esac
-  rest=$1; clean=; raw=
-  while [ -n "$rest" ]; do
-    part=${rest%%/*}
-    case "$part" in
-      ''|.) ;;
-      ..) clean=${clean%/*}; raw=$raw/.. ;;
-      *) clean=$clean/$part; raw=$raw/$part ;;
-    esac
-    [ "$rest" != "$part" ] || break
-    rest=${rest#*/}
-  done
-  parent=${clean%/*}
-  parent=${parent:-/}
-  d=${raw%/*}; missing=
+  case "$1" in /*) ;; *) return 0 ;; esac
+  target=$1
+  while [ "${target%/}" != "$target" ]; do target=${target%/}; done
+  case "${target##*/}" in ''|.|..) return 0 ;; esac
+  if [ "$target" != "$1" ] && [ -L "$target" ]; then return 0; fi
+  d=${target%/*}; missing=
   while [ -n "$d" ] && [ ! -e "$d" ]; do
     [ ! -L "$d" ] || return 0
-    missing=/${d##*/}$missing
+    case "${d##*/}" in
+      ..) return 0 ;;
+      ''|.) ;;
+      *) missing=/${d##*/}$missing ;;
+    esac
     d=${d%/*}
   done
-  [ -n "$d" ] || return 0
-  real=$(cd -P "$d" 2>/dev/null && pwd -P) || return 0
+  real=$(cd -P "${d:-/}" 2>/dev/null && pwd -P) || return 0
   real=${real%/}$missing
-  real=${real:-/}
-  if [ "$real" != "$parent" ]; then
-    printf 'R:'; printf '%s' "$real" | base64 | tr -d '\n'; echo
-  fi
+  printf 'R:'; printf '%s' "${real:-/}" | base64 | tr -d '\n'; echo
 }
 ` + fmt.Sprintf(`probe_entry() {
 p=$1; case "$p" in -*) p=./$p ;; esac
@@ -112,13 +103,13 @@ else echo "$k $s -"; fi
 // parseProbe reads the probe's answer: "absent", or "kind mode owner group
 // size sha256|+|-" and for "+" a "C:" line with the content in base64.
 // An optional final "R:" line gives the physical parent directory.
-func parseProbe(path, out string, args map[string]interface{}) map[string]interface{} {
-	before := map[string]interface{}{"path": path}
+func parseProbe(name, out string, args map[string]interface{}) map[string]interface{} {
+	before := map[string]interface{}{"path": name}
 	out = strings.TrimSpace(out)
 	if i := strings.LastIndex(out, "\nR:"); i >= 0 {
 		parent, err := base64.StdEncoding.DecodeString(out[i+3:])
-		if err == nil && filepath.IsAbs(string(parent)) {
-			before["real_path"] = filepath.Join(string(parent), filepath.Base(filepath.Clean(path)))
+		if err == nil && path.IsAbs(string(parent)) {
+			before["real_path"] = path.Join(string(parent), path.Base(name))
 		}
 		out = out[:i]
 	}
@@ -129,7 +120,7 @@ func parseProbe(path, out string, args map[string]interface{}) map[string]interf
 		return withBecome(before, args)
 	}
 	if len(f) != 6 {
-		return map[string]interface{}{"path": path, "error": fmt.Sprintf("unexpected stat output %q", out)}
+		return map[string]interface{}{"path": name, "error": fmt.Sprintf("unexpected stat output %q", out)}
 	}
 	mode := f[1]
 	for len(mode) < 4 {
@@ -143,7 +134,7 @@ func parseProbe(path, out string, args map[string]interface{}) map[string]interf
 		encoded, ok := strings.CutPrefix(strings.Join(strings.Fields(lines[1]), ""), "C:")
 		data, err := base64.StdEncoding.DecodeString(encoded)
 		if !ok || err != nil {
-			return map[string]interface{}{"path": path, "error": fmt.Sprintf("unexpected content of %s", path)}
+			return map[string]interface{}{"path": name, "error": fmt.Sprintf("unexpected content of %s", name)}
 		}
 		sum := sha256.Sum256(data)
 		before["sha256"] = hex.EncodeToString(sum[:])

@@ -6,7 +6,6 @@
 package managed
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -408,14 +407,24 @@ func (s *State) Update(run Run) []*Record {
 	if len(orphans) == 0 {
 		return nil
 	}
+	files := map[[2]string]*Record{}
 	owners := map[string]bool{} // value is true if any owner ever delegated
 	for _, r := range s.Resources {
 		if len(r.Tasks) > 0 {
 			key := recordKey("", r.Type, r.ID)
 			owners[key] = owners[key] || r.HadDelegation
+			if r.Type == "file" {
+				files[r.fileKey()] = r
+			}
 		}
 	}
 	return slices.DeleteFunc(orphans, func(r *Record) bool {
+		if r.Type == "file" {
+			if owner := files[r.fileKey()]; owner != nil {
+				run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: file %s on %s, %s is the same file (%s)", r.ID, r.Host, owner.ID, owner.Tasks[0]))
+				return true
+			}
+		}
 		delegated, owned := owners[recordKey("", r.Type, r.ID)]
 		if owned && (delegated || r.HadDelegation) {
 			run.Result.Kept = append(run.Result.Kept, fmt.Sprintf("kept: %s %s on %s, another host still claims this shared resource", r.Type, r.ID, r.Host))
@@ -531,7 +540,7 @@ func (s *State) claim(host string, c claim, now time.Time) {
 			maps.Copy(before, r.Before)
 			r.Before = before
 			r.Before["real_path"] = real
-		case old != "" && old != cmp.Or(real, c.res.ID):
+		case old != "" && real != "" && old != real:
 			// The link moved. Leave the old file alone.
 			r.Origin, r.Before, r.FirstApplied = originOf(c.res), c.res.Before, now
 		}

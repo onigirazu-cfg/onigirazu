@@ -63,17 +63,24 @@ func TestLoopRealPath(t *testing.T) {
 	require.NoError(t, os.Symlink(dir, link))
 	require.NoError(t, os.WriteFile(dir+"/f", []byte("v1\n"), 0o600))
 	require.NoError(t, os.Mkdir(dir+"/sub", 0o700))
-	paths := []string{link + "/f", link + "/x/y/f", link + "/sub/", link + "/sub/.", link}
+	require.NoError(t, os.Symlink(dir+"/missing", dir+"/broken"))
+	paths := []string{link + "/f", link + "/x/y/f", link + "/sub/", link + "/sub/.", link, link + "///", link + "/.//", link + "/../", dir + "/broken/f", link + "/../f", dir + "/none"}
 	out, err := probeMany(t.Context(), pathTestHost(), nil, paths)
 	require.NoError(t, err)
 	records := strings.Split(out, probeRecordSep)
 	require.Len(t, records, len(paths)+1)
 	assert.True(t, strings.HasSuffix(records[0], "\nC:djEK\nR:"+base64.StdEncoding.EncodeToString([]byte(dir))+"\n"))
 	assert.Equal(t, "absent\nR:"+base64.StdEncoding.EncodeToString([]byte(dir+"/x/y"))+"\n", records[1])
-	for i, want := range []any{dir + "/f", dir + "/x/y/f", dir + "/sub", nil, nil} {
+	for i, want := range []any{dir + "/f", dir + "/x/y/f", dir + "/sub", nil, link, nil, nil, nil, nil, filepath.Dir(dir) + "/f", dir + "/none"} {
 		before := parseProbe(paths[i], records[i], nil)
 		assert.Equal(t, paths[i], before["path"])
 		assert.Equal(t, want, before["real_path"])
 	}
 	assert.Equal(t, "v1\n", parseProbe(paths[0], records[0], nil)["content"])
+}
+
+func TestParseProbePOSIXPath(t *testing.T) {
+	const name = `/a/b\c`
+	assert.Equal(t, name, parseProbe(name, "absent\nR:L2E=\n", nil)["real_path"])
+	assert.NotContains(t, parseProbe(name, "absent\n", nil), "real_path")
 }

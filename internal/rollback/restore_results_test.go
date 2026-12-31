@@ -85,7 +85,10 @@ func TestRestoreTarget(t *testing.T) {
 }
 
 func TestRestoreRealPath(t *testing.T) {
-	dir := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dir := root + "/it's here"
+	require.NoError(t, os.Mkdir(dir, 0o700))
 	real, current := dir+"/a/f", dir+"/current/f"
 	require.NoError(t, os.Mkdir(dir+"/a", 0o700))
 	require.NoError(t, os.Mkdir(dir+"/b", 0o700))
@@ -116,10 +119,68 @@ func TestRestoreRealPath(t *testing.T) {
 	var kept *KeptError
 	require.ErrorAs(t, err, &kept)
 	assert.Contains(t, kept.Reason, "parent")
+	assert.True(t, kept.Irreversible)
 	assert.NoDirExists(t, dir+"/a")
+	require.NoError(t, os.Symlink(dir+"/b", dir+"/a"))
+	for _, kind := range []string{"file", "absent"} {
+		before["kind"] = kind
+		_, err = ex.Undo(t.Context(), task)
+		require.ErrorAs(t, err, &kept)
+		assert.True(t, kept.Irreversible)
+		assert.Equal(t, dir+"/a leads to another directory now, left alone", kept.Reason)
+	}
 	data, err = os.ReadFile(current)
 	require.NoError(t, err)
 	assert.Equal(t, "other", string(data))
 	r, _ := ResourceFromResult(task, task.Host, 1)
 	assert.Equal(t, current, r.Identifier)
+}
+
+func TestRestoreParentResults(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	name := dir + "/missing/sub/f"
+	host := &types.Host{Name: "app", Vars: map[string]any{"ansible_connection": "local"}}
+	restore := types.TaskResult{Changed: true, Target: host, Before: map[string]any{"path": "/current/f", "real_path": name, "kind": "file", "content": "old"}}
+	remove := types.TaskResult{Changed: true, Target: host, Before: map[string]any{"path": name, "real_path": name, "kind": "absent", "_keep_nonempty_dir": true}}
+	ex := NewRollbackExecutor(nil, modules.NewRegistry(), &mockLogger{})
+	rep := ex.RestoreResults(t.Context(), []types.TaskResult{remove, restore})
+	assert.Len(t, rep.Irreversible, 1)
+	assert.Empty(t, rep.Failed)
+	assert.Equal(t, 1, rep.Undone)
+	assert.Empty(t, rep.NotUndone)
+
+	require.NoError(t, os.MkdirAll(name, 0o700))
+	require.NoError(t, os.WriteFile(name+"/child", nil, 0o600))
+	rep = ex.RestoreResults(t.Context(), []types.TaskResult{remove})
+	assert.Len(t, rep.Failed, 1)
+	assert.Empty(t, rep.Irreversible)
+	assert.Equal(t, []int{0}, rep.NotUndone)
+
+	if os.Geteuid() != 0 {
+		require.NoError(t, os.Chmod(dir+"/missing", 0))
+		rep = ex.RestoreResults(t.Context(), []types.TaskResult{remove, restore})
+		require.NoError(t, os.Chmod(dir+"/missing", 0o700))
+		assert.Len(t, rep.Failed, 2)
+		assert.Empty(t, rep.Irreversible)
+		assert.Equal(t, []int{1, 0}, rep.NotUndone)
+	}
+}
+
+func TestRestoreParentBecome(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(dir+"/doas", []byte(`#!/bin/sh
+[ "$1" = -u ] && [ "$2" = operator ] || exit 1
+echo moved
+`), 0o700))
+	host := &types.Host{Name: "app", Vars: map[string]any{"ansible_connection": "local"}}
+	task := types.TaskResult{Target: host, Before: map[string]any{"path": dir + "/f", "real_path": dir + "/f", "kind": "absent",
+		"_become": true, "_become_method": "doas", "_become_user": "operator"}}
+	ex := NewRollbackExecutor(nil, modules.NewRegistry(), &mockLogger{})
+	_, err = ex.Undo(t.Context(), task)
+	var kept *KeptError
+	require.ErrorAs(t, err, &kept)
+	assert.True(t, kept.Irreversible)
 }

@@ -215,21 +215,24 @@ func (n *names) group(id uint32) string {
 // what is not a file
 func probe(ids *names, limit int, path string) ([]byte, error) {
 	record, err := probeEntry(ids, limit, path)
-	if err == nil && os.PathSeparator == '/' && filepath.IsAbs(path) && !strings.HasSuffix(path, "/.") {
-		// Resolve links before "..", as the host does.
-		target := strings.TrimRight(path, "/")
-		for strings.HasSuffix(target, "/.") {
-			target = strings.TrimRight(strings.TrimSuffix(target, "/."), "/")
-		}
-		parent, _ := filepath.Split(target)
-		if parent == "" {
+	if err != nil || os.PathSeparator != '/' || !filepath.IsAbs(path) {
+		return record, err
+	}
+	// Split before cleaning: the host follows links before "..".
+	target := strings.TrimRight(path, "/")
+	parent, name := filepath.Split(target)
+	if name == "" || name == "." || name == ".." {
+		return record, nil
+	}
+	if target != path {
+		if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 {
 			return record, nil
 		}
-		if real := realParent(parent); real != "" && real != filepath.Clean(parent) {
-			record = append(record, "R:"+base64.StdEncoding.EncodeToString([]byte(real))+"\n"...)
-		}
 	}
-	return record, err
+	if real := realParent(parent); real != "" {
+		record = append(record, "R:"+base64.StdEncoding.EncodeToString([]byte(real))+"\n"...)
+	}
+	return record, nil
 }
 
 // Resolve the existing part only. A dangling link is not a missing directory.
@@ -256,6 +259,9 @@ func realParent(dir string) string {
 		}
 		var name string
 		dir, name = filepath.Split(dir)
+		if name == ".." {
+			return ""
+		}
 		suffix = filepath.Join(name, suffix)
 	}
 }

@@ -239,6 +239,29 @@ func TestClaimRealPath(t *testing.T) {
 	assert.Equal(t, "/b/f", r.Before["real_path"])
 	assert.Equal(t, next, r.FirstApplied)
 	add("", "absent")
-	assert.Equal(t, OriginCreated, r.Origin)
-	assert.NotContains(t, r.Before, "real_path")
+	assert.Equal(t, OriginAdopted, r.Origin)
+	assert.Equal(t, "/b/f", r.Before["real_path"])
+	assert.Equal(t, next, r.FirstApplied)
+}
+
+func TestOrphanFileAlias(t *testing.T) {
+	for _, kind := range []string{"file", "absent"} {
+		st := &State{}
+		alias := fileRes("/current/f", kind)
+		alias.Before["real_path"] = "/a/f"
+		direct := fileRes("/a/f", "file")
+		st.Update(run(true, []string{"old", "live"}, nil, task("old", alias), task("live", direct)))
+		next := run(true, []string{"live"}, nil)
+		assert.Empty(t, st.Update(next))
+		assert.Contains(t, next.Result.Kept, "kept: file /current/f on h, /a/f is the same file (live)")
+		require.Len(t, st.Resources, 2)
+		assert.Empty(t, st.Find("h", "file", alias.ID).Tasks)
+		require.Len(t, st.Update(run(true, nil, nil)), 2)
+	}
+	st := &State{}
+	alias := fileRes("/current/f", "file")
+	alias.Before["real_path"] = "/a/f"
+	st.claim("other", claim{key: "live", res: alias}, time.Now())
+	st.Update(run(true, []string{"old"}, nil, task("old", fileRes("/a/f", "absent"))))
+	require.Len(t, st.Update(run(true, nil, nil)), 1)
 }
