@@ -19,30 +19,14 @@ var freeFormModules = map[string]string{"command": "cmd", "shell": "cmd", "win_c
 // options of the free-form modules that may be written inline as key=value
 var inlineOption = regexp.MustCompile(`(^|\s)(chdir|creates|removes|executable|stdin)=("[^"]*"|'[^']*'|\S+)`)
 
-// applyShortForm finds the module of a task written in a short form; it does
-// nothing when the module is already known or the task has no single
-// module key
-func (t *Task) applyShortForm(taskMap map[string]interface{}, reserved map[string]bool) error {
+func (t *Task) applyShortForm(taskMap map[string]interface{}, key string) error {
 	if local, ok := taskMap["local_action"]; ok {
 		return t.applyLocalAction(local)
 	}
 	if action, ok := taskMap["action"]; ok && (t.Module == "" || t.Module == "action") {
 		return t.applyAction(action, "action")
 	}
-	if t.Module != "" {
-		return nil
-	}
-	var key string
-	for k := range taskMap {
-		if reserved[k] {
-			continue
-		}
-		if key != "" {
-			return nil // more than one candidate: let validation report it
-		}
-		key = k
-	}
-	if key == "" {
+	if t.Module != "" || key == "" {
 		return nil
 	}
 
@@ -52,6 +36,12 @@ func (t *Task) applyShortForm(taskMap map[string]interface{}, reserved map[strin
 	case map[string]interface{}:
 		for k, val := range v {
 			args[k] = val
+		}
+	case map[any]any:
+		for k, val := range v {
+			if name, ok := k.(string); ok {
+				args[name] = val
+			}
 		}
 	case string:
 		parsed, err := shortFormArgs(key, v)

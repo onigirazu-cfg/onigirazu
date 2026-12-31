@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -289,7 +290,8 @@ func TestTaskMarshalYAML_EdgeCases(t *testing.T) {
 
 		// Unmarshal and verify round-trip
 		var unmarshaled Task
-		err = yaml.Unmarshal(data, &unmarshaled)
+		// a task is an include or runs a module, not both
+		err = yaml.Unmarshal([]byte(strings.Replace(yamlStr, "include: tasks.yml\n", "", 1)), &unmarshaled)
 		if err != nil {
 			t.Fatalf("Failed to unmarshal: %v", err)
 		}
@@ -317,9 +319,6 @@ func TestTaskMarshalYAML_EdgeCases(t *testing.T) {
 		}
 		if unmarshaled.FailedWhen != task.FailedWhen {
 			t.Errorf("FailedWhen: expected %q, got %q", task.FailedWhen, unmarshaled.FailedWhen)
-		}
-		if unmarshaled.Include != task.Include {
-			t.Errorf("Include: expected %q, got %q", task.Include, unmarshaled.Include)
 		}
 		if unmarshaled.Serial != task.Serial {
 			t.Errorf("Serial: expected %v, got %v", task.Serial, unmarshaled.Serial)

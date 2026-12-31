@@ -128,7 +128,7 @@ func newClient(host types.Host, hostKeyManager *HostKeyManager, lg Logger, dial 
 	var auth []ssh.AuthMethod
 
 	// Try key-based authentication first
-	keyFile := host.KeyFile
+	keyFile := ExpandHome(host.KeyFile)
 	useDefaultKey := false
 	if keyFile == "" {
 		keyFile = getDefaultSSHKey()
@@ -330,14 +330,21 @@ func Container(host types.Host) (runtime, name string, ok bool) {
 	return "", "", false
 }
 
+// IsLocalConnection recognizes the local connection plugin.
+func IsLocalConnection(name string) bool {
+	return name == "local" || name == "ansible.builtin.local" || name == "ansible.legacy.local"
+}
+
 // IsLocal checks if the host is localhost
 func IsLocal(host types.Host) bool {
 	// An explicit connection type wins
 	for _, key := range []string{"onigirazu_connection", "ansible_connection"} {
-		switch host.Vars[key] {
-		case "local":
+		name, _ := host.Vars[key].(string)
+		if IsLocalConnection(name) {
 			return true
-		case "ssh":
+		}
+		switch name {
+		case "ssh", "ansible.builtin.ssh", "ansible.legacy.ssh":
 			return false
 		}
 	}
@@ -566,7 +573,7 @@ func withCertificate(signer ssh.Signer, keyFile string, host types.Host) (ssh.Si
 	certFile := ""
 	for _, key := range []string{"onigirazu_ssh_certificate_file", "ansible_ssh_certificate_file"} {
 		if v, ok := host.Vars[key].(string); ok && v != "" {
-			certFile = expandHome(v)
+			certFile = ExpandHome(v)
 		}
 	}
 	explicit := certFile != ""
@@ -628,6 +635,12 @@ func sshconfigGet(alias, key string) string {
 	return v
 }
 
+func explicitPort(host types.Host) bool {
+	return host.Vars["_original_port"] == 22 || slices.ContainsFunc(types.ConnectionNames["ansible_port"], func(name string) bool {
+		return host.Vars[name] != nil
+	})
+}
+
 // applySSHConfig fills a host from the ssh config stanza of its name (an
 // alias such as "web1" with HostName, Port, User, IdentityFile, ProxyJump):
 // only what the inventory left empty, and the address only when it is the
@@ -646,12 +659,7 @@ func applySSHConfig(host *types.Host, get func(alias, key string) string) {
 			host.Address = v
 		}
 	}
-	// the inventory defaults the port to 22: a port is explicit only when
-	// the host says so
-	explicitPort := slices.ContainsFunc(types.ConnectionNames["ansible_port"], func(name string) bool {
-		return host.Vars[name] != nil
-	})
-	if host.Port == 0 || (host.Port == 22 && !explicitPort) {
+	if host.Port == 0 || (host.Port == 22 && !explicitPort(*host)) {
 		if v := get(alias, "Port"); v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
 				host.Port = n
@@ -663,7 +671,7 @@ func applySSHConfig(host *types.Host, get func(alias, key string) string) {
 	}
 	if host.KeyFile == "" && host.Password == "" {
 		if v := get(alias, "IdentityFile"); v != "" && v != "~/.ssh/identity" {
-			if p := expandHome(v); fileExists(p) {
+			if p := ExpandHome(v); fileExists(p) {
 				host.KeyFile = p
 			}
 		}

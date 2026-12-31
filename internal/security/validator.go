@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/ssh"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -530,7 +531,7 @@ func (sv *SecurityValidator) isValidHostname(hostname string) bool {
 }
 
 func (sv *SecurityValidator) validateKeyFile(keyFile string) error {
-	info, err := os.Stat(keyFile)
+	info, err := os.Stat(ssh.ExpandHome(keyFile))
 	if err != nil {
 		return fmt.Errorf("key file not found: %v", err)
 	}
@@ -873,8 +874,12 @@ func (sv *SecurityValidator) validatePlay(play types.Play) ValidationResult {
 		Metadata:   make(map[string]interface{}),
 	}
 
-	// Validate each task in the play
+	for _, warning := range play.Warnings {
+		result.addWarning("play_keyword", warning, play.Name, "Remove the unsupported keyword")
+	}
+	defaults := play.TaskDefaults()
 	for _, task := range play.Tasks {
+		task.InheritDefaults(&defaults)
 		taskResult := sv.ValidateTask(task)
 		result.merge(taskResult)
 	}

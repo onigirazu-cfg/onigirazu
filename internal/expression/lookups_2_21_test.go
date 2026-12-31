@@ -72,3 +72,12 @@ func TestLookups221(t *testing.T) {
 	require.NoError(t, err)
 	assert.Regexp(t, `^\d{8}$`, dn)
 }
+
+func TestInventoryHostnamesPatterns(t *testing.T) {
+	vars := map[string]any{"groups": map[string]any{"all": []any{"b", "a", "c"}, "web": []any{"b", "a"}}}
+	got, err := lookupInventoryHostnames(vars, []any{"&we*:!~a"})
+	require.NoError(t, err)
+	require.Equal(t, []any{"b"}, got)
+	_, err = lookupInventoryHostnames(vars, []any{"~["})
+	require.ErrorContains(t, err, "~[")
+}

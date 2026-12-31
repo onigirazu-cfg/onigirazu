@@ -120,6 +120,14 @@ func buildVerifyReport(playbook string, result *types.PlaybookResult) *VerifyRep
 						}
 					}
 				}
+				if len(checks) == 0 { // hidden by no_log: only the numbers
+					passed, _ := t.Output["passed"].(int)
+					failed, _ := t.Output["failed"].(int)
+					h.Passed, h.Failed = h.Passed+passed, h.Failed+failed
+					if passed+failed > 0 {
+						continue
+					}
+				}
 				if len(checks) == 0 && t.Failed {
 					r.Errors[host.Host] = logger.Scrub(t.Error)
 					continue

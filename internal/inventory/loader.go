@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ type MultiSourceLoader struct {
 	hostMap      map[string]*types.Host
 	groupMap     map[string]*types.Group
 	bareKept     map[groupMember]bool // hosts kept without settings
+	groupsOnly   string               // Ansible YAML source waiting for hosts
 	joined       joinedHosts
 	hostOrder    []string // Track insertion order for last-occurrence-wins
 	loadingMutex sync.Mutex
@@ -47,6 +49,11 @@ type MultiSourceLoader struct {
 	// more directories with group_vars/ and host_vars/ (the playbook's),
 	// read after the sources, so they win
 	extraVarsDirs []string
+	// those of the sources; read when all hosts and groups are known
+	varsDirs []string
+	// group_vars of each directory: group -> number of the directory -> variables
+	groupVarsDirs map[string][]map[string]interface{}
+	varsDirsRead  int
 }
 
 // TrackSources enables variable source tracking for subsequent loads.
@@ -103,10 +110,13 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 	}
 
 	// Reset state
+	msl.groupsOnly = ""
 	msl.hostMap = make(map[string]*types.Host)
 	msl.groupMap = make(map[string]*types.Group)
 	msl.hostOrder = make([]string, 0)
 	msl.bareKept = make(map[groupMember]bool)
+	msl.varsDirs, msl.varsDirsRead = nil, 0
+	msl.groupVarsDirs = make(map[string][]map[string]interface{})
 	msl.joined = joinedHosts{hosts: make(map[string]*joinedHost)}
 	msl.groupVarsFiles = make(map[string]map[string]interface{})
 	msl.hostVarsFiles = make(map[string]map[string]interface{})
@@ -130,9 +140,19 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 		}
 	}
 
+	if msl.groupsOnly != "" && len(msl.joined.hosts) == 0 {
+		return nil, fmt.Errorf("%s: no valid hosts found in Ansible inventory", msl.groupsOnly)
+	}
 	msl.finishKept()
 	msl.finishJoined()
+	msl.linkBareHosts()
+	msl.finishUngrouped()
 
+	for _, dir := range msl.varsDirs {
+		if err := msl.loadVarsDirs(dir); err != nil {
+			return nil, fmt.Errorf("failed to load group_vars/host_vars: %w", err)
+		}
+	}
 	for _, dir := range msl.extraVarsDirs {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
@@ -146,8 +166,9 @@ func (msl *MultiSourceLoader) LoadFromMultipleSources(
 
 	// Build final inventory with merged data
 	inventory := &types.Inventory{
-		Hosts:  msl.buildHostsList(),
-		Groups: msl.groupMap,
+		Hosts:         msl.buildHostsList(),
+		LocalhostVars: msl.hostVarsFiles["localhost"],
+		Groups:        msl.groupMap,
 	}
 
 	if msl.trackSources {
@@ -195,9 +216,7 @@ func (msl *MultiSourceLoader) loadSingleSource(ctx context.Context, path string)
 	if info.IsDir() {
 		varsDir = absPath
 	}
-	if err := msl.loadVarsDirs(varsDir); err != nil {
-		return fmt.Errorf("failed to load group_vars/host_vars: %w", err)
-	}
+	msl.varsDirs = append(msl.varsDirs, varsDir)
 
 	// Handle different source types
 	if info.IsDir() {
@@ -333,7 +352,9 @@ func (msl *MultiSourceLoader) loadStaticFile(ctx context.Context, filePath strin
 		return fmt.Errorf("failed to parse inventory file: %w", err)
 	}
 
-	// Merge the loaded inventory
+	if inventory != nil && inventory.AnsibleGroupsOnly {
+		msl.groupsOnly = filePath
+	}
 	msl.mergeInventorySource(inventory, filePath)
 
 	return nil
@@ -561,7 +582,7 @@ func (msl *MultiSourceLoader) replaceHostVars(name string, host *types.Host, onl
 			continue
 		}
 		for k, v := range host.Vars {
-			if _, set := entry.Vars[k]; !set {
+			if _, set := entry.Vars[k]; !set || k == "_original_port" {
 				continue
 			}
 			entry.Vars[k] = v
@@ -602,8 +623,10 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			if host.Address != "" && host.Address != existingHost.Address {
 				existingHost.Address = host.Address
 			}
-			if host.Port != 0 && host.Port != existingHost.Port {
+			if host.Port != 0 && host.Vars["_original_port"] != 0 {
+				existingHost.ListDefault = false
 				existingHost.Port = host.Port
+				delete(existingHost.Vars, "_original_port") // the port is set now
 			}
 			if host.User != "" && host.User != existingHost.User {
 				existingHost.User = host.User
@@ -629,6 +652,9 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 					existingHost.Vars = make(map[string]interface{})
 				}
 				for k, v := range host.Vars {
+					if k == "_original_port" {
+						continue
+					}
 					existingHost.Vars[k] = v
 				}
 				msl.replaceHostVars(hostname, &host, false)
@@ -659,6 +685,17 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		}
 	}
 
+	// the hosts this source describes itself
+	defined := make(map[string]bool, len(inv.Hosts))
+	for i := range inv.Hosts {
+		defined[cmp.Or(inv.Hosts[i].Name, inv.Hosts[i].Address)] = true
+	}
+	for _, group := range inv.Groups {
+		for name, host := range group.Hosts {
+			defined[name] = defined[name] || !bareHost(name, host)
+		}
+	}
+
 	// Merge groups: the hosts and children of every source, the later entry of
 	// a host and the later value of a variable.
 	for groupName, group := range inv.Groups {
@@ -671,7 +708,8 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 			msl.groupMap[groupName] = &added
 			continue
 		}
-		if group.Hosts != nil {
+		// a file with groups only says nothing about the hosts of a group
+		if group.Hosts != nil && !inv.AnsibleGroupsOnly {
 			hosts := maps.Clone(group.Hosts)
 			for name := range hosts {
 				delete(msl.bareKept, groupMember{groupName, name})
@@ -681,6 +719,13 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 					hosts[name] = msl.keepHost(host)
 					if host == nil {
 						msl.bareKept[groupMember{groupName, name}] = true
+					}
+				} else if !defined[name] && bareHost(name, hosts[name]) && !bareHost(name, host) {
+					named := *host // the later source only names it
+					named.Kept = false
+					hosts[name] = &named
+					if msl.trackSources {
+						msl.sources.hostDefinitions[&named] = msl.sources.hostDefinitions[host]
 					}
 				}
 			}
@@ -704,7 +749,7 @@ func (msl *MultiSourceLoader) mergeInventory(inv *types.Inventory) {
 		for _, child := range existing.Children {
 			if !slices.Contains(children, child) {
 				children = append(children, child)
-				if group.Children != nil {
+				if group.Children != nil && (len(group.Children) > 0 || !inv.AnsibleGroupsOnly) {
 					kept[child] = true
 				}
 			}

@@ -17,6 +17,47 @@ script or a list of hosts.
 A file with another or no extension is detected from its content: executable script,
 plain list, then JSON, YAML, TOML and INI are tried in that order.
 
+## Host patterns
+
+A play's `hosts:` selects its targets. `--limit` narrows that selection.
+Both accept the same patterns.
+
+| Pattern | Meaning |
+|---------|---------|
+| `web:db`, `web,db`, `web db` | Hosts in either group, once each |
+| `web:&db` | Hosts in both groups |
+| `web:&db:!web3` | Hosts in both groups except `web3` |
+| `!web3` | All hosts except `web3` |
+| `we*`, `web?`, `web[ab]` | Case-sensitive globs on group and host names |
+| `~web\d+` | Names starting with `web` followed by digits |
+| `web[0]`, `web[-1]` | First or last host in `web` |
+| `web[0:2]`, `web[1:]` | First three hosts or all hosts from the second onward |
+
+Plain names and patterns are combined first. Each `&` narrows the result.
+Each `!` then removes hosts. With only `&` or `!` parts, selection starts with `all`.
+Subscripts count from zero in inventory order and include the end index.
+Regexes match from the start of a name and use Go's RE2 syntax. Lookahead
+is unsupported. An invalid regex stops the run,
+and so does an index a group does not have, such as `web[9]` with three hosts.
+
+One difference from Ansible: a glob or regex never matches the group `all` by its name. `a*` selects the
+hosts and groups that start with `a`. Ansible selects every host, because `all` starts with `a` too.
+
+## localhost
+
+If the inventory lists `localhost`, it gets its own variables and those of its
+groups, including `all`. Check its address and port before running a play.
+For example, `ansible_host: 192.0.2.9` sends tasks to that address.
+Without a connection type, an address or a port it runs on the control machine;
+Ansible connects over SSH then. `localhost` in a list such as
+`-i localhost,` is the control machine.
+
+Otherwise, naming `localhost` runs tasks on the control machine. It reads
+variables from `all`, `group_vars/all` and `host_vars/localhost`, but keeps
+`ansible_connection: local`. It belongs to no groups. Neither `all` nor
+globs select it. You can read `hostvars['localhost']` from any host, including
+facts from earlier plays. Loops over `hostvars` and `'localhost' in hostvars` do not see it.
+
 ## YAML
 
 ```yaml
@@ -119,7 +160,19 @@ themselves are removed. An unquoted `#` starts a comment even in the middle of a
 Outside quotes, a backslash escapes the next character. Inside double quotes it escapes
 only `"` and `\`. Single quotes keep every backslash, as in `ansible_user='CORP\admin'`.
 
-Hosts before the first section are in the group `ungrouped`, as in Ansible. A group may be
+INI variables have types, as in Ansible. `5`, `1.5`, `True`, `False`, `None`, `[1, 2]` and
+`{'k': 'v'}` are read as Python literals. `true`, `yes` and `0755` are text. In a `:vars`
+section the quotes around a whole value are removed, and a comment after a literal is
+dropped (`count=8 # note`). Between these quotes a backslash escapes the quote and itself,
+so write a network path as `'\\\\server\share'`. Unlike in Ansible, these stay text:
+
+- a number that would print differently, such as `1.10` or `1_000`
+- a list without brackets, such as `80,443`
+- a number or a list in a variable for a secret (its name contains `pass`, `pwd`, `secret`,
+  `token`, `credential` or `psk`, or ends with `key` or `pin`)
+
+Hosts before the first section are in the group `ungrouped`, as in Ansible. So is a host that is only in
+`[all]`. A host with a group in any inventory file is not. A group may be
 empty (`[pending]`, or `pending: {hosts: }` in YAML).
 
 A host may stand in several groups. Its lines in one file count as one: it is enough to
@@ -350,6 +403,7 @@ each row wins. For example, `ansible_ssh_user` in `group_vars/all.yml` wins over
 
 | Setting | Names in order of priority, highest first |
 |---------|------------------------------------------|
+| Connection type | `onigirazu_connection`, `ansible_connection` |
 | Address | `onigirazu_host`, `ansible_ssh_host`, `ansible_host` |
 | Port | `onigirazu_port`, `ansible_ssh_port`, `ansible_port` |
 | User | `onigirazu_user`, `ansible_ssh_user`, `ansible_user` |
@@ -367,13 +421,22 @@ As in Ansible, these variables given with `-e` override the inventory for every 
 (`-e ansible_user=ansible`, `-e @bootstrap.yml` with `ansible_password` and
 `ansible_become_password`).
 
-Connection address, user, port, password, private key and become password variables listed
+Connection type, address, user, port, password, private key and become password variables listed
 above, plus `ansible_ssh_common_args` and `ansible_ssh_extra_args`, may be templates.
 They are rendered per host before connecting, with the same precedence as task variables:
 play vars, then inventory vars (group vars < host vars), then `set_fact` from earlier plays,
 and `-e` extra vars last; `-e` wins. Plain strings are used as they are; a template that
 fails to render fails that host with `connection variables: ...`. With `delegate_to`, the
 delegate's own connection variables are used, rendered when the delegated task runs.
+The play keyword `connection:` accepts a string or template and supplies the type for
+the play's own hosts only when no variable sets it.
+An empty `onigirazu_connection` falls through to `ansible_connection`.
+When a play gathers facts again, a change of connection type or address bypasses the cache.
+Automatic rollback uses the resolved host of each change, including delegated tasks.
+Run snapshots save the target name and connection type. Managed state also saves the
+connection type for orphan cleanup. Both use the current inventory for credentials.
+
+On a task, neither `connection` nor `ansible_connection` sets the connection type.
 A play's own hosts are resolved once at play start, so task `vars:` and `set_fact` within
 that play do not change their connection. A template may use other templated variables
 (`ansible_user: "{{ login }}"` with `login: "{{ deploy_user }}"`).
@@ -395,10 +458,14 @@ as an empty string before connecting.
 
 As in Ansible, variables are also read from `group_vars/<group>.yml` and
 `host_vars/<host>.yml` (`.yaml`, `.json`, no extension, or a directory of such files
-merged in name order). They are looked up next to each inventory file, inside an
+merged in name order, those in its subdirectories too). For one name only the first of
+`<group>/` or `<group>`, `<group>.yml`, `<group>.yaml` and `<group>.json` is read, a warning
+names the others. They are looked up next to each inventory file, inside an
 inventory directory, and, for `apply`/`plan`/`drift`, next to the playbook (read last,
 so they win). They override variables written in the inventory itself: a value in
-`group_vars/all.yml` also wins over the `vars` of a child group in the inventory. A
+`group_vars/all.yml` also wins over the `vars` of a child group in the inventory. The files
+of a later directory win for all groups but `all`: `group_vars/site.yml` next to the playbook
+wins over `group_vars/web.yml` next to the inventory, even if `web` is a child of `site`. A
 host's own variables win over both.
 
 ## Several sources and directories
@@ -420,8 +487,8 @@ An empty group such as `pending:` is accepted. A cycle in group children, even a
 files, is an error that names the groups; lenient mode warns and skips the child.
 
 For a host's effective variables, the engine applies `all` first, then its groups in
-ascending inheritance depth and name order, then the `group_vars` files of the same groups
-in that order, then the host's own variables. Later
+ascending inheritance depth and name order, then the `group_vars` files: `all`, and for each
+directory the same groups in that order, then the host's own variables. Later
 assignments win, so child groups override parents and host variables override groups.
 
 When a host has different connection settings in several groups (in several files, or in the

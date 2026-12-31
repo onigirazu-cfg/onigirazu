@@ -268,6 +268,10 @@ func (p *ConnectionPool) getConnectionKey(host types.Host) string {
 		port = 22
 	}
 	key := fmt.Sprintf("%s@%s:%d", host.User, host.Address, port)
+	// A default 22 may connect to another port from SSH config.
+	if host.Port == 22 && explicitPort(host) {
+		key += "|explicit"
+	}
 	if host.KeyFile != "" || host.SSHArgs != "" {
 		sum := sha256.Sum256([]byte(host.SSHArgs + "\x00" + host.KeyFile))
 		key += fmt.Sprintf("|%x", sum[:8])

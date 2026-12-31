@@ -3,7 +3,7 @@ package rollback
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -20,8 +20,7 @@ type RestoreReport struct {
 // snapshot would hold. Unchanged results are skipped.
 func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.TaskResult) RestoreReport {
 	var report RestoreReport
-	var resources []ResourceSnapshot
-	for i, t := range results {
+	for i, t := range slices.Backward(results) {
 		if !t.Changed || t.Failed {
 			continue
 		}
@@ -30,18 +29,12 @@ func (re *RollbackExecutor) RestoreResults(ctx context.Context, results []types.
 			report.Irreversible = append(report.Irreversible, fmt.Sprintf("%s: %s (%s)", t.Host, t.TaskName, t.Module))
 			continue
 		}
-		resources = append(resources, res)
-	}
-	sort.SliceStable(resources, func(i, j int) bool {
-		return resources[i].RollbackOp.Order > resources[j].RollbackOp.Order
-	})
-	for i := range resources {
-		res := &resources[i]
-		if err := re.executeRollbackOperation(ctx, res); err != nil {
+		if err := re.executeRollbackOperation(ctx, &res, t.Target); err != nil {
 			report.Failed = append(report.Failed, fmt.Sprintf("%s: %s: %v", res.Host, res.Identifier, err))
 			continue
 		}
 		report.Undone++
 	}
+	slices.Reverse(report.Irreversible) // list kept changes in play order
 	return report
 }

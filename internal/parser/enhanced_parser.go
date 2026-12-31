@@ -22,6 +22,8 @@ import (
 
 // EnhancedParser provides advanced playbook parsing capabilities
 type EnhancedParser struct {
+	warningPlay           *types.Play
+	warnedFiles           map[string]bool
 	templateEngine        interfaces.TemplateEngine
 	logger                interfaces.Logger
 	variables             map[string]interface{}
@@ -65,7 +67,7 @@ func (p *EnhancedParser) SetModuleSyntaxValidator(validator *validator.ModuleSyn
 }
 
 // ParsePlaybook parses a playbook file with template rendering
-func (p *EnhancedParser) ParsePlaybook(ctx context.Context, filePath string) (*types.Playbook, error) {
+func (p EnhancedParser) ParsePlaybook(ctx context.Context, filePath string) (*types.Playbook, error) {
 	p.logger.Debug("Parsing playbook: %s", filePath)
 
 	// Read file content
@@ -79,7 +81,7 @@ func (p *EnhancedParser) ParsePlaybook(ctx context.Context, filePath string) (*t
 	// Rendering here would replace {{ variable }} with <no value> before execution.
 
 	// import_playbook items become the plays of the imported files
-	content, playDirs, err := expandImportPlaybooks(content, filepath.Dir(filePath), 0)
+	content, sources, err := expandImportPlaybooks(content, filePath, 0)
 	if err != nil {
 		return nil, fmt.Errorf("playbook %s: %w", filePath, err)
 	}
@@ -89,10 +91,18 @@ func (p *EnhancedParser) ParsePlaybook(ctx context.Context, filePath string) (*t
 	if err := yaml.Unmarshal(content, &playbook); err != nil {
 		return nil, fmt.Errorf("failed to parse YAML in playbook %s: %w", filePath, err)
 	}
+	// The parser copy keeps the set of files local to this load.
+	p.warnedFiles = make(map[string]bool)
+	seen := make(map[playSource]bool)
 	for i := range playbook.Plays {
 		playbook.Plays[i].BaseDir = filepath.Dir(filePath)
-		if i < len(playDirs) {
-			playbook.Plays[i].BaseDir = playDirs[i]
+		if i < len(sources) {
+			source := sources[i]
+			playbook.Plays[i].BaseDir = filepath.Dir(source.path)
+			if seen[source] {
+				playbook.Plays[i].Warnings = nil
+			}
+			seen[source] = true
 		}
 	}
 
@@ -120,6 +130,12 @@ func (p *EnhancedParser) ParsePlaybook(ctx context.Context, filePath string) (*t
 	// Load roles for each play (NEW v1.42.0)
 	if err := p.processRoles(ctx, &playbook, filepath.Dir(filePath)); err != nil {
 		return nil, fmt.Errorf("failed to process roles in playbook %s: %w", filePath, err)
+	}
+
+	for i := range playbook.Plays {
+		for _, warning := range playbook.Plays[i].Warnings {
+			p.logger.Warn("%s", warning)
+		}
 	}
 
 	// Validate module syntax if validator is available, the roles' tasks too
@@ -415,6 +431,7 @@ func (p *EnhancedParser) validateHost(host *types.Host, name string) error {
 func (p *EnhancedParser) processIncludes(ctx context.Context, playbook *types.Playbook, baseDir string) error {
 	// Process includes in each play
 	for i := range playbook.Plays {
+		p.warningPlay = &playbook.Plays[i]
 		dir := playDir(&playbook.Plays[i], baseDir)
 		p.roleLoader.rolesPath = filepath.Join(dir, "roles")
 		if err := p.processPlayIncludes(ctx, &playbook.Plays[i], dir); err != nil {
@@ -483,7 +500,7 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 		}
 		if task.Module == "include_role" || task.Module == "import_role" {
 			if err := p.loadIncludedRole(ctx, &task, depth); err != nil {
-				if task.Module == "import_role" {
+				if _, invalid := errors.AsType[types.TaskKeyError](err); invalid || task.Module == "import_role" {
 					return nil, err
 				}
 				// Report dynamic role errors only after the host passes its condition.
@@ -536,6 +553,7 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 			if !task.IncludeStatic {
 				included[i].IncludeGroups = append(included[i].IncludeGroups, includeID)
 			}
+			included[i].InheritDefaults(&task)
 			// the include's become; the included task's own settings win
 			if (task.BecomeSet || task.Become) && !included[i].BecomeSet {
 				included[i].Become, included[i].BecomeExpr, included[i].BecomeSet = task.Become, task.BecomeExpr, task.BecomeSet
@@ -582,6 +600,17 @@ func (p *EnhancedParser) expandIncludes(ctx context.Context, tasks []types.Task,
 	return out, nil
 }
 
+func (p *EnhancedParser) collectTaskWarnings(path string, tasks []types.Task) {
+	path = filepath.Clean(path)
+	if p.warningPlay != nil && !p.warnedFiles[path] {
+		if p.warnedFiles == nil {
+			p.warnedFiles = map[string]bool{}
+		}
+		p.warnedFiles[path] = true
+		p.warningPlay.AddTaskWarnings(tasks)
+	}
+}
+
 // loadIncludedTasks reads the tasks of an included file. They are rendered
 // at run time like any other task, with the variables of each host.
 func (p *EnhancedParser) loadIncludedTasks(ctx context.Context, path string) ([]types.Task, error) {
@@ -601,6 +630,7 @@ func (p *EnhancedParser) loadIncludedTasks(ctx context.Context, path string) ([]
 		}
 	}
 
+	p.collectTaskWarnings(path, tasks)
 	p.logger.Debug("Loaded %d tasks from included file: %s", len(tasks), path)
 	return tasks, nil
 }
@@ -654,13 +684,14 @@ func (p *EnhancedParser) processRoles(ctx context.Context, playbook *types.Playb
 		// Update role loader's path if playbook has custom path
 		p.roleLoader.rolesPath = filepath.Join(playDir(&playbook.Plays[i], baseDir), "roles")
 
+		p.warningPlay = &playbook.Plays[i]
 		// Load each role
 		for _, roleRef := range play.Roles {
 			role, err := p.roleLoader.LoadRole(ctx, roleRef)
 			if err != nil {
 				return fmt.Errorf("failed to load role %s: %w", roleRef.Name, err)
 			}
-			expanded, err := p.expandRole(ctx, role, 0)
+			expanded, err := p.expandRole(ctx, role, 0, false)
 			if err != nil {
 				return err
 			}

@@ -10,14 +10,7 @@
 - name: "Deploy application with Bitwarden secrets"
   hosts: webservers
 
-  # Configure secret providers
-  secrets:
-    - type: bitwarden
-      config:
-        server: "https://vault.bitwarden.com"  # Optional, defaults to bitwarden.com
-        # session_token: "your-session-token"   # Optional, uses BW_SESSION env var if not set
-        cache_ttl: 300                          # Cache secrets for 5 minutes
-
+  # Configure the secrets provider in onigirazu.yml.
   vars:
     app_name: "myapp"
     app_version: "1.0.0"

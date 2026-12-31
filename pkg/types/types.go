@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +24,7 @@ type Host struct {
 	// Kept: the group has this entry from an earlier inventory source and the
 	// later one does not list the host. Entries of the host in other groups win.
 	Kept                  bool   `yaml:"-" json:"-"`
+	ImplicitLocalhost     bool   `yaml:"-" json:"-"`
 	InventorySnapshot     bool   `yaml:"-" json:"-"` // merged inventory view, refreshable by add_host
 	Name                  string `yaml:"name"`
 	Address               string `yaml:"address"`
@@ -42,6 +46,11 @@ type Host struct {
 	// PortInName: the port is only in the name of the host (web:2222), so it
 	// counts only when no earlier inventory source lists the host.
 	PortInName bool `yaml:"-" json:"-"`
+	// INI and simple lists ignore a plain group port even when the host omits it.
+	ListDefault bool `yaml:"-" json:"-"`
+	// Only the defaults supplied by the play survive in rollback snapshots.
+	PlayUser string `yaml:"-" json:"-"`
+	PlayPort int    `yaml:"-" json:"-"`
 	// Emptied has the settings an INI line sets to nothing: the value of an
 	// earlier inventory source does not come back.
 	Emptied []string `yaml:"-" json:"-"`
@@ -56,6 +65,29 @@ type Host struct {
 	// Environment of the current task, set by the registry for the executor
 	Environment  map[string]string `yaml:"-" json:"-"`
 	BecomeMethod string            `yaml:"-" json:"-"`
+}
+
+// ConnectionType returns the short name of the explicit connection type, ""
+// if none is set. Another value connects over SSH; it is not returned as it
+// is, a wrong template could hold a secret.
+func (h Host) ConnectionType() string {
+	name, _ := h.Vars["onigirazu_connection"].(string)
+	if name == "" {
+		name, _ = h.Vars["ansible_connection"].(string)
+	}
+	switch name {
+	case "":
+		return ""
+	case "local", "ansible.builtin.local", "ansible.legacy.local":
+		return "local"
+	case "docker", "community.docker.docker":
+		return "docker"
+	case "podman", "containers.podman.podman":
+		return "podman"
+	case "winrm", "ansible.builtin.winrm", "ansible.legacy.winrm":
+		return "winrm"
+	}
+	return "ssh"
 }
 
 // UnmarshalYAML implements custom YAML unmarshaling for Host
@@ -188,13 +220,16 @@ func (h *Host) UnmarshalJSON(data []byte) error {
 
 // Inventory represents a host inventory
 type Inventory struct {
-	Hosts  []Host            `yaml:"hosts"`
-	Groups map[string]*Group `yaml:"groups,omitempty"`
+	AnsibleGroupsOnly bool              `yaml:"-" json:"-"` // another source must supply hosts
+	LocalhostVars     map[string]any    `yaml:"-" json:"-"` // host_vars for implicit localhost
+	Hosts             []Host            `yaml:"hosts"`
+	Groups            map[string]*Group `yaml:"groups,omitempty"`
 }
 
 // Task represents a single task
 type Task struct {
-	Name string `yaml:"name"`
+	Warnings []string `yaml:"-" json:"-"`
+	Name     string   `yaml:"name"`
 	// NameGenerated: the task had no name and the parser gave it one; results
 	// show the module name instead, as Ansible does (keys keep the name)
 	NameGenerated bool                   `yaml:"-" json:"-"`
@@ -211,12 +246,14 @@ type Task struct {
 	// true for any loop item ignores the whole task (ansible-core 2.21)
 	IgnoreErrorsExpr string `yaml:"-" json:"-"`
 	// IgnoreUnreachable keeps an unreachable host's failure from failing the task
-	IgnoreUnreachable bool `yaml:"ignore_unreachable,omitempty"`
+	IgnoreUnreachable    bool `yaml:"ignore_unreachable,omitempty"`
+	IgnoreUnreachableSet bool `yaml:"-" json:"-"`
 	// BreakWhen ends a loop after the item whose result makes it true
 	BreakWhen   string        `yaml:"break_when,omitempty"`
 	Tags        []string      `yaml:"tags,omitempty"`
 	Notify      []string      `yaml:"notify,omitempty"`
 	Listen      string        `yaml:"listen,omitempty"`
+	TimeoutSet  bool          `yaml:"-" json:"-"`
 	Timeout     time.Duration `yaml:"timeout,omitempty"`
 	Retries     int           `yaml:"retries,omitempty"`
 	Delay       time.Duration `yaml:"delay,omitempty"`
@@ -237,6 +274,8 @@ type Task struct {
 	IncludeError error `yaml:"-" json:"-"`
 	// Diff asks modules for the before/after of what they change (--diff)
 	Diff bool `yaml:"-" json:"-"`
+	// ShowDiff is the keyword diff: it wins over --diff
+	ShowDiff *bool `yaml:"diff,omitempty"`
 	// RetriesExpr and DelayExpr are retries/delay given as templates,
 	// rendered per host
 	RetriesExpr string `yaml:"-" json:"-"`
@@ -262,7 +301,8 @@ type Task struct {
 	// Vars are variables of this task only
 	Vars map[string]interface{} `yaml:"vars,omitempty"`
 	// NoLog hides the task's arguments, output and errors from logs and state
-	NoLog bool `yaml:"no_log,omitempty"`
+	NoLog    bool `yaml:"no_log,omitempty"`
+	NoLogSet bool `yaml:"-" json:"-"`
 	// Throttle limits how many hosts run the task at once (a number or a
 	// template of one)
 	Throttle string `yaml:"throttle,omitempty"`
@@ -293,12 +333,69 @@ type Task struct {
 	OnceGroup string `yaml:"-" json:"-"`
 }
 
-// UnmarshalYAML implements custom YAML unmarshaling for Task
-// Supports both old syntax (with args:) and new syntax (inline args)
-func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
-	// First try to unmarshal as a map to get all fields
+// TaskKeyError identifies invalid task keys in files loaded during expansion.
+type TaskKeyError string
+
+func (e TaskKeyError) Error() string { return string(e) }
+
+// taskAction checks Ansible syntax before any key can be mistaken for a module.
+func (t *Task) taskAction(fields map[string]any, reserved map[string]bool, line int) (string, error) {
+	var actions, unsupported []string
+	keys := slices.Sorted(maps.Keys(fields))
+	for _, key := range keys {
+		v := fields[key]
+		switch key {
+		case "collections":
+			continue
+		case "any_errors_fatal", "become_exe", "become_flags", "connection", "debugger", "module_defaults", "port", "remote_user":
+			if v == nil || v == "" || key == "debugger" && v == "never" {
+				continue
+			}
+			if defaults, ok := v.(map[string]any); key == "module_defaults" && ok && len(defaults) == 0 {
+				continue
+			}
+			unsupported = append(unsupported, key)
+		case "block", "include", "include_tasks", "import_tasks":
+			actions = append(actions, key)
+		default:
+			if !reserved[key] {
+				actions = append(actions, key)
+			}
+		}
+	}
+	name := t.Name
+	if name == "" && len(actions) > 0 {
+		name = actions[0]
+	}
+	label := fmt.Sprintf("line %d: task %q", line, name)
+	for _, key := range unsupported {
+		t.Warnings = append(t.Warnings, fmt.Sprintf("task %q: %s is not supported and has no effect", name, key))
+	}
+	if len(actions) > 1 {
+		return "", TaskKeyError(fmt.Sprintf("%s: conflicting action statements: %s", label, strings.Join(actions, ", ")))
+	}
+	if _, block := fields["block"]; block {
+		for _, key := range keys {
+			switch key {
+			case "register", "loop", "loop_control", "until", "retries", "delay", "changed_when", "failed_when", "async", "poll":
+			default:
+				if !strings.HasPrefix(key, "with_") {
+					continue
+				}
+			}
+			return "", TaskKeyError(fmt.Sprintf("%s: '%s' is not a valid attribute for a block", label, key))
+		}
+	}
+	if len(actions) == 1 && !reserved[actions[0]] {
+		return actions[0], nil
+	}
+	return "", nil
+}
+
+// UnmarshalYAML accepts both explicit module: and Ansible task syntax.
+func (t *Task) UnmarshalYAML(value *yaml.Node) error {
 	var taskMap map[string]interface{}
-	if err := unmarshal(&taskMap); err != nil {
+	if err := value.Decode(&taskMap); err != nil {
 		return err
 	}
 	shortModuleKeys(taskMap)
@@ -338,6 +435,7 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		"rescue":             true,
 		"always":             true,
 		"check_mode":         true,
+		"diff":               true,
 		"environment":        true,
 		"vars":               true,
 		"no_log":             true,
@@ -357,13 +455,40 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		}
 	}
 
+	t.Name, _ = taskMap["name"].(string)
+	var action string
+	if _, explicit := taskMap["module"]; !explicit {
+		var err error
+		action, err = t.taskAction(taskMap, reservedFields, value.Line)
+		if err != nil {
+			return err
+		}
+	}
+
 	t.Environment = taskMap["environment"]
 	t.DelegateFacts, _ = yamlBool(taskMap["delegate_facts"])
 	if vars, ok := taskMap["vars"].(map[string]interface{}); ok {
 		t.Vars = vars
 	}
-	if noLog, ok := yamlBool(taskMap["no_log"]); ok {
-		t.NoLog = noLog
+	for _, key := range []string{"no_log", "check_mode", "diff", "ignore_unreachable"} {
+		raw := taskMap[key]
+		if raw == nil {
+			continue
+		}
+		v, ok := keywordBool(key, raw)
+		if !ok {
+			return fmt.Errorf("%s is not a boolean", key)
+		}
+		switch key {
+		case "check_mode":
+			t.CheckMode = &v
+		case "diff":
+			t.ShowDiff = &v
+		case "no_log":
+			t.NoLog, t.NoLogSet = v, true
+		case "ignore_unreachable":
+			t.IgnoreUnreachable, t.IgnoreUnreachableSet = v, true
+		}
 	}
 	if keep, ok := yamlBool(taskMap["prevent_destroy"]); ok {
 		t.PreventDestroy = keep
@@ -438,31 +563,15 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		t.Loop = &Loop{Lookup: name, Terms: value}
 	}
 
-	// check_mode: false runs the task for real in a check run; true checks
-	// it in a normal run
-	if check, ok := yamlBool(taskMap["check_mode"]); ok {
-		t.CheckMode = &check
+	// Decode nested tasks from the original nodes to keep their line numbers.
+	if taskMap["block"] != nil || taskMap["rescue"] != nil || taskMap["always"] != nil {
+		var nested struct{ Block, Rescue, Always []Task }
+		if err := value.Decode(&nested); err != nil {
+			return err
+		}
+		t.Block, t.Rescue, t.Always = nested.Block, nested.Rescue, nested.Always
 	}
 
-	// block / rescue / always: nested task lists
-	for key, target := range map[string]*[]Task{"block": &t.Block, "rescue": &t.Rescue, "always": &t.Always} {
-		raw, ok := taskMap[key]
-		if !ok {
-			continue
-		}
-		data, err := yaml.Marshal(raw)
-		if err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
-		if err := yaml.Unmarshal(data, target); err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
-	}
-
-	// Extract basic fields
-	if name, ok := taskMap["name"].(string); ok {
-		t.Name = name
-	}
 	// Extract module field first (will be overridden later if it's a map)
 	if module, ok := taskMap["module"].(string); ok {
 		t.Module = module
@@ -483,9 +592,6 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		t.IgnoreErrorsExpr = s
 	}
 	// an invalid ignore_errors value is false, as in ansible-core 2.21
-	if v, ok := yamlBool(taskMap["ignore_unreachable"]); ok {
-		t.IgnoreUnreachable = v
-	}
 	t.BreakWhen = conditionValue(taskMap["break_when"])
 	// include, include_tasks and import_tasks are expanded by the parser
 	for _, key := range []string{"include", "include_tasks", "import_tasks"} {
@@ -557,6 +663,7 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	case string:
 		t.Notify = []string{notify}
 	case []interface{}:
+		t.Notify = []string{} // an empty list stops the notify of a block
 		for _, n := range notify {
 			if nStr, ok := n.(string); ok {
 				t.Notify = append(t.Notify, nStr)
@@ -580,8 +687,12 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	}
 
 	// Handle duration fields
-	if d, ok := durationValue(taskMap["timeout"]); ok {
-		t.Timeout = d
+	if raw := taskMap["timeout"]; raw != nil {
+		d, ok := durationValue(raw)
+		if !ok || d < 0 {
+			return fmt.Errorf("timeout must be a non-negative duration or number of seconds")
+		}
+		t.Timeout, t.TimeoutSet = d, true
 	}
 	if d, ok := durationValue(taskMap["delay"]); ok {
 		t.Delay = d
@@ -719,46 +830,10 @@ func (t *Task) UnmarshalYAML(unmarshal func(interface{}) error) error {
 					}
 				}
 			}
-		} else {
-			// New simplified syntax: check for non-reserved fields that are maps
-			// These represent module definitions (e.g., package:, user:, template:)
-			moduleFound := false
-			for key, value := range taskMap {
-				if !reservedFields[key] {
-					// Check if this field is a map (indicating it's a module definition)
-					if moduleMap, ok := value.(map[string]interface{}); ok {
-						// This is the new syntax: field name is the module name
-						t.Module = key
-						t.Args = moduleMap
-						moduleFound = true
-						break
-					} else if moduleMapInterface, ok := value.(map[interface{}]interface{}); ok {
-						// Handle map[interface{}]interface{} (YAML default)
-						t.Module = key
-						t.Args = make(map[string]interface{})
-						for k, v := range moduleMapInterface {
-							if keyStr, ok := k.(string); ok {
-								t.Args[keyStr] = v
-							}
-						}
-						moduleFound = true
-						break
-					}
-				}
-			}
-
-			// If no module found with new syntax, fallback to inline args
-			if !moduleFound {
-				for key, value := range taskMap {
-					if !reservedFields[key] {
-						t.Args[key] = value
-					}
-				}
-			}
 		}
 	}
 
-	if err := t.applyShortForm(taskMap, reservedFields); err != nil {
+	if err := t.applyShortForm(taskMap, action); err != nil {
 		return err
 	}
 	CanonicalArgs(t.Module, t.Args)
@@ -825,7 +900,19 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 	if t.Listen != "" {
 		result["listen"] = t.Listen
 	}
-	if t.Timeout > 0 {
+	if t.NoLogSet || t.NoLog {
+		result["no_log"] = t.NoLog
+	}
+	if t.IgnoreUnreachableSet || t.IgnoreUnreachable {
+		result["ignore_unreachable"] = t.IgnoreUnreachable
+	}
+	if t.CheckMode != nil {
+		result["check_mode"] = *t.CheckMode
+	}
+	if t.ShowDiff != nil {
+		result["diff"] = *t.ShowDiff
+	}
+	if t.TimeoutSet || t.Timeout > 0 {
 		result["timeout"] = t.Timeout.String()
 	}
 	if t.Retries > 0 {
@@ -864,6 +951,16 @@ func (t *Task) MarshalYAML() (interface{}, error) {
 
 // Play represents a set of tasks to execute
 type Play struct {
+	Warnings          []string      `yaml:"-" json:"-"`
+	CheckMode         *bool         `yaml:"check_mode,omitempty"`
+	ShowDiff          *bool         `yaml:"diff,omitempty"`
+	NoLog             bool          `yaml:"no_log,omitempty"`
+	IgnoreUnreachable bool          `yaml:"ignore_unreachable,omitempty"`
+	Timeout           time.Duration `yaml:"timeout,omitempty"`
+
+	RemoteUser   string                 `yaml:"remote_user,omitempty" json:"remote_user,omitempty"`
+	Port         any                    `yaml:"port,omitempty" json:"port,omitempty"`
+	Connection   string                 `yaml:"connection,omitempty" json:"connection,omitempty"`
 	Name         string                 `yaml:"name"`
 	Hosts        string                 `yaml:"hosts"`
 	Vars         map[string]interface{} `yaml:"vars,omitempty"`
@@ -952,6 +1049,13 @@ func (pb *Playbook) UnmarshalYAML(unmarshal func(interface{}) error) error {
 
 // TaskResult represents the result of task execution
 type TaskResult struct {
+	// ShowDiff: diff: true of the task, its change is printed without --diff
+	ShowDiff bool `yaml:"-" json:"-"`
+	// Target holds credentials. Only the name and connection type may be saved.
+	Target     *Host  `json:"-" yaml:"-"`
+	Connection string `json:"-" yaml:"-"` // saved type for orphan cleanup
+	UndoUser   string `json:"-" yaml:"-"` // saved login of the play for orphan cleanup
+	UndoPort   int    `json:"-" yaml:"-"` // and its port
 	// Before is what a file module found before changing it (for rollback);
 	// kept out of every output
 	Before   map[string]interface{} `json:"-" yaml:"-"`
@@ -1357,9 +1461,10 @@ var WithLookups = map[string]bool{
 
 // Group represents a host group
 type Group struct {
-	// FileVars are the variables of Vars that come from group_vars files: they
-	// win over the variables that any group has in the inventory itself.
-	FileVars map[string]interface{} `yaml:"-" json:"-"`
+	// FileVars are the variables of Vars that come from group_vars files, one
+	// map for each directory in the order they are read (nil where it has none).
+	// They override the variables in the inventory, those of its child groups too.
+	FileVars []map[string]interface{} `yaml:"-" json:"-"`
 	// KeptChildren are the children only an earlier inventory source lists.
 	KeptChildren map[string]bool        `yaml:"-" json:"-"`
 	Name         string                 `yaml:"name" json:"name"`
@@ -1424,47 +1529,164 @@ type RoleReference struct {
 	When        string                 `yaml:"when,omitempty"` // Conditional execution
 }
 
-// UnmarshalYAML accepts hosts as a pattern string or as a list of patterns
-// (joined with ",", which the inventory reads as a union)
-func (p *Play) UnmarshalYAML(value *yaml.Node) error {
-	tagsAsList(value)
-	if value.Kind == yaml.MappingNode {
-		// rewrite a copy: an anchored play is decoded again through its aliases
-		copied := *value
-		copied.Content = append([]*yaml.Node(nil), value.Content...)
-		value = &copied
-		for i := 0; i+1 < len(value.Content); i += 2 {
-			key, val := value.Content[i], value.Content[i+1]
-			if key.Value == "become" {
-				var raw interface{}
-				if err := val.Decode(&raw); err != nil {
-					return err
-				}
-				become, ok := yamlBool(raw)
-				if !ok {
-					if expr, templated := raw.(string); templated && strings.Contains(expr, "{{") {
-						p.BecomeExpr = expr
-					} else {
-						return fmt.Errorf("become: %v is not a boolean", raw)
-					}
-				}
-				value.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(become)}
-				continue
-			}
-			if key.Value != "hosts" || val.Kind != yaml.SequenceNode {
-				continue
-			}
-			parts := make([]string, 0, len(val.Content))
-			for _, item := range val.Content {
-				parts = append(parts, item.Value)
-			}
-			value.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: strings.Join(parts, ",")}
+// TaskDefaults supplies the lowest precedence settings for this play.
+func (p *Play) TaskDefaults() Task {
+	return Task{CheckMode: p.CheckMode, ShowDiff: p.ShowDiff, NoLog: p.NoLog, IgnoreUnreachable: p.IgnoreUnreachable, Timeout: p.Timeout}
+}
+
+// InheritDefaults preserves explicit false and zero on a task or nested block.
+func (t *Task) InheritDefaults(parent *Task) {
+	if t.CheckMode == nil {
+		t.CheckMode = parent.CheckMode
+	}
+	if t.ShowDiff == nil {
+		t.ShowDiff = parent.ShowDiff
+	}
+	if !t.NoLogSet && !t.NoLog {
+		t.NoLog, t.NoLogSet = parent.NoLog, parent.NoLogSet
+	}
+	if !t.IgnoreUnreachableSet && !t.IgnoreUnreachable {
+		t.IgnoreUnreachable, t.IgnoreUnreachableSet = parent.IgnoreUnreachable, parent.IgnoreUnreachableSet
+	}
+	if !t.TimeoutSet && t.Timeout == 0 {
+		t.Timeout, t.TimeoutSet = parent.Timeout, parent.TimeoutSet
+	}
+}
+
+// keywordBool also takes 0 and 1. Templates of no_log and diff are not
+// rendered, the output is hidden whatever they would say.
+func keywordBool(key string, raw any) (bool, bool) {
+	s := fmt.Sprint(raw)
+	templated := strings.Contains(s, "{{") || strings.Contains(s, "{%")
+	if s == "0" || s == "1" || key == "no_log" && templated {
+		return s != "0", true
+	}
+	if key == "diff" && templated {
+		return false, true
+	}
+	return yamlBool(raw)
+}
+
+var playKeys = func() map[string]bool {
+	keys := map[string]bool{}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Play]()) {
+		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		if name != "-" && name != "" {
+			keys[name] = true
 		}
 	}
-	// Ansible gathers facts unless the play says gather_facts: false
-	p.GatherFacts = true
+	return keys
+}()
+
+// Decode the merged mapping before checking keys. Keep the original nodes
+// for task arguments and leave anchors untouched for subsequent plays.
+func (p *Play) UnmarshalYAML(value *yaml.Node) error {
+	var fields map[string]yaml.Node
+	if err := value.Decode(&fields); err != nil {
+		return err
+	}
 	type plain Play
-	return value.Decode((*plain)(p))
+	p.GatherFacts = true
+	for _, key := range []string{"import_playbook", "ansible.builtin.import_playbook"} {
+		if _, ok := fields[key]; ok {
+			item := *value
+			item.Content = slices.Clone(value.Content)
+			tagsAsList(&item)
+			return item.Decode((*plain)(p))
+		}
+	}
+	node := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	var unsupported []string
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		val := fields[key]
+		if val.Kind == yaml.AliasNode {
+			val = *val.Alias
+		}
+		// an empty value is the default, as in Ansible
+		if val.Tag == "!!null" && key != "hosts" && key != "become" && playKeys[key] {
+			continue
+		}
+		switch key {
+		case "collections":
+			continue
+		case "become_exe", "become_flags", "debugger", "fact_path", "gather_subset", "gather_timeout", "module_defaults", "order", "run_once", "validate_argspec", "vars_prompt":
+			// "never" and "inventory" are what happens anyway
+			if (key != "debugger" || val.Value != "never") && (key != "order" || val.Value != "inventory") {
+				unsupported = append(unsupported, key)
+			}
+			continue
+		case "hosts":
+			if val.Kind == yaml.SequenceNode {
+				var parts []string
+				if err := val.Decode(&parts); err != nil {
+					return err
+				}
+				val.SetString(strings.Join(parts, ","))
+			}
+		case "timeout":
+			var raw any
+			if err := val.Decode(&raw); err != nil {
+				return err
+			}
+			d, ok := durationValue(raw)
+			if !ok || d < 0 {
+				return fmt.Errorf("line %d: timeout must be a non-negative duration or number of seconds", val.Line)
+			}
+			p.Timeout = d
+			continue
+		case "become", "check_mode", "diff", "no_log", "ignore_unreachable":
+			var raw any
+			if err := val.Decode(&raw); err != nil {
+				return err
+			}
+			v, ok := yamlBool(raw)
+			if key != "become" {
+				v, ok = keywordBool(key, raw)
+			}
+			if !ok {
+				if expr, templated := raw.(string); key == "become" && templated && strings.Contains(expr, "{{") {
+					p.BecomeExpr = expr
+					continue
+				}
+				return fmt.Errorf("line %d: %s: value is not a boolean", val.Line, key)
+			}
+			val = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(v)}
+		default:
+			if !playKeys[key] {
+				line := val.Line
+				for i := 0; i < len(value.Content); i += 2 {
+					if value.Content[i].Value == key {
+						line = value.Content[i].Line
+						break
+					}
+				}
+				return fmt.Errorf("line %d: '%s' is not a valid attribute for a play", line, key)
+			}
+		}
+		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &val)
+	}
+	tagsAsList(&node)
+	if err := node.Decode((*plain)(p)); err != nil {
+		return err
+	}
+	for _, key := range unsupported {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("play %q: %s is not supported and has no effect", p.Name, key))
+	}
+	for _, list := range [][]Task{p.PreTasks, p.Tasks, p.PostTasks, p.Handlers, p.HealthCheck} {
+		p.AddTaskWarnings(list)
+	}
+	return nil
+}
+
+// AddTaskWarnings collects warnings before include tasks are replaced.
+func (p *Play) AddTaskWarnings(tasks []Task) {
+	for i := range tasks {
+		t := &tasks[i]
+		p.Warnings = append(p.Warnings, t.Warnings...)
+		p.AddTaskWarnings(t.Block)
+		p.AddTaskWarnings(t.Rescue)
+		p.AddTaskWarnings(t.Always)
+	}
 }
 
 // UnmarshalYAML accepts the Ansible forms of a role reference: a bare name

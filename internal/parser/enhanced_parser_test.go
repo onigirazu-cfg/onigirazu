@@ -917,3 +917,66 @@ plays:
 	assert.Len(t, playbook.Plays, 1)
 	assert.Equal(t, "Test Play", playbook.Plays[0].Name)
 }
+
+func TestPlayKeywords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "play.yml")
+	log := &mockLogger{warnMessages: []string{}}
+	p := NewEnhancedParser(&mockTemplateEngine{}, log)
+	parse := func(src string) (*types.Playbook, error) {
+		require.NoError(t, os.WriteFile(path, []byte(src), 0600))
+		return p.ParsePlaybook(t.Context(), path)
+	}
+	book, err := parse(`- name: demo
+  vars:
+    defaults: &defaults {hosts: [all], check_mode: yes, timeout: 3, order: shuffle}
+  <<: *defaults
+  order: sorted
+  debugger: never
+  collections: []
+  tasks: [{debug: {msg: ok}}]
+`)
+	require.NoError(t, err)
+	require.Equal(t, []string{`play "demo": order is not supported and has no effect`}, book.Plays[0].Warnings)
+	require.Len(t, log.warnMessages, 1)
+	require.True(t, *book.Plays[0].CheckMode)
+	require.Equal(t, 3*time.Second, book.Plays[0].Timeout)
+	for _, key := range []string{"hots", "x-extra", "_private"} {
+		_, err := parse("- hosts: all\n  <<: {" + key + ": all}\n")
+		require.ErrorContains(t, err, "'"+key+"' is not a valid attribute for a play")
+		require.ErrorContains(t, err, path)
+		require.ErrorContains(t, err, "line 2")
+	}
+	for _, key := range []string{"check_mode", "ignore_unreachable", "timeout"} {
+		_, err := parse("- hosts: all\n  " + key + ": '{{ missing }}'\n")
+		require.ErrorContains(t, err, key)
+	}
+}
+
+func TestTaskKeywordWarnings(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "roles/demo/tasks"), 0700))
+	for path, src := range map[string]string{
+		"roles/demo/tasks/main.yml": "- {name: role, debug: {}, remote_user: hidden}",
+		"more.yml":                  "- {name: included, debug: {}, connection: hidden}",
+		"play.yml": `- hosts: all
+  roles: [demo]
+  tasks:
+    - block:
+        - {name: nested, debug: {}, port: 1, loop: [a, b]}
+    - include_tasks: more.yml
+    - import_tasks: more.yml
+    - include_role: {name: demo}
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, path), []byte(src), 0600))
+	}
+	log := &mockLogger{warnMessages: []string{}}
+	book, err := NewEnhancedParser(&mockTemplateEngine{}, log).ParsePlaybook(t.Context(), filepath.Join(dir, "play.yml"))
+	require.NoError(t, err)
+	require.Len(t, log.warnMessages, 3)
+	require.ElementsMatch(t, []string{
+		`task "nested": port is not supported and has no effect`,
+		`task "included": connection is not supported and has no effect`,
+		`task "role": remote_user is not supported and has no effect`,
+	}, book.Plays[0].Warnings)
+}

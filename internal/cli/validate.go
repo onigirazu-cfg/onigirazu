@@ -74,6 +74,11 @@ func runValidate(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "❌ Validation failed: %v\n", err)
 		return err
 	}
+	for _, play := range playbook.Plays {
+		for _, warning := range play.Warnings {
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", warning)
+		}
+	}
 	warnLiterals(cmd.ErrOrStderr(), playbookPath)
 	duration := time.Since(startTime)
 

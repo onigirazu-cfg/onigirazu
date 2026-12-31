@@ -23,6 +23,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/asyncjob"
 	"github.com/onigirazu-cfg/onigirazu/internal/cache"
 	"github.com/onigirazu-cfg/onigirazu/internal/facts"
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/internal/logger"
 	"github.com/onigirazu-cfg/onigirazu/internal/managed"
@@ -33,6 +34,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/security"
 	"github.com/onigirazu-cfg/onigirazu/internal/tagfilter"
 	"github.com/onigirazu-cfg/onigirazu/internal/validator"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
@@ -141,8 +143,11 @@ type ExecutionEngine struct {
 	// handlers and meta state of the play being run, see handlers.go
 	handlers *playHandlers
 
-	// become settings of the play being executed; plays run one at a time
-	playBecome becomeSettings
+	// Task defaults for the current play. Plays run one at a time.
+	playDefaults   types.Task
+	connectionPlay *types.Play
+	remoteUser     string // apply -u
+	playBecome     becomeSettings
 	// environment of the play being executed
 	playEnvironment any
 	playVariables   map[string]any
@@ -167,16 +172,14 @@ type ExecutionEngine struct {
 	// resultMu guards the play results that parallel hosts add to
 	resultMu sync.Mutex
 	// safe apply: canary, health checks and rollback of an unhealthy batch
-	safe             SafeApply
-	restorer         Restorer
-	rolloutVars      map[string]interface{}
-	verifyOnly       bool   // run only the plays' verify: checks (onigirazu verify)
-	skipVerify       bool   // the plays' verify: checks do not run (serve check runs)
-	freeStrategy     bool   // the play runs with strategy: free
-	playThrottle     string // the play's throttle, for tasks without their own
-	rolloutUnhealthy []string
-	rolloutApplied   []types.TaskResult
-	rolloutReports   []types.BatchReport
+	safe           SafeApply
+	restorer       Restorer
+	verifyOnly     bool   // run only the plays' verify: checks (onigirazu verify)
+	skipVerify     bool   // the plays' verify: checks do not run (serve check runs)
+	freeStrategy   bool   // the play runs with strategy: free
+	playThrottle   string // the play's throttle, for tasks without their own
+	rolloutApplied []types.TaskResult
+	rolloutReports []types.BatchReport
 }
 
 // SetRunControl lets the caller pause and stop the run between tasks
@@ -526,6 +529,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.hostsVersion++
 	e.inventoryView.reset(nil, false)
 	e.rolloutApplied = nil
+	defer func() { e.rolloutApplied = nil }()
 	e.rolloutReports = nil
 	e.taskKeys = nil
 	e.declarations = nil
@@ -567,6 +571,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	e.callbackPlaybookStart(ctx, playbook)
 
 	// Execute each play
+	var patternErr error
 	contextCancelled := false
 	for i, play := range playbook.Plays {
 		// Check for context cancellation (graceful shutdown)
@@ -606,6 +611,10 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 			e.logger.Error("Play '%s' failed: %v", play.Name, err)
 			result.Failed = true
 			result.Error = err.Error()
+			if errors.Is(err, hostpattern.ErrInvalid) {
+				patternErr = err
+				break
+			}
 
 			// Check if error is due to context cancellation (graceful shutdown)
 			if err == context.Canceled || strings.Contains(err.Error(), "context canceled") {
@@ -655,7 +664,14 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 	for _, play := range result.Plays {
 		// Tasks are stored in Hosts[].Tasks, not in play.Tasks
 		for _, host := range play.Hosts {
-			for _, task := range host.Tasks {
+			for i, task := range host.Tasks {
+				if target := task.Target; target != nil {
+					h := &types.Host{Name: target.Name, PlayUser: target.PlayUser, PlayPort: target.PlayPort}
+					if connection := target.ConnectionType(); connection != "" {
+						h.Vars = map[string]any{"ansible_connection": connection}
+					}
+					host.Tasks[i].Target = h
+				}
 				totalTasks++
 				if task.Failed && task.Ignored {
 					successCount++ // handled failures do not count as failed
@@ -701,7 +717,7 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 		return result, fmt.Errorf("task execution canceled: %w", ctx.Err())
 	}
 
-	return result, nil
+	return result, patternErr
 }
 
 // executePlay executes a single play
@@ -803,6 +819,10 @@ func (e *ExecutionEngine) executePlay(ctx context.Context, play *types.Play) (*t
 
 // executePlayOn runs a play on the given hosts
 func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, hosts []types.Host) (*types.PlayResult, error) {
+	return e.executeBatch(ctx, play, hosts, &batchHealth{})
+}
+
+func (e *ExecutionEngine) executeBatch(ctx context.Context, play *types.Play, hosts []types.Host, health *batchHealth) (*types.PlayResult, error) {
 	defer e.enterPlay(play)()
 	e.mutex.Lock()
 	e.batchHosts = make([]string, len(hosts))
@@ -836,13 +856,15 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 	resolved := make([]types.Host, 0, len(hosts))
 	connectionErrors := make(map[string]error)
 	for _, host := range hosts {
-		h, err := e.resolveConnection(ctx, host, playVars0)
+		h, err := e.resolvePlayConnection(ctx, host, playVars0, play)
 		if err != nil {
 			connectionErrors[host.Name] = err
+			health.unresolved = append(health.unresolved, host.Name)
 		} else {
 			resolved = append(resolved, h)
 		}
 	}
+	health.hosts, health.vars = resolved, playVars0
 	e.mutex.Lock()
 	e.policy.anyErrorsFatal = play.AnyErrorsFatal
 	e.mutex.Unlock()
@@ -854,7 +876,17 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 
 	// Gather facts if enabled (before setting play variables so they can use facts)
 	if play.GatherFacts {
-		if err := e.hostsLeftAfterFacts(e.gatherFacts(ctx, hosts), hosts, result); err != nil {
+		failed := e.gatherFacts(ctx, hosts)
+		if play.IgnoreUnreachable {
+			maps.DeleteFunc(failed, func(name string, err error) bool {
+				skip := isUnreachableError(err.Error())
+				if skip {
+					e.logger.Warn("host %s is unreachable, continuing without facts (ignore_unreachable)", name)
+				}
+				return skip
+			})
+		}
+		if err := e.hostsLeftAfterFacts(failed, hosts, result); err != nil {
 			result.EndTime = time.Now()
 			return result, err
 		}
@@ -1079,10 +1111,10 @@ func (e *ExecutionEngine) executePlayOn(ctx context.Context, play *types.Play, h
 	}
 
 	// health checks of the batch, for the rollout to decide on
-	e.rolloutVars = playVars
+	health.vars = playVars
 	if len(play.HealthCheck) > 0 {
 		e.notifyBatch("checking", types.BatchReport{Play: play.Name})
-		e.rolloutUnhealthy = e.runHealthChecks(ctx, play.HealthCheck, hosts, playVars, result)
+		health.unhealthy = e.runHealthChecks(ctx, play.HealthCheck, hosts, playVars, result)
 	}
 
 	result.EndTime = time.Now()
@@ -1173,6 +1205,9 @@ func (e *ExecutionEngine) executeTaskList(ctx context.Context, tasks []types.Tas
 // executeTask executes a single task on multiple hosts
 func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hosts []types.Host,
 	variables map[string]interface{}, playResult *types.PlayResult) error {
+	effective := *task
+	effective.InheritDefaults(&e.playDefaults)
+	task = &effective
 	// Static batch shortcuts. Dynamic actions make these decisions after
 	// rendering the selector in the host or loop item's scope.
 	dynamic := task.Module == types.DynamicAction
@@ -1247,7 +1282,15 @@ func (e *ExecutionEngine) executeTask(ctx context.Context, task *types.Task, hos
 		hosts = slices.Clone(hosts)
 		for i := range hosts {
 			if fresh := view.hosts[hosts[i].Name]; fresh != nil {
-				hosts[i].Vars = fresh.Vars
+				vars := e.mergeVariables(fresh.Vars)
+				for _, key := range []string{"onigirazu_connection", "ansible_connection"} {
+					if v, ok := hosts[i].Vars[key]; ok {
+						vars[key] = v
+					} else {
+						delete(vars, key)
+					}
+				}
+				hosts[i].Vars = vars
 			}
 		}
 	}
@@ -1470,6 +1513,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	}
 	// Perform security validation
 	taskForValidation := types.Task{
+		Timeout:     task.Timeout,
 		Environment: environment,
 		Name:        task.Name,
 		Module:      task.Module,
@@ -1495,6 +1539,11 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 	if task.Module == "setup" || task.Module == "gather_facts" {
 		target.Environment = taskForValidation.CommandEnvironment()
 		target.Become, target.BecomeUser, target.BecomeMethod = become.Become, become.User, become.Method
+		if task.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, task.Timeout)
+			defer cancel()
+		}
 		return e.runSetup(ctx, task, host, &target, renderedArgs, playResult)
 	}
 
@@ -1582,18 +1631,24 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		moduleCtx = expression.WithScope(ctx, local)
 	}
 
+	showDiff := e.showDiff
+	if task.ShowDiff != nil {
+		showDiff = *task.ShowDiff
+	}
 	moduleTask := &types.Task{
-		Name:         task.Name,
-		Module:       task.Module,
-		Args:         renderedArgs,
-		Become:       become.Become,
-		BecomeUser:   become.User,
-		BecomeMethod: become.Method,
-		CheckMode:    &check,
-		Environment:  environment,
-		Diff:         e.showDiff,
-		Capture:      e.adopt,
-		NoLog:        task.NoLog,
+		Name:              task.Name,
+		Module:            task.Module,
+		Args:              renderedArgs,
+		Become:            become.Become,
+		BecomeUser:        become.User,
+		BecomeMethod:      become.Method,
+		CheckMode:         &check,
+		Timeout:           task.Timeout,
+		IgnoreUnreachable: task.IgnoreUnreachable,
+		Environment:       environment,
+		Diff:              showDiff,
+		Capture:           e.adopt,
+		NoLog:             task.NoLog,
 	}
 
 	// async with poll: 0 starts the task in the background; async_status
@@ -1607,13 +1662,12 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		// async: the task may run at most that many seconds (Ansible polls
 		// it every poll seconds; here the connection waits for it)
 		runCtx, cancelRun := moduleCtx, context.CancelFunc(func() {})
-		if task.Async > 0 {
-			runCtx, cancelRun = context.WithTimeout(moduleCtx, time.Duration(task.Async)*time.Second)
+		if limit := taskLimit(task); limit > 0 {
+			runCtx, cancelRun = context.WithTimeout(moduleCtx, limit)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
-		if task.Async > 0 {
-			err = asyncOutcome(&result, err, runCtx, ctx, task.Async)
-		}
+		applyDiffKeyword(task, &result)
+		err = taskOutcome(&result, err, runCtx, moduleCtx, task)
 		cancelRun()
 		// refused by the policy, as before the run: no retry, no failed_when
 		if refused := (modules.PathCheckError{}); errors.As(err, &refused) {
@@ -1711,7 +1765,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			task = &copy
 		}
 	}
-	if task.IgnoreUnreachable && result.Failed && isUnreachableError(result.Error) {
+	if task.IgnoreUnreachable && result.Failed && taskUnreachable(&result, target) {
 		copy := *task
 		copy.IgnoreErrors = true
 		task = &copy
@@ -1733,6 +1787,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 		e.applyRegisterProjections(ctx, task, *host, taskVars, &result)
 	}
 
+	result.Target = &target
 	e.metricsManager.AddExecutionTime(time.Since(taskStartTime))
 	return e.finishTask(ctx, task, host, result, playResult)
 }
@@ -1828,6 +1883,7 @@ func (e *ExecutionEngine) finishTask(ctx context.Context, task *types.Task, host
 	}
 
 	hostResult.Tasks = append(hostResult.Tasks, result)
+	result.Target = nil // keep credentials out of loggers and callbacks
 	// an ignored failure is recorded but does not fail the host or the play;
 	// nor does one inside a block with a rescue section, which handles it
 	if result.Failed && (task.IgnoreErrors || task.Rescuable) {
@@ -2180,6 +2236,11 @@ func (e *ExecutionEngine) gatherFacts(ctx context.Context, hosts []types.Host) m
 			defer wg.Done()
 			ctx, release := e.hostSlot(ctx)
 			defer release()
+			if limit := e.playDefaults.Timeout; limit > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, limit)
+				defer cancel()
+			}
 			// Gather system facts using the facts gatherer (with caching)
 			systemFacts, err := e.factsGatherer.GatherFacts(ctx, host)
 			if err != nil {
@@ -2648,6 +2709,7 @@ func (e *ExecutionEngine) executeRoleWithDependencies(ctx context.Context, role 
 				for i := range inherited {
 					if parentTask != nil {
 						inheritBecome(parentTask, &inherited[i])
+						inherited[i].InheritDefaults(parentTask)
 					}
 					inherited[i].Environment = inheritEnvironment(env, inherited[i].Environment)
 				}
@@ -3147,14 +3209,32 @@ func (e *ExecutionEngine) delegateHost(ctx context.Context, name string, variabl
 	case "localhost", "127.0.0.1", "::1":
 		return types.Host{Name: name, Address: "127.0.0.1", Vars: map[string]interface{}{"onigirazu_connection": "local"}}, nil
 	}
-	if hosts, err := e.inventoryMgr.GetHosts(name); err == nil {
-		for _, h := range hosts {
-			if h.Name == name {
-				return e.resolveConnection(ctx, h, variables)
-			}
+	e.mutex.RLock()
+	play := &types.Play{}
+	inPlay := false
+	if current := e.connectionPlay; current != nil {
+		inPlay = slices.Contains(e.playHosts, name) || slices.Contains(e.batchHosts, name)
+		if inPlay {
+			play = current
+		} else {
+			play.RemoteUser, play.Port = current.RemoteUser, current.Port
 		}
 	}
-	return types.Host{Name: name, Address: name, Port: 22, Vars: map[string]interface{}{}}, nil
+	e.mutex.RUnlock()
+	hosts, err := e.inventoryMgr.GetHosts(name)
+	if err != nil {
+		return types.Host{}, err
+	}
+	for _, h := range hosts {
+		if h.Name == name {
+			return e.resolvePlayConnection(ctx, h, variables, play)
+		}
+	}
+	h := types.Host{Name: name, Address: name, User: e.remoteUser, Port: 22, Vars: map[string]any{"_original_port": 0}}
+	if !inPlay && play.RemoteUser == "" && play.Port == nil {
+		return h, nil
+	}
+	return e.resolvePlayConnection(ctx, h, variables, play)
 }
 
 // executeBlock runs block / rescue / always for every host, hosts in
@@ -3266,6 +3346,10 @@ func inheritBlock(block *types.Task, tasks []types.Task, rescuable bool) []types
 		}
 		t.Tags = append(append([]string{}, block.Tags...), t.Tags...)
 		inheritBecome(block, &t)
+		t.InheritDefaults(block)
+		if t.Notify == nil {
+			t.Notify = block.Notify
+		}
 		// environment and vars of the block, overridden by the task's own
 		t.Environment = inheritEnvironment(block.Environment, t.Environment)
 		t.Vars = mergeMaps(block.Vars, t.Vars)
@@ -3288,7 +3372,15 @@ const noLogMessage = "the output has been hidden due to no_log: true"
 
 // censored is a task result without anything the task could have leaked
 func censored(result types.TaskResult) types.TaskResult {
-	result.Output = map[string]interface{}{"censored": noLogMessage}
+	output := map[string]interface{}{"censored": noLogMessage}
+	if result.Module == "verify" { // the numbers tell nothing about the checks
+		for _, name := range []string{"passed", "failed"} {
+			if n, ok := result.Output[name].(int); ok {
+				output[name] = n
+			}
+		}
+	}
+	result.Output = output
 	result.Before = nil // no content of a no_log task goes into a snapshot
 	if len(result.Resources) > 0 {
 		kept := make([]types.ManagedResource, len(result.Resources))
@@ -3302,6 +3394,18 @@ func censored(result types.TaskResult) types.TaskResult {
 		result.Error = noLogMessage
 	}
 	return result
+}
+
+// applyDiffKeyword drops a change that came back in spite of diff: false: a
+// bridged module or async_status may return one unasked
+func applyDiffKeyword(task *types.Task, result *types.TaskResult) {
+	if task.ShowDiff == nil {
+		return
+	}
+	result.ShowDiff = *task.ShowDiff
+	if !result.ShowDiff {
+		delete(result.Output, "diff")
+	}
 }
 
 // SetShowDiff makes modules report the before/after of their changes
@@ -3330,6 +3434,9 @@ func (e *ExecutionEngine) SetRoleSearch(roles, collections []string) {
 func (e *ExecutionEngine) SetRolesPath(dir string) {
 	e.roleLoader = parser.NewRoleLoader(e.logger, dir)
 }
+
+// SetRemoteUser sets the login of -u for delegates outside the inventory
+func (e *ExecutionEngine) SetRemoteUser(user string) { e.remoteUser = user }
 
 // SetForceBecome turns become on for every play (-b), optionally as user
 func (e *ExecutionEngine) SetForceBecome(become bool, user string) {
@@ -3450,12 +3557,13 @@ func (e *ExecutionEngine) taskTags(task *types.Task) []string {
 	return append(append([]string{}, e.inheritedTags...), task.Tags...)
 }
 
-// enterPlay sets the play's become and environment for its tasks and
-// returns the function that clears them
+// enterPlay sets task defaults for the duration of a play.
 func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 	e.mutex.Lock()
 	e.playBecome = becomeSettings{Become: play.Become, Expr: play.BecomeExpr, User: play.BecomeUser, Method: play.BecomeMethod}
 	e.playEnvironment = play.Environment
+	e.connectionPlay = play
+	e.playDefaults = play.TaskDefaults()
 	e.playVariables = play.Vars
 	if e.forceBecome {
 		// --become forces the play's become, a templated one too; a task's
@@ -3470,6 +3578,8 @@ func (e *ExecutionEngine) enterPlay(play *types.Play) func() {
 		e.mutex.Lock()
 		e.playBecome = becomeSettings{}
 		e.playEnvironment = nil
+		e.connectionPlay = nil
+		e.playDefaults = types.Task{}
 		e.playVariables = nil
 		e.mutex.Unlock()
 	}
@@ -3585,6 +3695,18 @@ func isUnreachableError(msg string) bool {
 		}
 	}
 	return false
+}
+
+// taskUnreachable tells a lost host from a task that ran and failed with such
+// words in its own output ("connection refused" of a curl).
+func taskUnreachable(result *types.TaskResult, target types.Host) bool {
+	if rc, ran := result.Output["rc"].(int); winrm.IsWinRM(target) {
+		return (!ran || rc == 0) && isUnreachableError(result.Error)
+	}
+	msg := strings.ToLower(result.Error)
+	// the pool, a direct client, and ssh of the Ansible bridge
+	return slices.ContainsFunc([]string{"failed to create ssh connection", "failed to create ssh client", "failed to connect to the host via ssh"},
+		func(sign string) bool { return strings.Contains(msg, sign) })
 }
 
 // hostsLeftAfterFacts takes the hosts whose facts could not be gathered

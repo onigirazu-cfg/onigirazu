@@ -96,6 +96,8 @@ Playbooks use the Ansible layout: a list of plays with `hosts`, `vars` and `task
 
 - Host ranges (`web[1:3]`) are not expanded; the name is taken literally.
 - Hosts only under `all.hosts` belong to the `ungrouped` group, as in Ansible.
+- Groups may stand next to `all:` at the top of the file, they are its children.
+- A host listed in several groups with different settings has the one written last in the file.
 
 ## Troubleshooting
 

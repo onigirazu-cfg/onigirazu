@@ -16,6 +16,7 @@ selected=()
 all=""
 while IFS= read -r f; do
   case "$f" in
+    scripts/ci/install-terraform.sh) all=1 ;;
     *.md | docs/* | examples/* | scripts/* | e2e/image/* | compat/* | docker/* | docker-compose*.yml | Makefile | LICENSE* | \
       .goreleaser.yml | .golangci.yml | .gitignore | *_test.go | testdata/* | */testdata/*) ;;
     # Windows code and its own e2e (e2e-windows.yml) need no Linux case

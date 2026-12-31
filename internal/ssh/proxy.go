@@ -6,10 +6,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	sshconfig "github.com/kevinburke/ssh_config"
 	"golang.org/x/crypto/ssh"
@@ -117,7 +117,7 @@ func jumpConfig(hop string, target types.Host, auth []ssh.AuthMethod, m *HostKey
 	}
 	methods := auth
 	if key := sshconfig.Get(name, "IdentityFile"); key != "" && key != "~/.ssh/identity" {
-		if signer, err := readSigner(expandHome(key)); err == nil {
+		if signer, err := readSigner(ExpandHome(key)); err == nil {
 			methods = append([]ssh.AuthMethod{ssh.PublicKeys(signer)}, auth...)
 		}
 	}
@@ -142,10 +142,11 @@ func readSigner(path string) (ssh.Signer, error) {
 	return withCertificate(signer, path, types.Host{})
 }
 
-func expandHome(p string) string {
+// ExpandHome replaces ~/ at the start of a path with the home directory.
+func ExpandHome(p string) string {
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, rest)
+			return home + "/" + rest // not cleaned: ".." after a symlink
 		}
 	}
 	return p
@@ -155,6 +156,12 @@ func expandHome(p string) string {
 // over its stdin and stdout
 func proxyCommandConn(command string, host types.Host, address string) (net.Conn, error) {
 	h, p, _ := net.SplitHostPort(address)
+	for name, value := range map[string]string{"%h": h, "%r": host.User} {
+		// %%h is a literal %h
+		if strings.Contains(strings.ReplaceAll(command, "%%", ""), name) && !safeInCommand(value) {
+			return nil, fmt.Errorf("ProxyCommand: host %s: the value of %s has characters that a shell would run", host.Name, name)
+		}
+	}
 	r := strings.NewReplacer("%h", h, "%p", p, "%r", host.User, "%%", "%")
 	// #nosec G204 -- the ProxyCommand comes from the inventory, as in ssh
 	cmd := exec.Command("sh", "-c", r.Replace(command))
@@ -171,6 +178,14 @@ func proxyCommandConn(command string, host types.Host, address string) (net.Conn
 		return nil, fmt.Errorf("ProxyCommand: %w", err)
 	}
 	return &cmdConn{cmd: cmd, in: stdin, out: stdout, addr: pipeAddr(address)}, nil
+}
+
+// safeInCommand reports whether a host or login can stand in a shell command
+// as one word. ssh refuses such names too. A backslash (DOMAIN\login) is
+// harmless in the middle; "\-o" would be an option again.
+func safeInCommand(s string) bool {
+	return !strings.HasPrefix(s, "-") && !strings.HasPrefix(s, `\`) && !strings.HasSuffix(s, `\`) && !strings.ContainsAny(s, "'`\"$;&<>|(){}*?[]#~!") &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 // cmdConn is a net.Conn over a command's stdin and stdout

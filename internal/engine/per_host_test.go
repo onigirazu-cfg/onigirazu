@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/asyncjob"
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
+	"github.com/onigirazu-cfg/onigirazu/internal/template"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -428,6 +430,7 @@ func TestMagicVariables_HostvarsAndGroups(t *testing.T) {
 		groups := v["groups"].(map[string]interface{})
 		assert.Equal(t, []interface{}{"h1", "h2"}, groups["all"])
 		assert.Equal(t, []interface{}{"h2"}, groups["web"])
+		assert.Equal(t, []interface{}{}, groups["ungrouped"])
 	}
 }
 
@@ -626,4 +629,174 @@ func TestUntil_SkippedTaskIsNotRetried(t *testing.T) {
 	mockRegistry.AssertNumberOfCalls(t, "ExecuteTask", 1)
 	require.Len(t, play.Hosts, 1)
 	assert.False(t, play.Hosts[0].Failed)
+}
+
+func TestInvalidLimitStopsPlaybook(t *testing.T) {
+	engine, _, _, inv, _, _ := createTestEngine()
+	inv.On("GetHosts", "all").Return([]types.Host{{Name: "web1"}}, nil)
+	_, bad := hostpattern.Select("~[", hostpattern.Inventory{})
+	require.Error(t, bad)
+	inv.On("GetHosts", "~[").Return(nil, bad)
+	engine.SetLimit("~[")
+	result, err := engine.ExecutePlaybook(t.Context(), &types.Playbook{Plays: []types.Play{
+		{Name: "first", Hosts: "all", IgnoreErrors: true}, {Name: "second", Hosts: "all"},
+	}})
+	require.ErrorContains(t, err, "~[")
+	require.True(t, result.Failed)
+	inv.AssertNumberOfCalls(t, "GetHosts", 2)
+}
+
+func TestPlayTaskDefaults(t *testing.T) {
+	e, config, _, _, registry, _ := createTestEngine()
+	config.On("GetDryRun").Return(false)
+	e.templateEngine = template.NewEngine()
+	play := parseRolePlay(t, e, map[string]string{
+		"play.yml": `- hosts: all
+  gather_facts: false
+  check_mode: yes
+  no_log: on
+  ignore_unreachable: true
+  timeout: 5s
+  roles: [demo]
+  tasks:
+    - import_tasks: imported.yml
+    - name: own
+      debug: {msg: ok}
+      check_mode: false
+      no_log: no
+      ignore_unreachable: false
+      timeout: 0
+    - block:
+        - name: nested
+          debug: {msg: ok}
+      check_mode: no
+      no_log: false
+      ignore_unreachable: no
+      timeout: 0
+  handlers:
+    - name: reload
+      debug: {msg: ok}`,
+		"imported.yml":              "- name: imported\n  debug: {msg: ok}\n",
+		"roles/demo/tasks/main.yml": "- name: role task\n  debug: {msg: ok}\n  notify: reload\n",
+	})
+	seen := map[string]bool{}
+	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+		task := a.Get(1).(*types.Task)
+		seen[task.Name] = true
+		want := task.Name != "own" && task.Name != "nested"
+		assert.Equal(t, want, *task.CheckMode)
+		assert.Equal(t, want, task.NoLog)
+		assert.Equal(t, want, task.IgnoreUnreachable)
+		_, deadline := a.Get(0).(context.Context).Deadline()
+		assert.Equal(t, want, deadline)
+	}).Return(types.TaskResult{Success: true, Changed: true}, nil)
+	_, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"own": true, "nested": true, "role task": true, "reload": true, "imported": true}, seen)
+}
+
+func TestPlayCheckOverrideAndHiddenFailure(t *testing.T) {
+	e, config, _, _, registry, _ := createTestEngine()
+	config.On("GetDryRun").Return(true)
+	e.templateEngine = template.NewEngine()
+	play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
+  gather_facts: false
+  check_mode: false
+  ignore_unreachable: yes
+  no_log: true
+  tasks:
+    - command: echo
+`})
+	registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+		assert.False(t, *a.Get(1).(*types.Task).CheckMode)
+	}).Return(types.TaskResult{Failed: true, Error: "failed to create SSH connection: connection refused", Output: map[string]any{"diff": "private"}}, nil)
+	result, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	task := result.Hosts[0].Tasks[0]
+	require.True(t, task.Ignored)
+	require.Equal(t, noLogMessage, task.Error)
+	require.Equal(t, map[string]any{"censored": noLogMessage}, task.Output)
+}
+
+func TestPlayIgnoresUnreachableFacts(t *testing.T) {
+	for _, ignore := range []string{"true", "false"} {
+		e, config, _, _, registry, _ := createTestEngine()
+		config.On("GetDryRun").Return(false)
+		e.templateEngine = template.NewEngine()
+		play := parseRolePlay(t, e, map[string]string{"play.yml": "- hosts: all\n  ignore_unreachable: " + ignore + `
+  tasks:
+    - setup:
+    - debug: {msg: ok}
+`})
+		registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(types.TaskResult{Success: true}, nil)
+		host := types.Host{Name: "example.com", Address: "127.0.0.1", Port: 1, User: "deploy", Password: "x", Vars: map[string]any{"ansible_connection": "ssh", "ansible_port": 1}}
+		_, err := e.executePlayOn(t.Context(), play, []types.Host{host})
+		if ignore == "true" {
+			require.NoError(t, err)
+			registry.AssertNumberOfCalls(t, "ExecuteTask", 1)
+		} else {
+			require.Error(t, err)
+			registry.AssertNotCalled(t, "ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+		}
+	}
+}
+
+func TestTaskUnreachable(t *testing.T) {
+	linux, windows := types.Host{Name: "example.com"}, types.Host{Vars: map[string]any{"ansible_connection": "winrm"}}
+	for _, tt := range []struct {
+		msg    string
+		host   types.Host
+		output map[string]any
+		want   bool
+	}{
+		{"curl: (7) Failed to connect to example.com: connection refused", linux, nil, false},
+		{"failed to create SSH connection: no route to host", linux, nil, true},
+		{"failed to create SSH client: dial tcp: connection refused", linux, nil, true},
+		{"Failed to connect to the host via ssh: connection refused", linux, nil, true},
+		{"connection refused", windows, nil, true},
+		{"exit code 1: connection refused", windows, map[string]any{"rc": 1}, false},
+	} {
+		require.Equal(t, tt.want, taskUnreachable(&types.TaskResult{Error: tt.msg, Output: tt.output}, tt.host), tt.msg)
+	}
+	hidden := censored(types.TaskResult{Module: "verify", Output: map[string]any{"passed": 2, "failed": 0, "checks": "x"}})
+	require.Equal(t, map[string]any{"censored": noLogMessage, "passed": 2, "failed": 0}, hidden.Output)
+}
+
+func TestBlockNotify(t *testing.T) {
+	block := &types.Task{Notify: []string{"block"}}
+	tasks := inheritBlock(block, []types.Task{{Name: "plain"}, {Name: "own", Notify: []string{"own"}}, {Name: "none", Notify: []string{}}}, false)
+	require.Equal(t, []string{"block"}, tasks[0].Notify)
+	require.Equal(t, []string{"own"}, tasks[1].Notify)
+	require.Empty(t, tasks[2].Notify)
+}
+
+func TestDiffKeyword(t *testing.T) {
+	for _, global := range []bool{true, false} {
+		e, config, _, _, registry, _ := createTestEngine()
+		config.On("GetDryRun").Return(false)
+		e.templateEngine = template.NewEngine()
+		e.SetShowDiff(global)
+		play := parseRolePlay(t, e, map[string]string{"play.yml": `- hosts: all
+  gather_facts: false
+  diff: false
+  tasks:
+    - {name: play, debug: {msg: x}}
+    - {name: own, debug: {msg: x}, diff: true}
+    - {name: template, debug: {msg: x}, diff: "{% if x %}true{% endif %}"}
+    - block: [{name: block, debug: {msg: x}}]
+      diff: true
+`})
+		got := map[string]bool{}
+		registry.On("ExecuteTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+			task := a.Get(1).(*types.Task)
+			got[task.Name] = task.Diff
+		}).Return(types.TaskResult{Success: true}, nil)
+		_, err := e.executePlayOn(t.Context(), play, []types.Host{{Name: "example.com", Address: "192.0.2.1"}})
+		require.NoError(t, err)
+		unasked := types.TaskResult{Output: map[string]any{"diff": "x", "rc": 0}}
+		applyDiffKeyword(&types.Task{ShowDiff: new(bool)}, &unasked)
+		require.Equal(t, map[string]any{"rc": 0}, unasked.Output)
+		require.Equal(t, map[string]bool{"play": false, "own": true, "template": false, "block": true}, got)
+	}
 }

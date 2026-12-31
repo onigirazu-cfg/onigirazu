@@ -82,8 +82,12 @@ func (msl *MultiSourceLoader) joinHosts(inv *types.Inventory, source string) {
 			continue
 		}
 		for name, host := range group.Hosts {
+			joined := entry(name)
+			if bareHost(name, host) {
+				continue // only names the host, its settings are elsewhere
+			}
 			if !ansibleStyle(host) || !seen[name] {
-				entry(name).native = true
+				joined.native = true
 			}
 		}
 	}
@@ -107,6 +111,130 @@ func (msl *MultiSourceLoader) finishJoined() {
 				if msl.trackSources {
 					msl.sources.hostLabels(&entry)
 				}
+			}
+		}
+	}
+}
+
+// linkBareHosts fills native group entries from the merged host list.
+func (msl *MultiSourceLoader) linkBareHosts() {
+	for _, group := range msl.groupMap {
+		for name, host := range group.Hosts {
+			if !bareHost(name, host) {
+				// A bare INI or Ansible entry can follow a native host list.
+				base := msl.hostMap[name]
+				if ansibleStyle(host) && host.Vars["_original_port"] == 0 && base != nil && base.Port != 0 && base.Vars["_original_port"] != 0 {
+					entry := *host
+					entry.Port, entry.ListDefault = base.Port, false
+					entry.Vars = maps.Clone(host.Vars)
+					delete(entry.Vars, "_original_port")
+					group.Hosts[name] = &entry
+				}
+				continue
+			}
+			if host == nil && msl.definedInGroup(name) {
+				continue // the manager takes the entry of the other group
+			}
+			base := msl.hostMap[name]
+			if base == nil && host == nil {
+				base = msl.entryNamed(name)
+			}
+			if base == nil {
+				if host != nil && host.Name != "" {
+					continue
+				}
+				// _original_port 0: a group may set the port
+				base = &types.Host{Name: name, Address: name, Port: 22, Vars: map[string]interface{}{"_original_port": 0}}
+			}
+			entry := *base
+			entry.Kept = host != nil && host.Kept
+			entry.Vars = maps.Clone(base.Vars)
+			group.Hosts[name] = &entry
+			if msl.trackSources {
+				maps.Copy(msl.sources.hostLabels(&entry), msl.sources.hostLabels(base))
+			}
+		}
+	}
+}
+
+func (msl *MultiSourceLoader) definedInGroup(name string) bool {
+	for range hostEntries(msl.groupMap, name) {
+		return true
+	}
+	return false
+}
+
+// entryNamed finds the entry that a group has for the host under another key.
+func (msl *MultiSourceLoader) entryNamed(name string) *types.Host {
+	for _, group := range slices.Sorted(maps.Keys(msl.groupMap)) {
+		hosts := msl.groupMap[group].Hosts
+		for _, key := range slices.Sorted(maps.Keys(hosts)) {
+			if host := hosts[key]; key != name && host != nil && host.Name == name {
+				return host
+			}
+		}
+	}
+	return nil
+}
+
+// bareHost tells whether a native group entry only names its host.
+func bareHost(name string, host *types.Host) bool {
+	if host == nil {
+		return true
+	}
+	// The enhanced parser records the default port in Vars.
+	noVars := len(host.Vars) == 0 || len(host.Vars) == 1 && host.Vars["_original_port"] == 0
+	return !ansibleStyle(host) && (host.Name == "" || host.Name == name) &&
+		(host.Address == "" || host.Address == name) && (host.Port == 0 || host.Port == 22 && host.Vars["_original_port"] == 0) &&
+		host.User == "" && host.Password == "" && host.KeyFile == "" && !host.InsecureIgnoreHostKey &&
+		host.BecomePassword == "" && host.SSHArgs == "" && len(host.ConnectionSecrets) == 0 && noVars
+}
+
+// finishUngrouped puts the hosts that are in no group but "all" into "ungrouped"
+// and takes those with a group out of it, over all sources, as Ansible does.
+func (msl *MultiSourceLoader) finishUngrouped() {
+	grouped, listed := make(map[string]bool), make(map[string]bool)
+	for name, group := range msl.groupMap {
+		if group == nil {
+			continue
+		}
+		record := func(host string) {
+			listed[host] = true
+			if name != "all" && name != "ungrouped" {
+				grouped[host] = true
+			}
+		}
+		for host, entry := range group.Hosts {
+			record(host)
+			if entry != nil && entry.Name != "" {
+				record(entry.Name)
+			}
+		}
+	}
+	ungrouped := msl.groupMap["ungrouped"]
+	if ungrouped != nil {
+		maps.DeleteFunc(ungrouped.Hosts, func(name string, host *types.Host) bool {
+			return grouped[name] && ansibleStyle(host)
+		})
+	}
+	for name, host := range msl.hostMap {
+		// a host in the list of a native file may be in no group, not even "all"
+		joined := msl.joined.hosts[name]
+		if grouped[name] || listed[name] && (joined == nil || joined.native) {
+			continue
+		}
+		if ungrouped == nil {
+			ungrouped = &types.Group{Name: "ungrouped", Vars: make(map[string]interface{})}
+			msl.groupMap["ungrouped"] = ungrouped
+		}
+		if ungrouped.Hosts == nil {
+			ungrouped.Hosts = make(map[string]*types.Host)
+		}
+		if ungrouped.Hosts[name] == nil {
+			entry := *host
+			ungrouped.Hosts[name] = &entry
+			if msl.trackSources {
+				maps.Copy(msl.sources.hostLabels(&entry), msl.sources.hostLabels(host))
 			}
 		}
 	}
@@ -191,6 +319,12 @@ func joinHost(earlier, later *types.Host) *types.Host {
 	add(&host.HostLine, later.HostLine)
 	add(&host.ConnectionSecrets, later.ConnectionSecrets)
 	setConnectionFields(&host)
+	host.ListDefault = false // a joined host takes the plain port of a group
+	if host.HostLine != nil && !slices.ContainsFunc(ConnectionNames["ansible_port"], func(k string) bool { return settingOf(&host, k) != nil }) {
+		host.Vars["_original_port"] = 0
+	} else {
+		delete(host.Vars, "_original_port")
+	}
 	return &host
 }
 

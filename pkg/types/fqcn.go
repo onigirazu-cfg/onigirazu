@@ -1,6 +1,10 @@
 package types
 
-import "strings"
+import (
+	"maps"
+	"slices"
+	"strings"
+)
 
 // collectionModules maps fully qualified names of collection modules to the
 // built-in modules that implement them
@@ -90,10 +94,11 @@ func ShortModuleName(name string) string {
 // shortModuleKeys renames the fully qualified keys of a task (modules and
 // keywords such as ansible.builtin.include_tasks) to their short names
 func shortModuleKeys(taskMap map[string]interface{}) {
-	for key, value := range taskMap {
+	// Aliases can have the same short name. Keep conflicts deterministic.
+	for _, key := range slices.Sorted(maps.Keys(taskMap)) {
 		if short := ShortModuleName(key); short != key {
 			if _, taken := taskMap[short]; !taken {
-				taskMap[short] = value
+				taskMap[short] = taskMap[key]
 				delete(taskMap, key)
 			}
 		}

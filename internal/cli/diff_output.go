@@ -9,12 +9,16 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
 
-// printDiffs writes the diffs of every changed task of a run
-func printDiffs(w io.Writer, result *types.PlaybookResult) {
+// printDiffs writes the diffs of every changed task of a run, or only of the
+// tasks with diff: true
+func printDiffs(w io.Writer, result *types.PlaybookResult, all bool) {
 	first := true
 	for _, play := range result.Plays {
 		for _, host := range play.Hosts {
 			for _, t := range host.Tasks {
+				if !all && !t.ShowDiff {
+					continue
+				}
 				text := diffview.TaskDiff(t)
 				if text == "" {
 					continue

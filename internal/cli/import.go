@@ -149,7 +149,10 @@ func importHosts(ctx context.Context, patterns []string) ([]types.Host, map[stri
 	var hosts []types.Host
 	for _, pattern := range patterns {
 		found, err := mgr.GetHosts(pattern)
-		if err != nil || len(found) == 0 {
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(found) == 0 {
 			return nil, nil, fmt.Errorf("no host matches %q in the inventory", pattern)
 		}
 		for _, h := range found {

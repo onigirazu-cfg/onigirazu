@@ -98,6 +98,9 @@ func pyJSONOrdered(v interface{}, indent int, order *mapOrder) (string, error) {
 	return b.String(), nil
 }
 
+// JSONText is a value as Python's json.dumps writes it.
+func JSONText(v interface{}) (string, error) { return pyJSONOrdered(v, 0, nil) }
+
 func writePyJSON(b *strings.Builder, v interface{}, indent, level int, order *mapOrder) error {
 	newline := func(l int) {
 		if indent != 0 {

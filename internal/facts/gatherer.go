@@ -56,11 +56,18 @@ func NewGathererWithCache(fc *cache.FactsCache) *Gatherer {
 	return &Gatherer{cache: fc}
 }
 
+func factSource(host types.Host) cache.FactSource {
+	return cache.FactSource{Connection: host.ConnectionType(), Address: host.Address, Port: host.Port, Port22: host.Vars["_original_port"] == 22, User: new(host.User)}
+}
+
 // GatherFacts collects system facts from a host
 func (g *Gatherer) GatherFacts(ctx context.Context, host types.Host) (*cache.SystemFacts, error) {
 	// Check cache first
 	if facts, found := g.cache.Get(host.Name); found {
-		return facts, nil
+		s := facts.Source
+		if s == nil || s.Connection == host.ConnectionType() && s.Address == host.Address && s.Port == host.Port && s.Port22 == (host.Vars["_original_port"] == 22) && (s.User == nil || *s.User == host.User) {
+			return facts, nil
+		}
 	}
 	return g.gather(ctx, host, DefaultFactPath)
 }
@@ -75,13 +82,40 @@ func (g *Gatherer) Regather(ctx context.Context, host types.Host, factPath strin
 	return g.gather(ctx, host, factPath)
 }
 
+// gather stops waiting at the deadline of ctx: neither the dial nor the
+// commands of a gathering take a context
 func (g *Gatherer) gather(ctx context.Context, host types.Host, factPath string) (*cache.SystemFacts, error) {
+	if _, limited := ctx.Deadline(); !limited {
+		return g.collect(ctx, host, factPath)
+	}
+	type outcome struct {
+		facts *cache.SystemFacts
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		facts, err := g.collect(ctx, host, factPath)
+		done <- outcome{facts, err}
+	}()
+	select {
+	case o := <-done:
+		return o.facts, o.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("gathering facts did not finish in time: %w", ctx.Err())
+	}
+}
+
+func (g *Gatherer) collect(ctx context.Context, host types.Host, factPath string) (*cache.SystemFacts, error) {
+	source := factSource(host)
 	if winrm.IsWindows(host) {
 		facts, err := gatherWindows(ctx, host)
 		if err != nil {
 			return nil, err
 		}
-		g.cache.Set(host.Name, facts)
+		facts.Source = &source
+		if ctx.Err() == nil { // too late: a newer gathering may have set them
+			g.cache.Set(host.Name, facts)
+		}
 		return facts, nil
 	}
 	var client commandRunner = localRunner{}
@@ -96,7 +130,7 @@ func (g *Gatherer) gather(ctx context.Context, host types.Host, factPath string)
 		client = sshClient
 	}
 
-	facts := &cache.SystemFacts{}
+	facts := &cache.SystemFacts{Source: &source}
 
 	// Gather OS information
 	if err := g.gatherOSInfo(client, facts); err != nil {
@@ -122,7 +156,9 @@ func (g *Gatherer) gather(ctx context.Context, host types.Host, factPath string)
 	}
 
 	// Cache the facts
-	g.cache.Set(host.Name, facts)
+	if ctx.Err() == nil { // too late: a newer gathering may have set them
+		g.cache.Set(host.Name, facts)
+	}
 
 	return facts, nil
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/expression"
 	"github.com/onigirazu-cfg/onigirazu/internal/vault"
 
 	sshpkg "github.com/onigirazu-cfg/onigirazu/internal/ssh"
@@ -69,7 +70,7 @@ func (m *CopyModule) Execute(ctx context.Context, host types.Host, args map[stri
 	mode := getStringArg(args, "mode", "")
 	owner := getStringArg(args, "owner", "")
 	group := getStringArg(args, "group", "")
-	content := getStringArg(args, "content", "")
+	content, _ := contentArg(args)
 
 	// Ansible's directory forms: content cannot go to a directory; a source
 	// directory is copied file by file (its contents with a trailing /); a file
@@ -459,6 +460,19 @@ func (m *CopyModule) executeRemote(ctx context.Context, host types.Host, args ma
 	return result, nil
 }
 
+// contentArg is the text to write. A list or a dictionary is written as JSON, as
+// in Ansible.
+func contentArg(args map[string]interface{}) (string, bool) {
+	switch v := args["content"].(type) {
+	case string:
+		return v, true
+	case []interface{}, map[string]interface{}:
+		text, err := expression.JSONText(v)
+		return text, err == nil
+	}
+	return "", false
+}
+
 // Validate checks if the provided arguments are valid
 func (m *CopyModule) Validate(args map[string]interface{}) error {
 	// Must have dest
@@ -469,7 +483,7 @@ func (m *CopyModule) Validate(args map[string]interface{}) error {
 
 	// Must have either src or content
 	src, hasSrc := args["src"].(string)
-	_, hasContent := args["content"].(string)
+	_, hasContent := contentArg(args)
 
 	if !hasSrc && !hasContent {
 		return fmt.Errorf("either 'src' or 'content' must be specified")

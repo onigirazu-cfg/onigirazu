@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/onigirazu-cfg/onigirazu/internal/hostpattern"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/assert"
 )
@@ -412,8 +413,6 @@ func TestManager_ListGroups(t *testing.T) {
 }
 
 func TestManager_MatchPattern(t *testing.T) {
-	manager := createTestManager()
-
 	tests := []struct {
 		name     string
 		str      string
@@ -431,7 +430,7 @@ func TestManager_MatchPattern(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := manager.matchPattern(tt.str, tt.pattern)
+			result := hostpattern.Glob(tt.pattern, tt.str)
 			assert.Equal(t, tt.expected, result, "Pattern matching should work correctly")
 		})
 	}

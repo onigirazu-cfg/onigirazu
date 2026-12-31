@@ -10,6 +10,7 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/facts"
 	"github.com/onigirazu-cfg/onigirazu/internal/modules"
 	"github.com/onigirazu-cfg/onigirazu/internal/parser"
+	"github.com/onigirazu-cfg/onigirazu/internal/winrm/winrmtest"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -379,5 +380,31 @@ func TestNestedDependencyEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	for _, h := range hosts {
 		require.Equal(t, map[string]string{"GRAND": "g", "MIDDLE": "m", "LEAF": "l"}, e.hostVariables(&h, nil)["received"])
+	}
+}
+
+func TestFactsAcrossPlays(t *testing.T) {
+	e, _ := roleTestEngine(t)
+	dir := t.TempDir()
+	fc := cache.NewFactsCache(0)
+	fc.UseDir(dir)
+	e.factsGatherer = facts.NewGathererWithCache(fc)
+	for _, name := range []string{"first", "second"} {
+		addr, port := winrmtest.Start(t, &winrmtest.Server{Handle: func(string, string) (string, string, int) {
+			return `{"hostname":"` + name + `"}`, "", 0
+		}})
+		h := winrmtest.Host("app", addr, port)
+		play := &types.Play{GatherFacts: true}
+		_, err := e.executePlayOn(t.Context(), play, []types.Host{h})
+		require.NoError(t, err)
+		vars := e.hostVariables(&h, nil)
+		require.Equal(t, name, vars["ansible_nodename"])
+		require.NotContains(t, vars["ansible_facts"], "source")
+		disk := cache.NewFactsCache(0)
+		disk.UseDir(dir)
+		sf, ok := disk.Get(h.Name)
+		require.True(t, ok)
+		require.Equal(t, &cache.FactSource{Connection: "winrm", Address: addr, Port: port, User: &h.User}, sf.Source)
+		e.factsGatherer = facts.NewGathererWithCache(disk)
 	}
 }

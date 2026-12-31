@@ -759,7 +759,7 @@ env=production
 
 	webservers := inventory.Groups["webservers"]
 	assert.Len(t, webservers.Hosts, 2)
-	assert.Equal(t, "80", webservers.Vars["http_port"])
+	assert.Equal(t, 80, webservers.Vars["http_port"])
 
 	production := inventory.Groups["production"]
 	assert.Len(t, production.Children, 2)
@@ -1456,4 +1456,40 @@ func TestAnsibleHostConnectionTemplatesStayInVars(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInlineLocalhostIsLocal(t *testing.T) {
+	parser := NewInventoryParser(&mockLogger{})
+	for source, want := range map[string]any{"localhost,": "local", "localhost:2222,": nil, "deploy@localhost,": nil, "example.com,": nil} {
+		inv, err := parser.ParseInventoryOrInline(t.Context(), source)
+		require.NoError(t, err)
+		require.Equal(t, want, inv.Hosts[0].Vars["ansible_connection"], source)
+	}
+}
+
+func TestAnsibleYAMLEmptyGroupAtTheTop(t *testing.T) {
+	parser := NewInventoryParser(&mockLogger{})
+	for _, empty := range []string{"db:", "db: {}", "db:\napp:"} {
+		inv, err := parser.parseYamlInventory([]byte(empty + "\nweb:\n  children:\n    db:\n  hosts:\n    web1:\n"))
+		require.NoError(t, err, empty)
+		require.Len(t, inv.Hosts, 1, empty)
+		require.Contains(t, inv.Groups, "db", empty)
+		require.Contains(t, inv.Groups["web"].Hosts, "web1", empty)
+	}
+	require.False(t, isAnsibleYaml([]byte("groups:\n  web:\n    hosts: {web1: }\nhosts:\n")), "the native format")
+	for _, empty := range []string{"hosts", "pending"} {
+		require.False(t, isAnsibleYaml([]byte("groups:\n  hosts:\n    hosts: {web1: }\n"+empty+":\n")), "the native format with a group named hosts")
+	}
+	require.False(t, isAnsibleYaml([]byte("db:\n")))
+}
+
+func TestAnsibleGroupsOnlyWarning(t *testing.T) {
+	log := &mockLogger{warnMessages: []string{}}
+	p := NewInventoryParser(log)
+	inv, err := p.parseYamlInventory([]byte("web: {vars: {tier: edge}}"))
+	require.NoError(t, err)
+	require.True(t, inv.AnsibleGroupsOnly)
+	require.Contains(t, log.warnMessages, "Ansible YAML inventory has no hosts")
+	_, err = p.parseYamlInventory([]byte("all: {vars: {tier: edge}}"))
+	require.ErrorContains(t, err, "no valid hosts found in Ansible inventory")
 }

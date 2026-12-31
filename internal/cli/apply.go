@@ -490,13 +490,8 @@ Examples:
 			}
 			executionEngine.SetSafeApply(engine.SafeApply{Canary: canary, CanaryPause: canaryPause,
 				AutoRollback: autoRollback, Scope: rollbackScope})
-			restorer := rollback.NewRollbackExecutor(nil, moduleRegistry, log).WithHosts(func(name string) (types.Host, error) {
-				hosts, err := inventoryManager.GetHosts(name)
-				if err != nil || len(hosts) == 0 {
-					return types.Host{}, fmt.Errorf("host %s not in the inventory", name)
-				}
-				return hosts[0], nil
-			})
+			restorer := rollback.NewRollbackExecutor(nil, moduleRegistry, log).WithHosts(
+				undoHosts(ctx, inventoryManager, executionEngine.ResolveUndoConnection))
 			executionEngine.SetRestorer(restorer.RestoreResults)
 
 			policy, policySource, err := security.LoadPolicy(securityPolicyPath)
@@ -860,6 +855,7 @@ Examples:
 			// === EXECUTION ===
 			log.Info("Starting playbook execution")
 			// -u / --private-key apply to the loaded inventory
+			executionEngine.SetRemoteUser(remoteUser)
 			if remoteUser != "" || privateKey != "" {
 				inventoryManager.ApplyHostOverrides(remoteUser, privateKey)
 			}
@@ -942,8 +938,9 @@ Examples:
 					printOrphans(resultOut, result.Orphans)
 				}
 			}
-			if diff && onResult == nil && result != nil && outputFormat != "json" && outputFormat != "yaml" {
-				printDiffs(resultOut, result)
+			// diff: true of a task shows its change without --diff
+			if onResult == nil && result != nil && outputFormat != "json" && outputFormat != "yaml" {
+				printDiffs(resultOut, result, diff)
 			}
 			if err == nil && !executionEngine.StartAtTaskFound() {
 				err = fmt.Errorf("--start-at-task: no task named %q ran", startAtTask)
@@ -1443,7 +1440,7 @@ func saveRunSnapshot(homeDir, playbookPath string, result *types.PlaybookResult,
 					snapshotMgr.AddResourceSnapshot(snapshot, r)
 				} else {
 					snapshotMgr.AddResourceSnapshot(snapshot, rollback.ResourceSnapshot{
-						Type: task.Module, Host: host.Host, Module: task.Module, TaskName: task.TaskName,
+						Type: task.Module, Host: r.Host, Connection: r.Connection, User: r.User, Port: r.Port, Module: task.Module, TaskName: task.TaskName,
 						Action: "modified", State: map[string]interface{}{"reason": "the module keeps no previous state"},
 					})
 				}

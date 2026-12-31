@@ -15,6 +15,7 @@ on:
       - 'e2e/cases-windows/**'
       - 'e2e/terraform-windows/**'
       - '.github/workflows/e2e-windows.yml'
+      - 'scripts/ci/install-terraform.sh'
   workflow_dispatch:
     inputs:
       cases:
@@ -53,16 +54,8 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # releases.hashicorp.com drops connections now and then: one retry
-      - uses: hashicorp/setup-terraform@v4
-        id: terraform
-        continue-on-error: true
-        with:
-          terraform_wrapper: false
-      - uses: hashicorp/setup-terraform@v4
-        if: steps.terraform.outcome == 'failure'
-        with:
-          terraform_wrapper: false
+      - name: Install Terraform
+        run: scripts/ci/install-terraform.sh
 
       - name: Install govc
         run: |
