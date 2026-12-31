@@ -358,13 +358,11 @@ func (s *State) Update(run Run) []*Record {
 			key := recordKey("", d.res.Type, d.res.ID)
 			// one of the tasks that claim it is enough
 			d.res.PreventDestroy = protected[key]
-			if hr.undone[key] {
-				d.res.Before = nil // it was seen between a change and its rollback
-			}
 			if run.Adopt && originOf(d.res) != OriginAdopted {
 				continue
 			}
 			s.claim(host, d, run.Now)
+			s.dropDirectoryClaim(host, d, hr)
 		}
 		if run.Complete && !hr.unsafe {
 			for _, a := range hr.absent {
@@ -500,6 +498,9 @@ func (hr *hostRun) add(t types.TaskResult) {
 			hr.absent = append(hr.absent, res)
 			continue
 		}
+		if hr.undone[recordKey("", res.Type, res.ID)] {
+			res.Before = nil // it was seen between a change and its rollback
+		}
 		hr.declared[t.TaskKey][recordKey("", res.Type, res.ID)] = true
 		hr.claimed[recordKey("", res.Type, res.ID)] = true
 		hr.claims = append(hr.claims, claim{connection: connection, user: user, port: port, delegated: t.Delegate != "", key: t.TaskKey, task: t.TaskName, res: res})
@@ -527,6 +528,25 @@ func (s *State) claim(host string, c claim, now time.Time) {
 	r.TaskName = c.task
 	r.LastApplied = now
 	r.PreventDestroy = c.res.PreventDestroy
+}
+
+// dropDirectoryClaim forgets the directory that older versions recorded for a
+// copy into it, when the task now claims the file there: the directory stays
+// as it is
+func (s *State) dropDirectoryClaim(host string, c claim, hr *hostRun) {
+	if c.res.Type != "file" {
+		return
+	}
+	dir := filepath.Dir(c.res.ID)
+	for _, id := range []string{dir, dir + "/"} {
+		r := s.Find(host, "file", id)
+		if r == nil || hr.claimed[recordKey("", "file", id)] || !slices.Contains(r.Tasks, c.key) {
+			continue
+		}
+		if r.Tasks = slices.DeleteFunc(r.Tasks, func(key string) bool { return key == c.key }); len(r.Tasks) == 0 {
+			s.Remove(host, "file", id)
+		}
+	}
 }
 
 // originOf tells from the capture whether the task found the resource

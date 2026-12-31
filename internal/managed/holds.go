@@ -85,7 +85,7 @@ func (h holds) reason(r *Record) string {
 		best, reason := "", ""
 		for k, why := range h {
 			dest, ok := strings.CutPrefix(k.family, destHold)
-			if ok && k.host == r.Host && (dotdot || id == dest || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) &&
+			if ok && k.host == r.Host && (dotdot || id == dest || dest == "." && !filepath.IsAbs(id) || strings.HasPrefix(id, strings.TrimSuffix(dest, "/")+"/")) &&
 				(reason == "" || len(dest) > len(best) || len(dest) == len(best) && dest < best) {
 				best, reason = dest, why
 			}

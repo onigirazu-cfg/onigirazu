@@ -38,3 +38,35 @@ func TestFilesUnderACopiedDirectoryStay(t *testing.T) {
 	require.Len(t, orphans, 1)
 	assert.Equal(t, "/e", orphans[0].ID)
 }
+
+func TestAnEarlierClaimKeepsItsStateWhenALaterChangeIsUndone(t *testing.T) {
+	st := &State{}
+	later := task("p/b", fileRes("/a", "file"))
+	later.RolledBack = true
+	st.Update(run(true, []string{"p/a", "p/b"}, nil, task("p/a", fileRes("/a", "absent")), later))
+	assert.Equal(t, OriginCreated, st.Find("h", "file", "/a").Origin)
+}
+
+func TestFileClaimReplacesTheDirectoryOfOlderVersions(t *testing.T) {
+	for _, old := range []string{"/d", "/d/"} {
+		st := &State{}
+		st.Update(run(true, []string{"p/a"}, nil, task("p/a", fileRes(old, "directory"))))
+		assert.Empty(t, st.Update(run(true, []string{"p/a"}, nil, task("p/a", fileRes("/d/f", "file")))))
+		assert.Nil(t, st.Find("h", "file", old))
+		require.NotNil(t, st.Find("h", "file", "/d/f"))
+	}
+
+	// another task still claims the directory
+	st := &State{}
+	st.Update(run(true, []string{"p/a", "p/d"}, nil, task("p/a", fileRes("/d", "directory")), task("p/d", fileRes("/d", "directory"))))
+	st.Update(run(true, []string{"p/a", "p/d"}, nil, task("p/a", fileRes("/d/f", "file")), task("p/d", fileRes("/d", "directory"))))
+	assert.NotNil(t, st.Find("h", "file", "/d"))
+}
+
+func TestFilesUnderARelativeCopiedDirectoryStay(t *testing.T) {
+	st := &State{}
+	st.Update(run(true, []string{"p/a"}, nil, task("p/a", fileRes("app.conf", "absent"))))
+	tree := fileRes("./", "directory")
+	tree.Tree = true
+	assert.Empty(t, st.Update(run(true, []string{"p/t"}, nil, task("p/t", tree))))
+}
