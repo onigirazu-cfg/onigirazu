@@ -223,3 +223,12 @@ func TestRestoreLink(t *testing.T) {
 	require.ErrorAs(t, err, &kept)
 	assert.True(t, kept.Irreversible)
 }
+
+func TestChangeOrder(t *testing.T) {
+	var results []types.TaskResult
+	for _, seq := range []int64{2, 5, 0, 1, 3} { // two hosts, one after the other
+		results = append(results, types.TaskResult{Seq: seq})
+	}
+	assert.Equal(t, []int{3, 0, 4, 1, 2}, ChangeOrder(results))
+	assert.Equal(t, []int{0, 1}, ChangeOrder(make([]types.TaskResult, 2)))
+}

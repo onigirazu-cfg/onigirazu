@@ -1668,6 +1668,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 
 	changedEarlier := false
 	var before map[string]any // found by the first attempt that changed the host
+	var firstSeq int64
 	resultBound := false
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		// async: the task may run at most that many seconds (Ansible polls
@@ -1681,9 +1682,9 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			result.Checked = check
 		}
 		if changedEarlier {
-			result.Before, result.ChangedEarlier = before, true
+			result.Before, result.ChangedEarlier, result.Seq = before, true, firstSeq
 		} else if result.Changed && !result.Checked && (!result.Failed || result.Before != nil) {
-			before, changedEarlier = result.Before, true
+			before, changedEarlier, firstSeq = result.Before, true, result.Seq
 		}
 		applyDiffKeyword(task, &result)
 		err = taskOutcome(&result, err, runCtx, moduleCtx, task)

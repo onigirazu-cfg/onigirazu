@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/onigirazu-cfg/onigirazu/internal/bridge"
@@ -15,6 +16,9 @@ import (
 	"github.com/onigirazu-cfg/onigirazu/internal/interfaces"
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
+
+// changeSeq numbers the module runs of the process
+var changeSeq atomic.Int64
 
 // Registry manages available modules
 type Registry struct {
@@ -252,7 +256,10 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	}
 	if err != nil {
 		if r.bridgeAllowed(task.Module) {
-			return r.runBridged(ctx, task, host), nil
+			seq := changeSeq.Add(1)
+			result := r.runBridged(ctx, task, host)
+			result.Seq = seq
+			return result, nil
 		}
 		return types.TaskResult{}, err
 	}
@@ -349,7 +356,10 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 		args["_before"] = before
 	}
 
+	// taken after the capture: who captured later saw the earlier changes
+	seq := changeSeq.Add(1)
 	result, err := executeRecovering(ctx, module, host, args, task)
+	result.Seq = seq
 	if result.Changed {
 		switch task.Module {
 		case "user", "command", "shell", "expect":

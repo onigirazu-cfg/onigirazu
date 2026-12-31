@@ -1442,24 +1442,28 @@ func saveRunSnapshot(homeDir, playbookPath string, result *types.PlaybookResult,
 		log.Warn("Failed to create snapshot: %v", err)
 		return
 	}
-	seq := 0
+	var tasks []types.TaskResult
+	var hosts []string
 	for _, play := range result.Plays {
 		for _, host := range play.Hosts {
 			for _, task := range host.Tasks {
-				seq++
-				// a rollback of an unhealthy batch undid it, or check mode only planned it
-				if !task.Changed && !task.ChangedEarlier || task.RolledBack || task.Checked {
-					continue
-				}
-				if r, ok := rollback.ResourceFromResult(task, host.Host, seq); ok {
-					snapshotMgr.AddResourceSnapshot(snapshot, r)
-				} else {
-					snapshotMgr.AddResourceSnapshot(snapshot, rollback.ResourceSnapshot{
-						Type: task.Module, Host: r.Host, Connection: r.Connection, User: r.User, Port: r.Port, Module: task.Module, TaskName: task.TaskName,
-						Action: "modified", State: map[string]interface{}{"reason": "the module keeps no previous state"},
-					})
-				}
+				tasks, hosts = append(tasks, task), append(hosts, host.Host)
 			}
+		}
+	}
+	for seq, i := range rollback.ChangeOrder(tasks) {
+		task := tasks[i]
+		// a rollback of an unhealthy batch undid it, or check mode only planned it
+		if !task.Changed && !task.ChangedEarlier || task.RolledBack || task.Checked {
+			continue
+		}
+		if r, ok := rollback.ResourceFromResult(task, hosts[i], seq+1); ok {
+			snapshotMgr.AddResourceSnapshot(snapshot, r)
+		} else {
+			snapshotMgr.AddResourceSnapshot(snapshot, rollback.ResourceSnapshot{
+				Type: task.Module, Host: r.Host, Connection: r.Connection, User: r.User, Port: r.Port, Module: task.Module, TaskName: task.TaskName,
+				Action: "modified", State: map[string]interface{}{"reason": "the module keeps no previous state"},
+			})
 		}
 	}
 	if err := snapshotMgr.SaveSnapshot(snapshot); err != nil {
