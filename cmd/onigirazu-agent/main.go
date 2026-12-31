@@ -307,7 +307,7 @@ func writeFile(request []byte) error {
 		id, err := lookupID(f[1], func(n string) (string, error) {
 			u, err := user.Lookup(n)
 			if err != nil {
-				return "", err
+				return getent("passwd", n, err)
 			}
 			return u.Uid, nil
 		})
@@ -320,7 +320,7 @@ func writeFile(request []byte) error {
 		id, err := lookupID(f[2], func(n string) (string, error) {
 			g, err := user.LookupGroup(n)
 			if err != nil {
-				return "", err
+				return getent("group", n, err)
 			}
 			return g.Gid, nil
 		})
@@ -350,8 +350,28 @@ func writeFile(request []byte) error {
 		return err
 	}
 	if uid != -1 || gid != -1 {
-		if err := chownFile(tmp.Name(), uid, gid); err != nil {
+		err := chownFile(tmp.Name(), uid, gid)
+		if errors.Is(err, fs.ErrPermission) {
+			// as in Ansible: a login that cannot keep the owner and group
+			// gets the file, only what was asked for must be set
+			if f[1] == "-" {
+				uid = -1
+			}
+			if f[2] == "-" {
+				gid = -1
+			}
+			err = nil
+			if uid != -1 || gid != -1 {
+				err = chownFile(tmp.Name(), uid, gid)
+			}
+		}
+		if err != nil {
 			return err
+		}
+		if mode&(fs.ModeSetuid|fs.ModeSetgid) != 0 { // chown clears them
+			if err := os.Chmod(tmp.Name(), mode); err != nil {
+				return err
+			}
 		}
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
@@ -359,6 +379,19 @@ func writeFile(request []byte) error {
 	}
 	ok = true
 	return nil
+}
+
+// getent finds the id of a name from a directory service such as SSSD: the
+// agent is built without cgo and reads only /etc/passwd and /etc/group
+func getent(database, name string, lookupErr error) (string, error) {
+	if strings.HasPrefix(name, "-") {
+		return "", lookupErr // getent would take it as an option
+	}
+	out, err := exec.Command("getent", database, name).Output() // #nosec G204 -- no shell, the name is one argument
+	if f := strings.Split(string(out), ":"); err == nil && len(f) > 2 {
+		return f[2], nil
+	}
+	return "", lookupErr
 }
 
 // lookupID is a numeric id as it is, else the id of the name

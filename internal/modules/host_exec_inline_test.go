@@ -18,7 +18,7 @@ func TestInlineInstallScript(t *testing.T) {
 	data := append([]byte("it's \"quoted\" $HOME `x`\n"), 0, 1, 2, 255)
 	dest := filepath.Join(dir, "sub", "f")
 	tmp := filepath.Join(dir, "tmp-f")
-	out, err := exec.Command("sh", "-c", inlineInstallScript(tmp, dest, "", data, 0o640)).CombinedOutput()
+	out, err := exec.Command("sh", "-c", inlineInstallScript(tmp, installScript(nil, tmp, dest, remoteFile{}, 0o640), data)).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}

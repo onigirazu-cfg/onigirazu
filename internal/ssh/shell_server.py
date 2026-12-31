@@ -96,7 +96,15 @@ def write(request):
             f.write(data)
         os.chmod(tmp, m)
         if uid != -1 or gid != -1:
-            os.chown(tmp, uid, gid)
+            try:
+                os.chown(tmp, uid, gid)
+            except PermissionError:
+                # as in Ansible: a login that cannot keep the owner and group
+                # gets the file, only what was asked for must be set
+                if owner != b"-" or group != b"-":
+                    os.chown(tmp, uid if owner != b"-" else -1, gid if group != b"-" else -1)
+            if m & 0o6000:
+                os.chmod(tmp, m)  # chown clears setuid and setgid
         os.rename(tmp, path)
     except BaseException:
         try:
