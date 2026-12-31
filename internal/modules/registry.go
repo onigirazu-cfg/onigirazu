@@ -256,7 +256,10 @@ func (r *Registry) ExecuteTask(ctx context.Context, task *types.Task, host types
 	}
 	if err != nil {
 		if r.bridgeAllowed(task.Module) {
-			return r.runBridged(ctx, task, host), nil
+			seq := changeSeq.Add(1)
+			result := r.runBridged(ctx, task, host)
+			result.Seq = seq
+			return result, nil
 		}
 		return types.TaskResult{}, err
 	}
