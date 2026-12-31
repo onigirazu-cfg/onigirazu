@@ -161,6 +161,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		result.EndTime = time.Now()
 		result.Duration = result.EndTime.Sub(result.StartTime)
 	}
+	defer func() { e.rolloutPlays = append(e.rolloutPlays, result) }()
 	start := 0
 	for i, size := range batches {
 		batch := hosts[start : start+size]
@@ -264,6 +265,7 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 			finish()
 			return result, fmt.Errorf("%s unhealthy (%s): %w", label, reason, ErrRolledBack)
 		default: // stop
+			e.rolloutApplied = append(e.rolloutApplied, batchChanges...)
 			e.rolloutReports = append(e.rolloutReports, report)
 			e.notifyBatch("stopped", report)
 			finish()
@@ -271,7 +273,6 @@ func (e *ExecutionEngine) executeRollout(ctx context.Context, play *types.Play, 
 		}
 	}
 	finish()
-	e.rolloutPlays = append(e.rolloutPlays, result)
 	return result, nil
 }
 
@@ -324,19 +325,32 @@ func (e *ExecutionEngine) rollbackBatch(ctx context.Context, play *types.Play, h
 		report.RollbackErrors = []string{"no rollback available in this run"}
 		return
 	}
-	e.logger.Warn("Rolling back %d change(s)", len(undo))
+	// a background task must end before its change can be undone
+	plays := []*types.PlayResult{result}
+	if e.safe.Scope == "run" {
+		plays = append(slices.Clone(e.rolloutPlays), result)
+	}
 	// a new context: a canceled run still puts the batch back
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
 	defer cancel()
+	for i := range undo {
+		undo[i].Settle(rctx)
+	}
+	e.logger.Warn("Rolling back %d change(s)", len(undo))
 	rep := e.restorer(rctx, undo)
 	report.RolledBack = true
 	report.Undone = rep.Undone
 	report.Irreversible = rep.Irreversible
 	report.RollbackErrors = rep.Failed
+	e.markRolledBack(undo, rep.NotUndone, plays...)
+	// what stays is there for a later rollback of the run
 	if e.safe.Scope == "run" {
-		e.markRolledBack(undo, rep.NotUndone, append(slices.Clone(e.rolloutPlays), result)...)
-	} else {
-		e.markRolledBack(undo, rep.NotUndone, result)
+		e.rolloutApplied = nil
+	}
+	for i, t := range undo {
+		if slices.Contains(rep.NotUndone, i) {
+			e.rolloutApplied = append(e.rolloutApplied, t)
+		}
 	}
 	if len(rep.Irreversible) > 0 {
 		e.logger.Warn("Kept (no previous state): %s", strings.Join(rep.Irreversible, "; "))
@@ -377,7 +391,7 @@ func (e *ExecutionEngine) markRolledBack(undo []types.TaskResult, failed []int, 
 	undone := map[key][]bool{}
 	for i, t := range undo {
 		k := key{t.Host, t.TaskName}
-		undone[k] = append(undone[k], !slices.Contains(failed, i))
+		undone[k] = append(undone[k], t.ChangedHost() && !slices.Contains(failed, i))
 	}
 	for _, result := range results {
 		for hi := range result.Hosts {
@@ -385,7 +399,7 @@ func (e *ExecutionEngine) markRolledBack(undo []types.TaskResult, failed []int, 
 			for ti := range h.Tasks {
 				t := &h.Tasks[ti]
 				k := key{h.Host, t.TaskName}
-				if t.ChangedHost() && len(undone[k]) > 0 {
+				if t.ChangedHost() && !t.RolledBack && len(undone[k]) > 0 {
 					t.RolledBack, undone[k] = undone[k][0], undone[k][1:]
 				}
 			}

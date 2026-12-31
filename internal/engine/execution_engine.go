@@ -651,6 +651,14 @@ func (e *ExecutionEngine) ExecutePlaybook(ctx context.Context, playbook *types.P
 		e.logger.Info("Waited for %d background (poll: 0) task(s)", n)
 	}
 
+	for i := range result.Plays {
+		for _, h := range result.Plays[i].Hosts {
+			for ti := range h.Tasks {
+				h.Tasks[ti].Settle(ctx) // for the snapshot
+			}
+		}
+	}
+
 	result.EndTime = time.Now()
 	result.Duration = result.EndTime.Sub(result.StartTime)
 	result.Stats = e.getExecutionStats()
@@ -1669,7 +1677,7 @@ func (e *ExecutionEngine) executeTaskOnHost(ctx context.Context, task *types.Tas
 			runCtx, cancelRun = context.WithTimeout(moduleCtx, limit)
 		}
 		result, err = e.moduleRegistry.ExecuteTask(modules.WithOutput(runCtx, e.output), moduleTask, target, e.expressionVariables(taskVars))
-		if module != "async_status" { // it says whether the job was checked
+		if module != "async_status" { // it never counts as a change
 			result.Checked = check
 		}
 		if changedEarlier {
@@ -3392,7 +3400,7 @@ func censored(result types.TaskResult) types.TaskResult {
 		}
 	}
 	result.Output = output
-	result.Before = nil // no content of a no_log task goes into a snapshot
+	result.Before, result.Job = nil, nil // no content of a no_log task goes into a snapshot
 	if len(result.Resources) > 0 {
 		kept := make([]types.ManagedResource, len(result.Resources))
 		for i, r := range result.Resources {

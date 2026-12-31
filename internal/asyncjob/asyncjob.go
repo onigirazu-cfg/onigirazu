@@ -25,8 +25,9 @@ var (
 	seq  atomic.Int64
 )
 
-// Start runs fn in the background for host and returns its job id
-func Start(host string, fn func() types.TaskResult) string {
+// Start runs fn in the background for host and returns its job id and a
+// function that waits for its result, false when ctx ends first
+func Start(host string, fn func() types.TaskResult) (string, func(context.Context) (types.TaskResult, bool)) {
 	jid := fmt.Sprintf("j%d.%d", time.Now().UnixNano()%1_000_000_000_000, seq.Add(1))
 	j := &job{host: host, done: make(chan struct{})}
 	mu.Lock()
@@ -36,7 +37,19 @@ func Start(host string, fn func() types.TaskResult) string {
 		defer close(j.done)
 		j.result = fn()
 	}()
-	return jid
+	return jid, func(ctx context.Context) (types.TaskResult, bool) {
+		select {
+		case <-j.done:
+			return j.result, true
+		default:
+		}
+		select {
+		case <-j.done:
+			return j.result, true
+		case <-ctx.Done():
+			return types.TaskResult{}, false
+		}
+	}
 }
 
 // Wait waits for the background jobs still running (each ends

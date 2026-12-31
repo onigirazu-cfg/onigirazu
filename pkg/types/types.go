@@ -1050,7 +1050,22 @@ func (pb *Playbook) UnmarshalYAML(unmarshal func(interface{}) error) error {
 // ChangedHost: the task changed the host and did not only plan to, so a
 // rollback has something to undo
 func (t *TaskResult) ChangedHost() bool {
-	return !t.Checked && (t.Changed && !t.Failed || t.ChangedEarlier)
+	return !t.Checked && (t.Changed && (!t.Failed || t.Before != nil) || t.ChangedEarlier)
+}
+
+// Settle waits for the background task this result has launched and takes over
+// what a rollback needs from it
+func (t *TaskResult) Settle(ctx context.Context) {
+	if t.Job == nil {
+		return
+	}
+	done, ok := t.Job(ctx)
+	if !ok {
+		return
+	}
+	t.Before, t.ChangedEarlier, t.Job = done.Before, false, nil
+	// a task that changed nothing leaves nothing to undo
+	t.Checked = t.Checked || !done.ChangedHost()
 }
 
 // TaskResult represents the result of task execution
@@ -1079,6 +1094,9 @@ type TaskResult struct {
 	// ChangedEarlier: an attempt before the last one changed the host, Before
 	// is what it found
 	ChangedEarlier bool `json:"-" yaml:"-"`
+	// Job waits for a background task (poll: 0) and returns its result: this
+	// launch stands for the change the task makes
+	Job func(context.Context) (TaskResult, bool) `json:"-" yaml:"-"`
 	// RolledBack: a failed batch's rollback has undone this change
 	RolledBack bool `json:"rolled_back,omitempty"`
 	// Keep the execution target and outcome before failed_when for cleanup.
