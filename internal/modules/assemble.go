@@ -114,7 +114,10 @@ func (m *AssembleModule) Execute(ctx context.Context, host types.Host, args map[
 		return fail("assemble: " + err.Error())
 	}
 	mode := modeArg(args, 0o644)
-	if args["mode"] != nil {
+	if m, isText := args["mode"].(string); isText && m != "" && modeArg(args, 0) != modeArg(args, 1) {
+		return fail(fmt.Sprintf("assemble: invalid mode %q", m))
+	}
+	if args["mode"] != nil && args["mode"] != "" {
 		args["mode"] = octal(mode) // it may be 0o640 or a number
 	}
 	attributes := func() (types.TaskResult, error) {

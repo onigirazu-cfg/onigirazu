@@ -64,3 +64,19 @@ func TestANewOwnerKeepsTheSpecialModeBits(t *testing.T) {
 		})
 	}
 }
+
+func TestAssembleRefusesAModeThatIsNotOctal(t *testing.T) {
+	host := types.Host{Name: "h", Vars: map[string]any{"ansible_connection": "local"}}
+	src, dest := t.TempDir(), filepath.Join(t.TempDir(), "f")
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a"), []byte("new"), 0o600))
+	require.NoError(t, os.WriteFile(dest, []byte("new\n"), 0o600))
+	for mode, want := range map[any]os.FileMode{"0648": 0o600, "": 0o600, "0o640": 0o640, 0o644: 0o644} {
+		r, _ := NewRegistry().ExecuteTask(t.Context(), &types.Task{Name: "c", Module: "assemble",
+			Args: map[string]any{"src": src, "remote_src": true, "dest": dest, "mode": mode}}, host, nil)
+		assert.Equal(t, mode == "0648", r.Failed, mode)
+		info, err := os.Stat(dest)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode(), mode)
+		require.NoError(t, os.Chmod(dest, 0o600))
+	}
+}
