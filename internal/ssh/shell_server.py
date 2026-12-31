@@ -86,6 +86,11 @@ def probe_entry(limit, path):
     except KeyError:
         group = "UNKNOWN"
     s = b"%s %o %s %s %d" % (kind, st.st_mode & 0o7777, owner.encode(), group.encode(), st.st_size)
+    if kind == b"link":
+        try:
+            return s + b" -\nL:" + b64encode(os.readlink(path)) + b"\n"
+        except OSError:
+            pass
     if kind != b"file":
         return s + b" -\n"
     if st.st_size <= int(limit):

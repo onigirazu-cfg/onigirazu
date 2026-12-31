@@ -96,12 +96,19 @@ if [ "$k" = file ]; then
   set -- $s
   if [ "$4" -le %d ]; then echo "$k $s +"; printf 'C:'; base64 < "$p" | tr -d '\n'; echo; else
   h=$( (sha256sum "$p" 2>/dev/null || shasum -a 256 "$p") | cut -d' ' -f1); echo "$k $s $h"; fi
-else echo "$k $s -"; fi
+else
+  echo "$k $s -"
+  # The final dot protects trailing newlines from command substitution.
+  if [ "$k" = link ] && link=$(readlink -n "$p" 2>/dev/null && printf .); then
+    printf 'L:'; printf '%%s' "${link%%.}" | base64 | tr -d '\n'; echo
+  fi
+fi
 }
 `, maxCaptureSize)
 
 // parseProbe reads the probe's answer: "absent", or "kind mode owner group
 // size sha256|+|-" and for "+" a "C:" line with the content in base64.
+// A link may have an "L:" line with its raw target in base64.
 // An optional final "R:" line gives the physical parent directory.
 func parseProbe(name, out string, args map[string]interface{}) map[string]interface{} {
 	before := map[string]interface{}{"path": name}
@@ -129,6 +136,12 @@ func parseProbe(name, out string, args map[string]interface{}) map[string]interf
 	before["kind"], before["mode"], before["owner"], before["group"] = f[0], mode, f[2], f[3]
 	if f[5] != "-" && f[5] != "+" {
 		before["sha256"] = f[5]
+	}
+	if len(lines) == 2 && f[0] == "link" && strings.HasPrefix(lines[1], "L:") {
+		data, err := base64.StdEncoding.DecodeString(lines[1][2:])
+		if err == nil && len(data) > 0 && utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
+			before["link_target"] = string(data)
+		}
 	}
 	if len(lines) == 2 && f[5] == "+" {
 		encoded, ok := strings.CutPrefix(strings.Join(strings.Fields(lines[1]), ""), "C:")

@@ -84,3 +84,23 @@ func TestParseProbePOSIXPath(t *testing.T) {
 	assert.Equal(t, name, parseProbe(name, "absent\nR:L2E=\n", nil)["real_path"])
 	assert.NotContains(t, parseProbe(name, "absent\n", nil), "real_path")
 }
+
+func TestLinkProbe(t *testing.T) {
+	for _, target := range []string{"-it's here", "a\nb\n", "-it's here\xff"} {
+		name := t.TempDir() + "/current"
+		require.NoError(t, os.Symlink(target, name))
+		out, err := shellProbe(t.Context(), pathTestHost(), nil, name)
+		require.NoError(t, err)
+		assert.Contains(t, out, "\nL:"+base64.StdEncoding.EncodeToString([]byte(target))+"\nR:")
+		before := parseProbe(name, out, nil)
+		assert.Equal(t, "link", before["kind"])
+		if strings.Contains(target, "\xff") {
+			assert.NotContains(t, before, "link_target")
+		} else {
+			assert.Equal(t, target, before["link_target"])
+		}
+	}
+	for _, suffix := range []string{"", "\nL:!", "\nL:"} {
+		assert.NotContains(t, parseProbe("current", "link 777 u g 1 -"+suffix, nil), "link_target")
+	}
+}

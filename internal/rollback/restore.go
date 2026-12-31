@@ -55,6 +55,14 @@ func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnaps
 		args["dest"], args["content"] = path, before["content"]
 		copyAttrs(args, before)
 		r.RollbackOp = &RollbackOperation{Module: "copy", Args: args, Order: seq}
+	case kind == "link":
+		target, _ := before["link_target"].(string)
+		if target == "" {
+			r.State = map[string]interface{}{"path": r.Identifier, "kind": kind, "reason": "the link target was not kept"}
+			return r, true
+		}
+		args["path"], args["src"], args["state"], args["_undo_link"] = path, target, "link", true
+		r.RollbackOp = &RollbackOperation{Module: "file", Args: args, Order: seq}
 	case kind == "directory":
 		args["path"], args["state"] = path, "directory"
 		copyAttrs(args, before)

@@ -1080,3 +1080,67 @@ func TestZipExcludeAttributes(t *testing.T) {
 		}
 	}
 }
+
+func TestUndoLink(t *testing.T) {
+	const target = "-it's here\n"
+	for _, kind := range []string{"absent", "file", "directory", "link to directory", "fallback", "same", "check", "failure"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			name := dir + "/current"
+			args := map[string]any{"path": name, "state": "link", "src": target, "_undo_link": true}
+			var err error
+			kept := ""
+			switch kind {
+			case "file":
+				err = os.WriteFile(name, []byte("new"), 0o600)
+			case "directory":
+				err = os.Mkdir(name, 0o700)
+				kept = name + " is a directory now, left alone"
+			case "link to directory", "fallback":
+				err = os.Symlink(".", name)
+			case "same":
+				err = os.Symlink(target, name)
+				kept = "the link is as it was, what it leads to is not put back"
+			case "check":
+				args["_check_mode"] = true
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "failure" || kind == "fallback" {
+				bin := t.TempDir()
+				if err := os.WriteFile(bin+"/mv", []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			}
+			res, err := NewFileModule().Execute(t.Context(), pathTestHost(), args)
+			if err != nil || res.Success != (kind != "failure") || res.Changed != (kept == "" && kind != "failure") {
+				t.Fatalf("result %+v, error %v", res, err)
+			}
+			if kept != "" && (res.Output["kept"] != kept || res.Output["kept_irreversible"] != true) {
+				t.Fatalf("output %v", res.Output)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "check" || kind == "failure" {
+				if len(entries) != 0 {
+					t.Fatalf("unexpected entries %v", entries)
+				}
+				return
+			}
+			if len(entries) != 1 {
+				t.Fatalf("unexpected entries %v", entries)
+			}
+			if kind == "directory" {
+				if !entries[0].IsDir() {
+					t.Fatal("directory replaced")
+				}
+			} else if got, err := os.Readlink(name); err != nil || got != target {
+				t.Fatalf("link %q, error %v", got, err)
+			}
+		})
+	}
+}

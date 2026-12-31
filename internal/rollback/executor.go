@@ -234,7 +234,8 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 		if real != "" {
 			kept = strings.ReplaceAll(kept, real, resource.Identifier)
 		}
-		return &KeptError{Reason: kept}
+		irreversible, _ := taskResult.Output["kept_irreversible"].(bool)
+		return &KeptError{Reason: kept, Irreversible: irreversible}
 	}
 
 	return nil
@@ -433,6 +434,8 @@ func describeOperation(op *RollbackOperation) string {
 	switch {
 	case op.Module == "file" && a["state"] == "absent":
 		return "remove (did not exist before)"
+	case op.Module == "file" && a["state"] == "link":
+		return "restore symbolic link"
 	case op.Module == "file" && a["state"] == "directory":
 		return "restore directory" + attrs
 	case op.Module == "package":

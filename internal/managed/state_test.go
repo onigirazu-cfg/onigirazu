@@ -265,3 +265,15 @@ func TestOrphanFileAlias(t *testing.T) {
 	st.Update(run(true, []string{"old"}, nil, task("old", fileRes("/a/f", "absent"))))
 	require.Len(t, st.Update(run(true, nil, nil)), 1)
 }
+
+func TestOrphanLinks(t *testing.T) {
+	st := &State{}
+	adopted := types.ManagedResource{Type: "file", ID: "/current", Before: map[string]any{"kind": "link", "link_target": "old"}}
+	created := types.ManagedResource{Type: "file", ID: "/new", Before: map[string]any{"kind": "absent"}}
+	st.Update(run(true, []string{"p/a", "p/b"}, nil, task("p/a", adopted), task("p/b", created)))
+	actions := map[string]string{}
+	for _, r := range st.Update(run(true, nil, nil)) {
+		actions[r.ID] = r.Action()
+	}
+	assert.Equal(t, map[string]string{"/current": ActionForget, "/new": ActionDestroy}, actions)
+}
