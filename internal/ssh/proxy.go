@@ -74,6 +74,9 @@ func dialHost(host types.Host, address string, config *ssh.ClientConfig, auth []
 // security key or type a password
 const authTimeout = 2 * time.Minute
 
+// agentTimeout is the same for one answer of an ssh-agent; tests shorten it
+var agentTimeout = authTimeout
+
 // DialDirect opens a single SSH connection without retries.
 func DialDirect(address string, config *ssh.ClientConfig) (*ssh.Client, error) {
 	conn, err := net.DialTimeout("tcp", address, max(0, config.Timeout))

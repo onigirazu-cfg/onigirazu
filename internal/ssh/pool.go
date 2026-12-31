@@ -102,6 +102,7 @@ func NewConnectionPoolWithHostKeyManagerAndLogger(config PoolConfig, hostKeyMgr 
 
 // pendingDial is a connect in progress; done is closed when it ended
 type pendingDial struct {
+	host types.Host
 	done chan struct{}
 	err  error
 }
@@ -141,7 +142,7 @@ func (p *ConnectionPool) GetConnectionContext(ctx context.Context, host types.Ho
 		}
 		dial := p.dialing[key]
 		if dial == nil {
-			dial = &pendingDial{done: make(chan struct{})}
+			dial = &pendingDial{host: host, done: make(chan struct{})}
 			p.dialing[key] = dial
 			go p.connect(key, host, dial)
 		}
@@ -153,7 +154,10 @@ func (p *ConnectionPool) GetConnectionContext(ctx context.Context, host types.Ho
 		case <-p.stopCleanup:
 			return nil, ErrClosed
 		case <-dial.done:
-			if dial.err != nil {
+			// a dial with another password (of a run that was stopped) says
+			// nothing about this one: the next turn makes an own dial
+			own := dial.host.Password == host.Password && dial.host.InsecureIgnoreHostKey == host.InsecureIgnoreHostKey
+			if dial.err != nil && own {
 				return nil, dial.err
 			}
 			// Claim the client under the lock in case it was dropped.

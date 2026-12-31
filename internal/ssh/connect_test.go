@@ -7,11 +7,13 @@ import (
 	"errors"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -203,5 +205,49 @@ func TestAbandonedDial(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestOtherPasswordMakesItsOwnDial(t *testing.T) {
+	pool, host, conn, first := pendingConnection(t)
+	waitForDeadline(t, first, host)
+	other := host
+	other.Password = "corrected"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _, _ = pool.GetConnectionContext(ctx, other) }()
+	time.Sleep(50 * time.Millisecond) // it joins the dial
+	// not an SSH server: the first dial fails at once, without a retry
+	_, _ = conn.Write([]byte(strings.Repeat("x", 300)))
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		pool.mutex.RLock()
+		dial := pool.dialing[pool.getConnectionKey(host)]
+		pool.mutex.RUnlock()
+		if dial != nil && dial.host.Password == "corrected" {
+			return
+		}
+	}
+	t.Fatal("no own dial with the other password")
+}
+
+func TestSilentAgentEndsTheLogin(t *testing.T) {
+	old := agentTimeout
+	agentTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { agentTimeout = old })
+	sock := filepath.Join(t.TempDir(), "a")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer ln.Close()
+	t.Setenv("SSH_AUTH_SOCK", sock)
+	_, conn := agentAuthMethod(nil)
+	if conn == nil {
+		t.Fatal("no agent")
+	}
+	defer conn.Close()
+	start := time.Now()
+	if _, err := agent.NewClient(conn).List(); err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("a silent agent: %v after %v", err, time.Since(start))
 	}
 }

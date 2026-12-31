@@ -618,8 +618,18 @@ func agentAuthMethod(lg Logger) (ssh.AuthMethod, net.Conn) {
 		}
 		return nil, nil
 	}
+	conn = &agentSocket{conn}
 	ag := agent.NewClient(conn)
 	return ssh.PublicKeysCallback(ag.Signers), conn
+}
+
+// agentSocket limits how long an answer of the agent may take: a login waits
+// for it apart from the connection to the host
+type agentSocket struct{ net.Conn }
+
+func (c *agentSocket) Read(b []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(agentTimeout))
+	return c.Conn.Read(b)
 }
 
 // sshconfigGet reads a key of ~/.ssh/config and /etc/ssh/ssh_config for an
