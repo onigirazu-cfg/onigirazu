@@ -184,3 +184,13 @@ echo moved
 	require.ErrorAs(t, err, &kept)
 	assert.True(t, kept.Irreversible)
 }
+
+func TestRestoreKeepsTheSlashOfADirectory(t *testing.T) {
+	for path, want := range map[string]string{"/cur/d/": "/a/d/", "/cur/d": "/a/d"} {
+		r, ok := ResourceFromResult(types.TaskResult{Module: "file", Changed: true,
+			Before: map[string]interface{}{"path": path, "kind": "absent", "real_path": "/a/d"}}, "h", 0)
+		if !ok || r.RollbackOp == nil || r.RollbackOp.Args["path"] != want {
+			t.Fatalf("%s: %+v", path, r.RollbackOp)
+		}
+	}
+}

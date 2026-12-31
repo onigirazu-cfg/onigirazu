@@ -2,6 +2,7 @@ package rollback
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/onigirazu-cfg/onigirazu/pkg/types"
 )
@@ -38,6 +39,9 @@ func ResourceFromResult(t types.TaskResult, host string, seq int) (ResourceSnaps
 		return systemResource(r, seq, before, args)
 	}
 	if real, _ := before["real_path"].(string); real != "" {
+		if strings.HasSuffix(path, "/") {
+			real += "/" // a directory: never a file that took its place
+		}
 		path = real
 	}
 	switch {
