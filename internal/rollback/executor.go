@@ -245,11 +245,11 @@ func (re *RollbackExecutor) executeRollbackOperation(ctx context.Context, resour
 			case "file":
 				// Writing through the link would change what it leads to. It
 				// waits beside the file and returns when the restore fails.
-				aside := path.Join(path.Dir(target), ".onigirazu-"+rand.Text())
+				aside := target + ".onigirazu-" + rand.Text()
 				defer func() {
 					cmd := `rm -f -- "$1"`
 					if retErr != nil {
-						cmd = `[ ! -L "$1" ] || { rm -f -- "$2" && mv -f -- "$1" "$2"; }`
+						cmd = `{ [ ! -e "$1" ] && [ ! -L "$1" ]; } || { rm -f -- "$2" && mv -f -- "$1" "$2"; }`
 					}
 					// also after a canceled run: the link must not stay away
 					end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
